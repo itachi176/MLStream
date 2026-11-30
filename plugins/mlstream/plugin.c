@@ -39,4 +39,4 @@ plugin_init (GstPlugin *plugin)
 
 GST_PLUGIN_DEFINE (GST_VERSION_MAJOR, GST_VERSION_MINOR, mlstream,
     "MLStream: DeepStream-style analytics for macOS", plugin_init,
-    MLSTREAM_VERSION, "Proprietary", "MLStream", "MLStream")
+    MLSTREAM_VERSION, "LGPL", "MLStream", "MLStream")

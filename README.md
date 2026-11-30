@@ -1,4 +1,15 @@
-# MLStream
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img alt="MLStream" src="docs/assets/logo-light.svg" width="520">
+  </picture>
+</h1>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: LGPL-2.1-or-later" src="https://img.shields.io/badge/license-LGPL--2.1--or--later-blue.svg"></a>
+  <img alt="Platform: macOS on Apple Silicon" src="https://img.shields.io/badge/platform-macOS%20%7C%20Apple%20Silicon-lightgrey.svg">
+  <img alt="GStreamer 1.22+" src="https://img.shields.io/badge/GStreamer-1.22%2B-green.svg">
+</p>
 
 Multi-stream video analytics SDK for macOS, modelled on NVIDIA DeepStream.
 DeepStream is GStreamer plus TensorRT on NVIDIA GPUs; MLStream is GStreamer
@@ -100,9 +111,10 @@ URIS="rtsp://cam1/stream rtsp://cam2/stream" tools/show_grid.sh 1280x720 1 2   #
 **5. Use it from Python**
 
 ```sh
-PYTHONPATH=bindings/python /opt/homebrew/bin/python3 \
-  examples/python/detect.py samples/deepstream/sample_720p.mp4 --display
+/opt/homebrew/bin/python3 examples/python/detect.py samples/deepstream/sample_720p.mp4 --display
 ```
+
+See [Python](#python) for writing your own scripts.
 
 Without installing, GStreamer finds the plugin through
 `GST_PLUGIN_PATH`. The Python package sets it on its own; for `gst-launch-1.0`
@@ -152,6 +164,41 @@ pkg-config --cflags --libs mlstreammeta mlstreaminfer mlstreammemory
 ```
 
 ## Python
+
+### Running Python code
+
+Use Homebrew's Python, the one that has the GStreamer bindings
+(`brew install pygobject3`):
+
+```sh
+/opt/homebrew/bin/python3 my_app.py
+```
+
+`import mlstream` must find the package. Pick one:
+
+| Situation | What to do |
+|---|---|
+| Installed with `scripts/install.sh` | nothing, `import mlstream` works anywhere |
+| Source tree, not installed | `export PYTHONPATH=/path/to/MLStream/bindings/python` (after `ninja -C build`) |
+| Examples in `examples/python/` | nothing, they add the source tree themselves |
+
+The package locates the native libraries and the GStreamer plugin by
+itself (source tree `build/`, or the install prefix). Override with
+`MLSTREAM_LIB_DIR` and `GST_PLUGIN_PATH` if they live elsewhere.
+
+Examples:
+
+```sh
+# detections per frame; --display opens the grid window
+/opt/homebrew/bin/python3 examples/python/detect.py samples/deepstream/sample_720p.mp4
+/opt/homebrew/bin/python3 examples/python/detect.py \
+  samples/deepstream/sample_720p.mp4 rtsp://127.0.0.1:8554/cam0 --display
+MLSTREAM_CONFIG=configs/my_model.ini /opt/homebrew/bin/python3 examples/python/detect.py video.mp4
+```
+
+Ctrl+C stops a running pipeline. Python tests: `meson test -C build test_python`.
+
+### Using the package
 
 `import mlstream` initialises GStreamer with the MLStream plugin loaded.
 
@@ -439,9 +486,19 @@ DeepStream/              NVIDIA DeepStream sources, reference only (git-ignored)
 
 ## Licenses
 
-- MLStream: license not chosen yet (the plugin declares "Proprietary" as a
-  placeholder).
+- MLStream: Copyright (c) 2026 Le Minh Hoang, licensed under the
+  [GNU Lesser General Public License v2.1 or later](LICENSE)
+  (LGPL-2.1-or-later), the same license as GStreamer. In short: you can
+  use MLStream in any application, including closed-source commercial
+  products, as long as you link to it dynamically (the plugin and the
+  `.dylib` libraries already are). If you modify MLStream itself and
+  distribute the result, you must publish those modifications under the
+  same license.
 - Ultralytics YOLO models and code: AGPL-3.0. Check before shipping a
   product with them, or use a differently licensed model.
 - DeepStream sample videos: NVIDIA's files under the NGC container license,
   for local development and testing only; do not redistribute or commit them.
+
+MLStream is an independent project, not affiliated with or endorsed by
+NVIDIA or Apple. DeepStream is a trademark of NVIDIA Corporation; it is
+mentioned only to describe the architecture MLStream follows.

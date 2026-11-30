@@ -1,16 +1,26 @@
 """Print detections per frame (DeepStream test1 style).
 
-    PYTHONPATH=bindings/python /opt/homebrew/bin/python3 \
-        examples/python/detect.py samples/deepstream/sample_720p.mp4 [--display]
+    /opt/homebrew/bin/python3 examples/python/detect.py SOURCE... [--display]
+
+SOURCE: video files or URIs (rtsp://...), up to 16.
+Uses configs/yolov8n.ini of this repository (override: MLSTREAM_CONFIG).
 """
+import os
 import sys
 from collections import Counter
+from pathlib import Path
 
-import mlstream
+ROOT = Path(__file__).resolve().parents[2]
+# run from the source tree without installing
+sys.path.insert(0, str(ROOT / "bindings" / "python"))
+
+import mlstream  # noqa: E402
 
 srcs = [a for a in sys.argv[1:] if not a.startswith("--")]
-p = mlstream.Pipeline(srcs, config="configs/yolov8n.ini",
-                      display="--display" in sys.argv)
+if not srcs:
+    sys.exit(__doc__)
+config = os.environ.get("MLSTREAM_CONFIG", ROOT / "configs" / "yolov8n.ini")
+p = mlstream.Pipeline(srcs, config=config, display="--display" in sys.argv)
 totals = Counter()
 
 

@@ -1,6 +1,8 @@
 project('mlstream', 'c', 'objc',
   version : '0.1.0',
-  meson_version : '>= 1.0',
+  license : 'LGPL-2.1-or-later',
+  license_files : 'LICENSE',
+  meson_version : '>= 1.1',
   default_options : [
     'c_std=gnu11',
     'warning_level=2',

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 260" width="1040" height="260">
+  <title>MLStream</title>
+  <g transform="translate(10 10) scale(0.47)">
+<defs>
+    <linearGradient id="bg-light" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4F46E5"/>
+      <stop offset="0.55" stop-color="#2563EB"/>
+      <stop offset="1" stop-color="#06B6D4"/>
+    </linearGradient>
+  </defs>
+  <!-- tile -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg-light)"/>
+  <!-- detection box corners -->
+  <g fill="none" stroke="#FFFFFF" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M104 176 V104 H176"/>
+    <path d="M336 104 H408 V176"/>
+    <path d="M408 336 V408 H336"/>
+    <path d="M176 408 H104 V336"/>
+  </g>
+  <!-- play triangle made of stream lines -->
+  <g stroke="#FFFFFF" stroke-width="20" stroke-linecap="round">
+    <line x1="184" y1="160" x2="202" y2="160"/>
+    <line x1="184" y1="192" x2="242" y2="192"/>
+    <line x1="184" y1="224" x2="282" y2="224"/>
+    <line x1="184" y1="256" x2="322" y2="256"/>
+    <line x1="184" y1="288" x2="282" y2="288"/>
+    <line x1="184" y1="320" x2="242" y2="320"/>
+    <line x1="184" y1="352" x2="202" y2="352"/>
+  </g>
+  <!-- inference point at the tip -->
+  <circle cx="366" cy="256" r="18" fill="#FDE047"/>
+  </g>
+  <text x="272" y="146" font-family="-apple-system, BlinkMacSystemFont, &quot;SF Pro Display&quot;, &quot;Helvetica Neue&quot;, Helvetica, Arial, sans-serif" font-size="112" font-weight="700" letter-spacing="-3" fill="#111827">ML<tspan fill="url(#text-light)">Stream</tspan></text>
+  <text x="276" y="204" font-family="-apple-system, BlinkMacSystemFont, &quot;SF Pro Display&quot;, &quot;Helvetica Neue&quot;, Helvetica, Arial, sans-serif" font-size="34" font-weight="500" fill="#4B5563">Multi-stream video AI for macOS</text>
+  <defs>
+    <linearGradient id="text-light" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#4F46E5"/>
+      <stop offset="0.6" stop-color="#2563EB"/>
+      <stop offset="1" stop-color="#06B6D4"/>
+    </linearGradient>
+  </defs>
+</svg>
