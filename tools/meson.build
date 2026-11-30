@@ -2,3 +2,8 @@ gst_app_dep_tools = dependency('gstreamer-app-1.0', version : gst_req)
 
 executable('mlstream-dump', 'mlstream-dump.c',
   dependencies : [mlstreammeta_dep, gst_app_dep_tools])
+
+rtsp_test_server = executable('rtsp-test-server', 'rtsp-test-server.c',
+  dependencies : [gst_dep,
+                  dependency('gstreamer-rtsp-server-1.0', version : gst_req),
+                  dependency('gstreamer-pbutils-1.0', version : gst_req)])

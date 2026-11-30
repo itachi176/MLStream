@@ -42,6 +42,7 @@ struct _GstMLStreamMux {
   guint height;
   gboolean enable_padding;
   gint64 batched_push_timeout;  /* microseconds, live sources only */
+  gboolean sync_inputs;         /* time-slot batching (see .c) */
 
   /* negotiated output; protected by the object lock (read from every
    * sink pad thread) */

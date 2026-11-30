@@ -8,6 +8,7 @@
 #include "gstmlosd.h"
 #include "gstmlstreammux.h"
 #include "gstmltiler.h"
+#include "gstmlurisrcbin.h"
 #include "gstmlupload.h"
 
 static gboolean
@@ -31,6 +32,8 @@ plugin_init (GstPlugin *plugin)
       GST_TYPE_ML_INFER);
   ok &= gst_element_register (plugin, "mlosd", GST_RANK_NONE,
       GST_TYPE_ML_OSD);
+  ok &= gst_element_register (plugin, "mlurisrcbin", GST_RANK_NONE,
+      GST_TYPE_ML_URI_SRC_BIN);
   return ok;
 }
 

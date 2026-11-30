@@ -11,6 +11,13 @@
  *
  * Batching policy:
  *   - at most one frame per source per batch;
+ *   - sync-inputs (default): a batch is a time slot [t0, t0 + d) where t0 is
+ *     the earliest pending frame (running time) and d the shortest frame
+ *     duration among the sources; a source contributes only if its next
+ *     frame falls in the slot. Sources with different frame rates then keep
+ *     their real pace (a 25 fps source appears in 5 of 6 batches next to a
+ *     30 fps one) instead of all advancing one frame per batch. No frame is
+ *     duplicated or dropped;
  *   - non-live: wait until every non-EOS source has a frame (lossless);
  *   - live: additionally push a partial batch when batched-push-timeout
  *     expires (GstAggregator timeout);
@@ -41,6 +48,7 @@ enum {
   PROP_HEIGHT,
   PROP_ENABLE_PADDING,
   PROP_BATCHED_PUSH_TIMEOUT,
+  PROP_SYNC_INPUTS,
 };
 
 #define DEFAULT_BATCH_SIZE 0
@@ -48,6 +56,8 @@ enum {
 #define DEFAULT_HEIGHT 1080
 #define DEFAULT_ENABLE_PADDING FALSE
 #define DEFAULT_BATCHED_PUSH_TIMEOUT 40000      /* 40 ms */
+#define DEFAULT_SYNC_INPUTS TRUE
+#define FALLBACK_FRAME_DURATION (GST_SECOND / 30)
 
 static GstStaticPadTemplate sink_template = GST_STATIC_PAD_TEMPLATE ("sink_%u",
     GST_PAD_SINK, GST_PAD_REQUEST,
@@ -294,6 +304,48 @@ scale_probe (GstPad *pad, GstPadProbeInfo *info, gpointer user_data)
   return GST_PAD_PROBE_OK;
 }
 
+static GstClockTime
+head_running_time (GstMLStreamMuxPad *pad, GstClockTime *duration)
+{
+  GstAggregatorPad *apad = GST_AGGREGATOR_PAD (pad);
+  GstBuffer *buf = gst_aggregator_pad_peek_buffer (apad);
+  GstClockTime rt = GST_CLOCK_TIME_NONE;
+
+  *duration = GST_CLOCK_TIME_NONE;
+  if (!buf)
+    return rt;
+  if (GST_BUFFER_PTS_IS_VALID (buf))
+    rt = gst_segment_to_running_time (&apad->segment, GST_FORMAT_TIME,
+        GST_BUFFER_PTS (buf));
+  if (pad->have_info && GST_VIDEO_INFO_FPS_N (&pad->info) > 0)
+    *duration = gst_util_uint64_scale_int (GST_SECOND,
+        GST_VIDEO_INFO_FPS_D (&pad->info), GST_VIDEO_INFO_FPS_N (&pad->info));
+  else if (GST_BUFFER_DURATION_IS_VALID (buf))
+    *duration = GST_BUFFER_DURATION (buf);
+  gst_buffer_unref (buf);
+  return rt;
+}
+
+/* End of the current time slot (sync-inputs), or NONE = take everything. */
+static GstClockTime
+slot_deadline (GstMLStreamMux *self, GList *pads)
+{
+  GstClockTime t0 = GST_CLOCK_TIME_NONE, d = GST_CLOCK_TIME_NONE;
+
+  for (GList *l = pads; l; l = l->next) {
+    GstClockTime dur, rt = head_running_time (l->data, &dur);
+    if (GST_CLOCK_TIME_IS_VALID (rt) && (!GST_CLOCK_TIME_IS_VALID (t0) ||
+            rt < t0))
+      t0 = rt;
+    if (GST_CLOCK_TIME_IS_VALID (dur) && dur > 0 &&
+        (!GST_CLOCK_TIME_IS_VALID (d) || dur < d))
+      d = dur;
+  }
+  if (!GST_CLOCK_TIME_IS_VALID (t0))
+    return GST_CLOCK_TIME_NONE;
+  return t0 + (GST_CLOCK_TIME_IS_VALID (d) ? d : FALLBACK_FRAME_DURATION);
+}
+
 static GstFlowReturn
 gst_ml_streammux_aggregate (GstAggregator *agg, gboolean timeout)
 {
@@ -325,11 +377,22 @@ gst_ml_streammux_aggregate (GstAggregator *agg, gboolean timeout)
       all_eos = FALSE;
   }
 
-  /* Take at most one frame per source, starting at the round-robin index. */
+  GstClockTime deadline = self->sync_inputs ? slot_deadline (self, pads) :
+      GST_CLOCK_TIME_NONE;
+
+  /* Take at most one frame per source, starting at the round-robin index;
+   * with sync-inputs only frames inside the current time slot. */
   for (guint i = 0; i < n_pads && n < max_frames; i++) {
     GstMLStreamMuxPad *pad =
         g_list_nth_data (pads, (self->rr_start + i) % n_pads);
-    GstBuffer *buf = gst_aggregator_pad_pop_buffer (GST_AGGREGATOR_PAD (pad));
+    GstBuffer *buf;
+
+    if (GST_CLOCK_TIME_IS_VALID (deadline)) {
+      GstClockTime dur, rt = head_running_time (pad, &dur);
+      if (GST_CLOCK_TIME_IS_VALID (rt) && rt >= deadline)
+        continue;               /* belongs to a later batch */
+    }
+    buf = gst_aggregator_pad_pop_buffer (GST_AGGREGATOR_PAD (pad));
     if (!buf)
       continue;
     chosen[n] = pad;
@@ -566,6 +629,9 @@ gst_ml_streammux_set_property (GObject *object, guint prop_id,
     case PROP_ENABLE_PADDING:
       self->enable_padding = g_value_get_boolean (value);
       break;
+    case PROP_SYNC_INPUTS:
+      self->sync_inputs = g_value_get_boolean (value);
+      break;
     case PROP_BATCHED_PUSH_TIMEOUT:
       self->batched_push_timeout = g_value_get_int64 (value);
       apply_latency (self);
@@ -593,6 +659,9 @@ gst_ml_streammux_get_property (GObject *object, guint prop_id, GValue *value,
       break;
     case PROP_ENABLE_PADDING:
       g_value_set_boolean (value, self->enable_padding);
+      break;
+    case PROP_SYNC_INPUTS:
+      g_value_set_boolean (value, self->sync_inputs);
       break;
     case PROP_BATCHED_PUSH_TIMEOUT:
       g_value_set_int64 (value, self->batched_push_timeout);
@@ -639,6 +708,11 @@ gst_ml_streammux_class_init (GstMLStreamMuxClass *klass)
       g_param_spec_boolean ("enable-padding", "Enable padding",
           "Keep aspect ratio when scaling (letterbox)",
           DEFAULT_ENABLE_PADDING, flags));
+  g_object_class_install_property (gobject_class, PROP_SYNC_INPUTS,
+      g_param_spec_boolean ("sync-inputs", "Sync inputs",
+          "Batch by time slot so sources keep their own frame rate "
+          "(FALSE: every source advances one frame per batch)",
+          DEFAULT_SYNC_INPUTS, flags));
   g_object_class_install_property (gobject_class, PROP_BATCHED_PUSH_TIMEOUT,
       g_param_spec_int64 ("batched-push-timeout", "Batched push timeout",
           "Live sources: microseconds to wait for missing streams before "
@@ -673,6 +747,7 @@ gst_ml_streammux_init (GstMLStreamMux *self)
   self->width = DEFAULT_WIDTH;
   self->height = DEFAULT_HEIGHT;
   self->enable_padding = DEFAULT_ENABLE_PADDING;
+  self->sync_inputs = DEFAULT_SYNC_INPUTS;
   self->batched_push_timeout = DEFAULT_BATCHED_PUSH_TIMEOUT;
   self->out_format = GST_VIDEO_FORMAT_NV12;
   self->last_pts = GST_CLOCK_TIME_NONE;

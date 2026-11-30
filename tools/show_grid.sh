@@ -8,6 +8,8 @@
 # first; extra tiles get random clips, e.g. 4x4 = 9 clips + 7 random repeats.
 #
 # Environment:
+#   URIS="rtsp://a rtsp://b ..." use these sources (cameras, files, ...)
+#                                instead of the sample clips
 #   SHUFFLE=1                    random order for all tiles
 #   SEED=n                       reproducible random choice
 #   INTERVAL=n                   run the model on 1 batch out of n+1 (16
@@ -70,22 +72,25 @@ if (( N > 16 )); then
   echo "max 16 streams per batch; using 16 of the ${ROWS}x${COLS} tiles" >&2
   N=16
 fi
-[[ -n "${SEED:-}" ]] && RANDOM=$SEED
-if [[ -n "${SHUFFLE:-}" ]]; then
-  for ((i = ${#POOL[@]} - 1; i > 0; i--)); do
-    j=$((RANDOM % (i + 1))); t=${POOL[i]}; POOL[i]=${POOL[j]}; POOL[j]=$t
+
+uris=()
+if [[ -n "${URIS:-}" ]]; then
+  read -r -a uris <<< "$URIS"
+  (( ${#uris[@]} < N )) && N=${#uris[@]}
+else
+  [[ -n "${SEED:-}" ]] && RANDOM=$SEED
+  if [[ -n "${SHUFFLE:-}" ]]; then
+    for ((i = ${#POOL[@]} - 1; i > 0; i--)); do
+      j=$((RANDOM % (i + 1))); t=${POOL[i]}; POOL[i]=${POOL[j]}; POOL[j]=$t
+    done
+  fi
+  for ((i = 0; i < N; i++)); do
+    if (( i < ${#POOL[@]} )); then c=${POOL[i]}; else c=${POOL[RANDOM % ${#POOL[@]}]}; fi
+    uris+=("file://$S/${c%%:*}")
   done
 fi
-clips=()
 for ((i = 0; i < N; i++)); do
-  if (( i < ${#POOL[@]} )); then
-    clips+=("${POOL[i]}")
-  else
-    clips+=("${POOL[RANDOM % ${#POOL[@]}]}")
-  fi
-done
-for ((i = 0; i < N; i++)); do
-  printf 'src %-2d -> %s\n' "$i" "${clips[i]%%:*}" >&2
+  printf 'src %-2d -> %s\n' "$i" "${uris[i]}" >&2
 done
 
 args=(mlstreammux name=m batch-size=$N width=1280 height=720
@@ -93,11 +98,9 @@ args=(mlstreammux name=m batch-size=$N width=1280 height=720
       ! mltiler rows="$ROWS" columns="$COLS" width="$W" height="$H"
       "${OSD[@]}"
       ! mldownload ! videoconvert ! "${OUT[@]}")
-i=0
-for c in "${clips[@]}"; do
-  args+=(filesrc location="$S/${c%%:*}" ! qtdemux ! "${c##*:}parse" ! mldec
-         ! queue ! "m.sink_$i")
-  i=$((i + 1))
+for ((i = 0; i < N; i++)); do
+  # mlurisrcbin: any URI -> decoded frames; RTSP reconnects by itself
+  args+=(mlurisrcbin uri="${uris[i]}" ! queue ! "m.sink_$i")
 done
 
 exec gst-launch-1.0 "${args[@]}"

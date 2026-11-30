@@ -339,6 +339,57 @@ test_live_timeout (void)
   g_assert_cmpuint (st.size_histogram[1], >=, 40);
 }
 
+/* ---- sync-inputs: 30 fps + 25 fps keep their own pace ------------------ */
+
+typedef struct {
+  guint late;                   /* frames outside their batch's time slot */
+} SlotCheck;
+
+static void
+check_slot (GstBuffer *buf, MLBatchMeta *batch, gpointer data)
+{
+  SlotCheck *c = data;
+  GstClockTime t0 = GST_BUFFER_PTS (buf);
+
+  for (guint i = 0; i < ml_batch_meta_get_num_frames (batch); i++) {
+    GstClockTime pts = ml_batch_meta_get_frame (batch, i)->pts;
+    /* segments start at 0: pts == running time; slot = 1/30 s */
+    if (pts < t0 || pts >= t0 + GST_SECOND / 30)
+      c->late++;
+  }
+}
+
+static void
+test_sync_inputs_mixed_rates (void)
+{
+  const gchar *b[2] = {
+    "videotestsrc num-buffers=60 ! "
+        "video/x-raw,format=NV12,width=320,height=240,framerate=30/1",
+    "videotestsrc num-buffers=50 ! "
+        "video/x-raw,format=NV12,width=320,height=240,framerate=25/1",
+  };
+  SlotCheck c = { 0 };
+  Expect e = { 320, 240, check_slot, &c };
+  Stats st;
+
+  /* 2 s of video: 60 batches, the 25 fps source in 50 of them */
+  run_mux ("width=320 height=240", b, 2, &e, &st, 10);
+  g_assert_cmpuint (st.batches, ==, 60);
+  g_assert_cmpuint (st.per_source[0], ==, 60);
+  g_assert_cmpuint (st.per_source[1], ==, 50);
+  g_assert_cmpuint (st.size_histogram[2], ==, 50);
+  g_assert_cmpuint (st.size_histogram[1], ==, 10);
+  g_assert_cmpuint (c.late, ==, 0);
+
+  /* legacy mode: both advance one frame per batch, the 25 fps source runs
+   * ahead of the 30 fps one */
+  c.late = 0;
+  run_mux ("width=320 height=240 sync-inputs=false", b, 2, &e, &st, 10);
+  g_assert_cmpuint (st.batches, ==, 60);
+  g_assert_cmpuint (st.size_histogram[2], ==, 50);
+  g_assert_cmpuint (c.late, >, 0);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -352,6 +403,8 @@ main (int argc, char **argv)
   g_test_add_func ("/mux/per-stream-eos", test_per_stream_eos);
   g_test_add_func ("/mux/round-robin", test_round_robin);
   g_test_add_func ("/mux/live-timeout", test_live_timeout);
+  g_test_add_func ("/mux/sync-inputs-mixed-rates",
+      test_sync_inputs_mixed_rates);
 
   return g_test_run ();
 }

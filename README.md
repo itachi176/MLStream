@@ -39,6 +39,16 @@ tools/show_grid.sh 1920x1080 2 4 glimagesink   # bigger, resizable window
 NOAI=1 tools/show_grid.sh                      # grid only, no inference
 SNAPSHOT_DIR=/tmp/grid tools/show_grid.sh      # one PNG per second instead of a window
 
+# any URI (file://, rtsp://, http://) with RTSP auto-reconnect
+gst-launch-1.0 mlstreammux name=m width=1280 height=720 ! fakesink \
+  mlurisrcbin uri=rtsp://camera-1/stream ! m.sink_0 \
+  mlurisrcbin uri=file://$PWD/samples/deepstream/sample_720p.mp4 ! m.sink_1
+
+# fake RTSP cameras (test pattern and/or files) + the demo on 8 RTSP streams
+build/tools/rtsp-test-server --port 8554 test samples/deepstream/sample_720p.mp4
+tools/rtsp_demo.sh
+URIS="rtsp://cam1/x rtsp://cam2/y" tools/show_grid.sh 1280x720 1 2   # your cameras
+
 # camera / any raw source: upload into MLPixelBuffer memory first
 gst-launch-1.0 mlstreammux name=m width=1280 height=720 ! fakesink \
   avfvideosrc ! videoconvert ! video/x-raw,format=NV12 ! mlupload ! m.sink_0
@@ -98,8 +108,9 @@ build/tools/mlstream-dump "filesrc location=samples/deepstream/sample_720p.mp4 \
 
 | Element | DeepStream equivalent | What it does |
 |---|---|---|
+| `mlurisrcbin` | `nvurisrcbin` | any URI → decoded frames, RTSP reconnect (`reconnect-interval`, `data-timeout`, `rtsp-protocols`) |
 | `mldec` | `nvv4l2decoder` | H.264/HEVC → zero-copy CVPixelBuffer (VideoToolbox) |
-| `mlstreammux` | `nvstreammux` | N streams → batches + `MLBatchMeta`, HW scaling |
+| `mlstreammux` | `nvstreammux` | N streams → batches + `MLBatchMeta`, HW scaling, `sync-inputs` for mixed frame rates |
 | `mlinfer` | `nvinfer` | Core ML model on each frame of the batch → `MLObjectMeta` (config file + parser) |
 | `mlosd` | `nvdsosd` | draws boxes + labels from meta (CoreGraphics/CoreText) |
 | `mltiler` | `nvmultistreamtiler` | batch → one grid frame (Metal), meta mapped to tiles |
@@ -128,10 +139,10 @@ libs/include/mlstream/   public headers
 libs/mlstreammeta/       MLBatchMeta / MLFrameMeta / MLObjectMeta
 libs/mlstreammemory/     CVPixelBuffer-backed GstMemory + pool
 libs/mlstreaminfer/      tensors, parsers (yolo), NMS: ABI for custom parsers
-plugins/mlstream/        GStreamer plugin: mldec, mlstreammux, mlinfer, mltiler, mlosd, mlupload, mldownload
+plugins/mlstream/        GStreamer plugin: mlurisrcbin, mldec, mlstreammux, mlinfer, mltiler, mlosd, mlupload, mldownload
 configs/                 model configs for mlinfer
 models/                  exported models (git-ignored)
-tools/                   benchmarks, sample download
+tools/                   demos, benchmarks, sample download, rtsp-test-server, mlstream-dump
 samples/                 test videos (git-ignored)
 tests/                   GLib unit tests
 DeepStream/              upstream DeepStream sources (reference only)

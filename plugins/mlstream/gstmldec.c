@@ -24,6 +24,8 @@
 
 #include <mlstream/mlpixelbuffermemory.h>
 
+#include "mlreorder.h"
+
 GST_DEBUG_CATEGORY_STATIC (gst_ml_dec_debug);
 #define GST_CAT_DEFAULT gst_ml_dec_debug
 
@@ -33,6 +35,8 @@ enum {
 };
 
 #define DEFAULT_REQUIRE_HARDWARE FALSE
+/* Reorder depth when the SPS doesn't tell (only used without DTS). */
+#define FALLBACK_REORDER_DEPTH 4
 
 typedef struct {
   guint32 frame_number;
@@ -230,10 +234,13 @@ drain_output_queue (GstMLDec *self, gboolean force)
   }
 
   while ((out = g_queue_peek_head (&self->reorder_queue))) {
-    gboolean ready = force ||
-        !GST_CLOCK_TIME_IS_VALID (out->pts) ||
-        !GST_CLOCK_TIME_IS_VALID (self->last_dts) ||
-        out->pts <= self->last_dts;
+    gboolean ready;
+    if (force || !GST_CLOCK_TIME_IS_VALID (out->pts))
+      ready = TRUE;
+    else if (GST_CLOCK_TIME_IS_VALID (self->last_dts))
+      ready = out->pts <= self->last_dts;
+    else                        /* no DTS: hold reorder_depth frames */
+      ready = g_queue_get_length (&self->reorder_queue) > self->reorder_depth;
     if (!ready)
       break;
     g_queue_pop_head (&self->reorder_queue);
@@ -429,6 +436,16 @@ gst_ml_dec_set_format (GstVideoDecoder *dec, GstVideoCodecState *state)
   desc = create_format_description (self, state->caps);
   if (!desc)
     return FALSE;
+
+  {
+    GstStructure *st = gst_caps_get_structure (state->caps, 0);
+    const GValue *cd = gst_structure_get_value (st, "codec_data");
+    gint depth = ml_reorder_depth (gst_structure_has_name (st, "video/x-h265"),
+        cd && GST_VALUE_HOLDS_BUFFER (cd) ? gst_value_get_buffer (cd) : NULL);
+    self->reorder_depth = depth >= 0 ? (guint) depth : FALLBACK_REORDER_DEPTH;
+    GST_INFO_OBJECT (self, "reorder depth %u%s", self->reorder_depth,
+        depth >= 0 ? "" : " (fallback)");
+  }
   fmt = choose_output_format (self);
 
   /* Reuse the session if it can take the new parameters. */

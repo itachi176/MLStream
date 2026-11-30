@@ -27,6 +27,8 @@ struct _GstMLDec {
    * sorted by PTS (MLDecOutput*), and the DTS of the last submitted frame. */
   GQueue reorder_queue;
   GstClockTime last_dts;
+  /* Without DTS (RTP): frames to hold back, from the SPS. */
+  guint reorder_depth;
 
   /* properties */
   gboolean require_hardware;

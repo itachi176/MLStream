@@ -57,6 +57,7 @@ src_7 → mldec ─┘
 | 6d | `MLClassifierMeta` + secondary mode (classifier on object crops) | |
 | 7 | `mlosd` | done |
 | 8 | performance: concurrency, SIMD parser, Metal preprocess, queues | done (first pass) |
+| S2 | sources: `mlurisrcbin` (file/RTSP, reconnect), mux `sync-inputs` | done |
 | 9 | `mltracker`, `interval` | |
 | 10 | demux, RTSP, SGIE, msgbroker, Swift API | |
 
@@ -107,6 +108,12 @@ src_7 → mldec ─┘
   vfunc can't be used for this: it asserts the buffer does not grow.
 - Output PTS = earliest running time in the batch, kept monotonic. Per-frame
   original PTS is in `MLFrameMeta.pts`.
+- `sync-inputs` (default TRUE): a batch is a time slot `[t0, t0 + d)`, t0 =
+  earliest pending frame, d = shortest frame duration among sources; a
+  source contributes only if its next frame is in the slot. Mixed frame
+  rates keep their real pace (a 25 fps clip next to 30 fps ones shows
+  ~25 fps instead of being pulled to 30). `sync-inputs=false` = the old
+  "one frame per source per batch".
 - Letterbox offsets are not recorded in the meta yet (needed when mlinfer
   maps boxes back to source coordinates).
 
@@ -250,6 +257,36 @@ Where the time went, and why each change helped:
 
 Not done yet (next candidates): cross-batch pipelining (submit batch k+1
 while k finishes), a batch-N Core ML model, zero-copy display sink.
+
+## mlurisrcbin (nvurisrcbin equivalent)
+
+```
+[rebuilt on reconnect]  rtsp://  rtspsrc -> rtph26Xdepay -> h26Xparse
+                        others   urisourcebin parse-streams -> h26Xparse
+[persistent]            mldec -> ghost "src"
+```
+
+- First H.264/HEVC video stream is decoded; others go to fakesinks.
+- The parser converts any packaging (byte-stream, avc3, hev1) to what
+  mldec takes (avc / hvc1).
+- Live URIs reconnect (new source chain, same src pad, downstream links
+  untouched) on: child ERROR (swallowed, also from a source being torn
+  down), EOS (let through the decoder so it drains its reorder queue,
+  dropped at the decoder output), or no frame for `data-timeout` s. Waits
+  `reconnect-interval`, posts `ml-source-reconnect`, gives up with an error
+  after `reconnect-attempts` consecutive failures.
+- Time base: rtspsrc runs with `buffer-mode=none` (RTP timestamps; the
+  default "slave" mode jitters PTS by 10-20 ms and puts B-frames out of
+  order). A reconnected source gets its own base time (= now, start-time
+  NONE) so its jitterbuffer behaves like in a fresh pipeline (otherwise it
+  hits the NPT stop of finite streams at once and sends EOS), and the bin's
+  src pad gets an offset = running time at reconnect, so downstream sees
+  continuous running time (no "late" frames in sync'ed sinks).
+- mldec without DTS (RTP): holds `reorder_depth` frames, read from the SPS
+  (`num_reorder_frames` / `max_num_reorder_pics`, 0 for baseline, DPB size
+  from the level otherwise).
+- `tools/rtsp-test-server` fakes cameras (live pattern or files);
+  `tools/rtsp_demo.sh` = the grid demo on 8 RTSP streams.
 
 ## Known limits
 
