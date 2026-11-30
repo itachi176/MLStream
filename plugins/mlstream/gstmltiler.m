@@ -566,6 +566,7 @@ gst_ml_tiler_transform (GstBaseTransform *trans, GstBuffer *inbuf,
       f->batch_id = 0;
       f->pipeline_width = layout.width;
       f->pipeline_height = layout.height;
+      f->surface_rect = (MLRect) { t.x, t.y, t.w, t.h };
     }
   }
 

@@ -267,6 +267,11 @@ test_meta_mapping (void)
     guint x, y;
 
     g_assert_cmpuint (f->batch_id, ==, 0);      /* single output surface */
+    /* surface_rect = the tile: 2x4 over 800x400 -> 200x200 tiles */
+    g_assert_cmpfloat (f->surface_rect.left, ==, (f->source_id % 4) * 200.0f);
+    g_assert_cmpfloat (f->surface_rect.top, ==, (f->source_id / 4) * 200.0f);
+    g_assert_cmpfloat (f->surface_rect.width, ==, 200.0f);
+    g_assert_cmpfloat (f->surface_rect.height, ==, 200.0f);
     g_assert_cmpuint (f->pipeline_width, ==, OUT_W);
     g_assert_cmpuint (f->pipeline_height, ==, OUT_H);
     g_assert_cmpint (o->class_id, ==, (gint) f->source_id);

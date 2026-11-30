@@ -55,7 +55,7 @@ src_7 → mldec ─┘
 | 6b | Vision backend + `vision-detector` parser | next |
 | 6c | custom parsers from a `.dylib` (+ template) | |
 | 6d | `MLClassifierMeta` + secondary mode (classifier on object crops) | |
-| 7 | `mlosd` | |
+| 7 | `mlosd` | done |
 | 8 | Core ML batch backend + Metal preprocess + async | |
 | 9 | `mltracker`, `interval` | |
 | 10 | demux, RTSP, SGIE, msgbroker, Swift API | |
@@ -198,6 +198,26 @@ YOLOv8n 640, `tools/bench_mux.sh` with `TAIL=mlinfer ...`:
 So: export fp16 for the Neural Engine. Headroom is thin; step 8 (true
 batch model, async pipeline, Metal preprocess) is where throughput comes
 from.
+
+## mlosd notes
+
+- In place on BGRA MLPixelBuffer (normally right after `mltiler`, whose
+  meta is already in tile coordinates). For each frame, its objects are
+  drawn on the surface `frame->batch_id`.
+- CoreGraphics bitmap context over the locked IOSurface (no copy; the CPU
+  only writes the pixels it draws) + CoreText labels (`"<label> <conf>"`,
+  black on a box in the class colour, above the object or inside if there
+  is no room). One colour per class id (20-colour palette).
+- Properties: `display-bbox`, `display-text`, `border-width`, `text-size`,
+  `display-fps` (all changeable while playing).
+- `display-fps`: per-source rate of frames reaching mlosd (1 s windows),
+  drawn as `src N  30.0 fps` at the top-left of the frame's area
+  `MLFrameMeta.surface_rect` (set by mltiler to the tile; all-zero = whole
+  surface).
+
+Full demo pipeline, 8 × `sample_ride_bike.mov` (1080p) → mux 1280x720 →
+YOLOv8n fp16 → 2x4 tiler 1920x1080 → mlosd: **~258 frames/s (1.1x
+realtime for 8 × 30 fps)**; mlosd costs ~4%.
 
 ## Known limits
 

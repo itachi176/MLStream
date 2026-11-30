@@ -33,9 +33,11 @@ gst-launch-1.0 mlstreammux name=m batch-size=4 width=1280 height=720 ! fakesink 
   filesrc location=$S/sample_ride_bike.mov ! qtdemux ! h264parse ! mldec ! queue ! m.sink_2 \
   filesrc location=$S/sample_1080p_h265.mp4 ! qtdemux ! h265parse ! mldec ! queue ! m.sink_3
 
-# 8 clips in a 2x4 grid on screen (the "skeleton" demo, no AI yet)
-tools/show_grid.sh                          # 1280x720 window, fits a MacBook screen
+# DeepStream-style demo: 8 clips -> YOLOv8n -> 2x4 grid with boxes + per-stream FPS
+tools/show_grid.sh                             # 1280x720 window, fits a MacBook screen
 tools/show_grid.sh 1920x1080 2 4 glimagesink   # bigger, resizable window
+NOAI=1 tools/show_grid.sh                      # grid only, no inference
+SNAPSHOT_DIR=/tmp/grid tools/show_grid.sh      # one PNG per second instead of a window
 
 # camera / any raw source: upload into MLPixelBuffer memory first
 gst-launch-1.0 mlstreammux name=m width=1280 height=720 ! fakesink \
@@ -95,6 +97,7 @@ build/tools/mlstream-dump "filesrc location=samples/deepstream/sample_720p.mp4 \
 | `mldec` | `nvv4l2decoder` | H.264/HEVC → zero-copy CVPixelBuffer (VideoToolbox) |
 | `mlstreammux` | `nvstreammux` | N streams → batches + `MLBatchMeta`, HW scaling |
 | `mlinfer` | `nvinfer` | Core ML model on each frame of the batch → `MLObjectMeta` (config file + parser) |
+| `mlosd` | `nvdsosd` | draws boxes + labels from meta (CoreGraphics/CoreText) |
 | `mltiler` | `nvmultistreamtiler` | batch → one grid frame (Metal), meta mapped to tiles |
 | `mlupload` | `nvvideoconvert` (upload) | system memory → MLPixelBuffer (copies) |
 | `mldownload` | `nvvideoconvert` (download) | MLPixelBuffer → system memory, frame 0 (debug) |
@@ -121,7 +124,7 @@ libs/include/mlstream/   public headers
 libs/mlstreammeta/       MLBatchMeta / MLFrameMeta / MLObjectMeta
 libs/mlstreammemory/     CVPixelBuffer-backed GstMemory + pool
 libs/mlstreaminfer/      tensors, parsers (yolo), NMS: ABI for custom parsers
-plugins/mlstream/        GStreamer plugin: mldec, mlstreammux, mlinfer, mltiler, mlupload, mldownload
+plugins/mlstream/        GStreamer plugin: mldec, mlstreammux, mlinfer, mltiler, mlosd, mlupload, mldownload
 configs/                 model configs for mlinfer
 models/                  exported models (git-ignored)
 tools/                   benchmarks, sample download

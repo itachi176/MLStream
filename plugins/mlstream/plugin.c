@@ -5,6 +5,7 @@
 #include "gstmldec.h"
 #include "gstmldownload.h"
 #include "gstmlinfer.h"
+#include "gstmlosd.h"
 #include "gstmlstreammux.h"
 #include "gstmltiler.h"
 #include "gstmlupload.h"
@@ -28,6 +29,8 @@ plugin_init (GstPlugin *plugin)
       GST_TYPE_ML_TILER);
   ok &= gst_element_register (plugin, "mlinfer", GST_RANK_NONE,
       GST_TYPE_ML_INFER);
+  ok &= gst_element_register (plugin, "mlosd", GST_RANK_NONE,
+      GST_TYPE_ML_OSD);
   return ok;
 }
 

@@ -94,6 +94,10 @@ struct _MLFrameMeta {
   /* TRUE if a primary inference ran on this frame (vs. skipped by interval). */
   gboolean infer_done;
 
+  /* Where this frame is drawn on surface batch_id. All zero = the whole
+   * surface (batches); mltiler sets it to the frame's tile. */
+  MLRect surface_rect;
+
   /*< private >*/
   GPtrArray *_objects;
   gpointer _reserved[8];
