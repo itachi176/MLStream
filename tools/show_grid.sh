@@ -4,7 +4,14 @@
 #
 #   tools/show_grid.sh [WxH=1280x720] [rows=2] [columns=4] [sink=osxvideosink]
 #
+# One stream per tile (rows x columns, max 16). The 9 sample clips are used
+# first; extra tiles get random clips, e.g. 4x4 = 9 clips + 7 random repeats.
+#
 # Environment:
+#   SHUFFLE=1                    random order for all tiles
+#   SEED=n                       reproducible random choice
+#   INTERVAL=n                   run the model on 1 batch out of n+1 (16
+#                                streams need ~480 fps; INTERVAL=1 halves it)
 #   CONFIG=configs/yolov8n.ini   model config (AI is on when the model exists)
 #   NOAI=1                       grid only, no inference/OSD
 #   SNAPSHOT_DIR=dir             write one PNG per second instead of a window
@@ -33,7 +40,10 @@ CONFIG=${CONFIG:-$ROOT/configs/yolov8n.ini}
 AI=()
 if [[ -z "${NOAI:-}" ]]; then
   if [[ -d "$ROOT/models/yolov8n.mlpackage" || "$CONFIG" != "$ROOT/configs/yolov8n.ini" ]]; then
-    AI=(! mlinfer config-file="$CONFIG")
+    # queues: mux / inference / tiler+osd+display run in separate threads
+    AI=(! queue max-size-buffers=4
+        ! mlinfer config-file="$CONFIG" ${INTERVAL:+interval=$INTERVAL}
+        ! queue max-size-buffers=4)
   else
     echo "no model (run tools/export_yolo.sh) -> grid only" >&2
   fi
@@ -51,11 +61,34 @@ else
   read -r -a OUT <<< "$SINK"
 fi
 
-clips=(sample_1080p_h264.mp4:h264 sample_720p.mp4:h264 sample_ride_bike.mov:h264
-       sample_1080p_h265.mp4:h265 sample_walk.mov:h264 sample_qHD.mp4:h264
-       sample_run.mov:h264 sample_office.mp4:h264)
+POOL=(sample_1080p_h264.mp4:h264 sample_720p.mp4:h264 sample_ride_bike.mov:h264
+      sample_1080p_h265.mp4:h265 sample_walk.mov:h264 sample_qHD.mp4:h264
+      sample_run.mov:h264 sample_office.mp4:h264 fisheye_dist.mp4:h264)
 
-args=(mlstreammux name=m batch-size=8 width=1280 height=720
+N=$((ROWS * COLS))
+if (( N > 16 )); then
+  echo "max 16 streams per batch; using 16 of the ${ROWS}x${COLS} tiles" >&2
+  N=16
+fi
+[[ -n "${SEED:-}" ]] && RANDOM=$SEED
+if [[ -n "${SHUFFLE:-}" ]]; then
+  for ((i = ${#POOL[@]} - 1; i > 0; i--)); do
+    j=$((RANDOM % (i + 1))); t=${POOL[i]}; POOL[i]=${POOL[j]}; POOL[j]=$t
+  done
+fi
+clips=()
+for ((i = 0; i < N; i++)); do
+  if (( i < ${#POOL[@]} )); then
+    clips+=("${POOL[i]}")
+  else
+    clips+=("${POOL[RANDOM % ${#POOL[@]}]}")
+  fi
+done
+for ((i = 0; i < N; i++)); do
+  printf 'src %-2d -> %s\n' "$i" "${clips[i]%%:*}" >&2
+done
+
+args=(mlstreammux name=m batch-size=$N width=1280 height=720
       "${AI[@]}"
       ! mltiler rows="$ROWS" columns="$COLS" width="$W" height="$H"
       "${OSD[@]}"

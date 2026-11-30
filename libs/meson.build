@@ -43,10 +43,11 @@ pkg.generate(mlstreammemory_lib,
   requires : ['gstreamer-1.0', 'gstreamer-video-1.0'])
 
 # --- libmlstreaminfer: tensors, parsers, NMS (stable ABI for custom parsers)
+accelerate_dep = dependency('appleframeworks', modules : ['Accelerate'])
 mlstreaminfer_lib = shared_library('mlstreaminfer',
   'mlstreaminfer/mlinfer.c',
   include_directories : mlstream_inc,
-  dependencies : [gst_dep, mlstreammeta_dep],
+  dependencies : [gst_dep, mlstreammeta_dep, accelerate_dep],
   version : meson.project_version(),
   install : true)
 

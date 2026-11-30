@@ -56,7 +56,7 @@ src_7 → mldec ─┘
 | 6c | custom parsers from a `.dylib` (+ template) | |
 | 6d | `MLClassifierMeta` + secondary mode (classifier on object crops) | |
 | 7 | `mlosd` | done |
-| 8 | Core ML batch backend + Metal preprocess + async | |
+| 8 | performance: concurrency, SIMD parser, Metal preprocess, queues | done (first pass) |
 | 9 | `mltracker`, `interval` | |
 | 10 | demux, RTSP, SGIE, msgbroker, Swift API | |
 
@@ -174,9 +174,8 @@ frame --preprocess--> model input --backend--> MLTensor[]
   Built-in `yolo` = Ultralytics v8/v11 raw head `[1, 4+C, N]` (either axis
   order; `num-classes` disambiguates tiny heads). Parsers work in model
   coordinates only; mapping back to the frame is shared code.
-- **Preprocess** today: `VTPixelTransferSession` (letterbox = black padding,
-  Ultralytics pads gray 114 — slightly lower recall on some low-confidence
-  objects; Metal preprocessing in step 8 will match it).
+- **Preprocess**: Metal by default (`[preprocess] scaler=metal`,
+  `pad-value=114`), or `scaler=vt` (VTPixelTransfer, black padding).
 - Meta: one `MLObjectMeta` per detection (`unique_component_id`, class,
   label, confidence, rect = detector_rect), `infer_done` on the frame.
   `interval=N` infers one batch then skips N.
@@ -218,6 +217,39 @@ from.
 Full demo pipeline, 8 × `sample_ride_bike.mov` (1080p) → mux 1280x720 →
 YOLOv8n fp16 → 2x4 tiler 1920x1080 → mlosd: **~258 frames/s (1.1x
 realtime for 8 × 30 fps)**; mlosd costs ~4%.
+
+## Performance work (step 8)
+
+Measured with `tools/bench_pipeline.sh` (N × `sample_ride_bike.mov` 1080p →
+mux → queue → mlinfer (YOLOv8n fp16) → queue → mltiler → mlosd → fakesink,
+no sync), Apple M5:
+
+| change | 8 streams | 16 streams |
+|---|---|---|
+| baseline (one thread, mux 720p) | 259 fps total (32/stream) | ~287 (18/stream) |
+| + queues between stages | 281 | |
+| + per-frame concurrency in mlinfer (GCD) | 586 (73/stream) | 546 (34/stream) |
+| + vDSP YOLO parser (0.45 → 0.046 ms) | 583 (CPU freed, same fps) | 549 |
+| + Metal preprocessing (scaler=metal) | 569 / 559 at mux 1080p | **733 (46/stream)** |
+
+Where the time went, and why each change helped:
+
+- Raw YOLOv8n fp16 on the ANE is ~1.47 ms/frame (~680/s measured from
+  Python). The baseline ran scale → predict → parse serially per frame, so
+  ANE, CPU and scaler took turns. `dispatch_apply` over the batch overlaps
+  them (each worker owns a scaler session and detection list; Core ML
+  prediction is called concurrently, the ANE serialises internally).
+- With work overlapped, the hardware scaler became the limit (mux and
+  mlinfer each scaled every frame, ~1150 scales/s total). Moving mlinfer's
+  letterbox to a Metal kernel (`mlpreprocess.m`) leaves the scaler to the
+  mux and uses the otherwise idle GPU. It also pads grey 114 and maps
+  exactly through `MLNetworkInfo`: vs Ultralytics on the same frame, 10/10
+  objects matched, mean |Δconf| 0.007 (VT path: 9/10, 0.041).
+- 8 streams are now ANE-latency bound per batch (8 × ~1.5 ms); 16 streams
+  keep the ANE busier, hence higher total throughput.
+
+Not done yet (next candidates): cross-batch pipelining (submit batch k+1
+while k finishes), a batch-N Core ML model, zero-copy display sink.
 
 ## Known limits
 

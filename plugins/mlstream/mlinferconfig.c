@@ -113,6 +113,19 @@ ml_infer_config_load (MLInferConfig *cfg, const gchar *path, GError **error)
     goto out;
   }
   g_free (s);
+  s = get_string (kf, "preprocess", "scaler", "metal");
+  if (g_str_equal (s, "metal"))
+    cfg->metal_scaler = TRUE;
+  else if (g_str_equal (s, "vt"))
+    cfg->metal_scaler = FALSE;
+  else {
+    ERR ("%s: scaler must be metal|vt", path);
+    g_free (s);
+    goto out;
+  }
+  g_free (s);
+  cfg->pad_value = (guint8) CLAMP (get_int (kf, "preprocess", "pad-value",
+          114), 0, 255);
 
   /* [inference] */
   s = get_string (kf, "inference", "network-type", "detector");

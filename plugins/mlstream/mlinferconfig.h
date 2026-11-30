@@ -7,6 +7,8 @@
  *   compute-units=all                            ; all | ane | gpu | cpu
  *   [preprocess]
  *   scaling=letterbox                            ; letterbox | stretch
+ *   scaler=metal                                 ; metal (GPU) | vt (HW scaler)
+ *   pad-value=114                                ; letterbox grey (metal only)
  *   [inference]
  *   network-type=detector                        ; detector (more later)
  *   process-mode=primary                         ; primary (secondary later)
@@ -43,6 +45,8 @@ typedef struct {
   gchar *labels_file;           /* absolute or NULL */
   gchar *compute_units;
   gboolean letterbox;
+  gboolean metal_scaler;        /* else VTPixelTransfer */
+  guint8 pad_value;
   MLNetworkType network_type;
   MLProcessMode process_mode;
   guint interval;

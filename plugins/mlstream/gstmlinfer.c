@@ -10,12 +10,21 @@
  *         --parser--> MLDetection[] (model coords)
  *         --MLNetworkInfo--> frame coords --> MLObjectMeta
  *
- * Preprocess: VTPixelTransferSession scales the whole frame (letterbox or
- * stretch, per config) into a pooled image of the model's input size and
- * pixel format. Backend: Core ML (all frames of the batch in one
- * predictionsFromBatch call). In place: pixels are not modified.
+ * Preprocess: the whole frame is letterboxed (or stretched) into a pooled
+ * image of the model's input size, either on the GPU (scaler=metal,
+ * default: exact MLNetworkInfo mapping, grey padding like Ultralytics,
+ * leaves the hardware scaler to mlstreammux) or with VTPixelTransferSession
+ * (scaler=vt, black padding). In place: pixels are not modified.
+ *
+ * Concurrency: the frames of a batch are processed in parallel with GCD
+ * (dispatch_apply), each worker doing scale -> predict -> parse for one
+ * frame with its own scaler session and detection list. While one frame is
+ * on the Neural Engine, others are being scaled or parsed on the CPU, so
+ * the ANE is not idle between frames (it serialises requests itself).
  */
 #include "gstmlinfer.h"
+
+#include <dispatch/dispatch.h>
 
 #include <mlstream/mlbatchmeta.h>
 
@@ -70,11 +79,14 @@ release_resources (GstMLInfer *self)
   g_clear_pointer (&self->backend, ml_infer_backend_free);
   g_clear_pointer (&self->labels, g_strfreev);
   g_clear_pointer (&self->input_pool, ml_pixel_buffer_pool_unref);
-  g_clear_pointer (&self->detections, ml_detection_list_free);
-  if (self->transfer) {
-    VTPixelTransferSessionInvalidate (self->transfer);
-    CFRelease (self->transfer);
-    self->transfer = NULL;
+  g_clear_pointer (&self->preprocessor, ml_preprocessor_free);
+  for (guint k = 0; k < ML_MAX_BATCH_SIZE; k++) {
+    g_clear_pointer (&self->detections[k], ml_detection_list_free);
+    if (self->transfer[k]) {
+      VTPixelTransferSessionInvalidate (self->transfer[k]);
+      CFRelease (self->transfer[k]);
+      self->transfer[k] = NULL;
+    }
   }
   ml_infer_config_clear (&self->config);
 }
@@ -126,18 +138,25 @@ gst_ml_infer_start (GstBaseTransform *trans)
     goto error;
   }
 
-  if (VTPixelTransferSessionCreate (kCFAllocatorDefault, &self->transfer) !=
-      noErr) {
-    g_set_error (&err, GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_FAILED,
-        "VTPixelTransferSessionCreate failed");
-    goto error;
+  if (self->config.metal_scaler) {
+    self->preprocessor = ml_preprocessor_new (&err);
+    if (!self->preprocessor)
+      goto error;
   }
-  VTSessionSetProperty (self->transfer,
-      kVTPixelTransferPropertyKey_ScalingMode,
-      self->config.letterbox ? kVTScalingMode_Letterbox :
-      kVTScalingMode_Normal);
 
-  self->detections = ml_detection_list_new ();
+  for (guint k = 0; k < ML_MAX_BATCH_SIZE; k++) {
+    if (VTPixelTransferSessionCreate (kCFAllocatorDefault,
+            &self->transfer[k]) != noErr) {
+      g_set_error (&err, GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_FAILED,
+          "VTPixelTransferSessionCreate failed");
+      goto error;
+    }
+    VTSessionSetProperty (self->transfer[k],
+        kVTPixelTransferPropertyKey_ScalingMode,
+        self->config.letterbox ? kVTScalingMode_Letterbox :
+        kVTScalingMode_Normal);
+    self->detections[k] = ml_detection_list_new ();
+  }
   self->batch_counter = 0;
   self->warned_no_meta = FALSE;
 
@@ -165,36 +184,39 @@ gst_ml_infer_stop (GstBaseTransform *trans)
 
 typedef struct {
   GstMLInfer *self;
-  MLFrameMeta **frames;
-  MLNetworkInfo *nets;
+  MLFrameMeta *frame;
+  MLNetworkInfo net;
+  MLDetectionList *detections;
 } OutputCtx;
 
-/* Backend callback: tensors of input `index` -> objects on its frame. */
+/* Backend callback: tensors of one frame -> objects on that frame.
+ * Runs on a GCD worker; each frame is touched by exactly one worker and
+ * the object pool is thread-safe. */
 static void
 on_output (guint index, const MLTensor *tensors, guint n_tensors,
     gpointer user_data)
 {
   OutputCtx *ctx = user_data;
   GstMLInfer *self = ctx->self;
-  MLFrameMeta *frame = ctx->frames[index];
-  const MLNetworkInfo *net = &ctx->nets[index];
+  MLFrameMeta *frame = ctx->frame;
 
-  ml_detection_list_clear (self->detections);
-  if (!self->parser (tensors, n_tensors, net, &self->config.detector,
-          self->detections)) {
+  (void) index;
+  ml_detection_list_clear (ctx->detections);
+  if (!self->parser (tensors, n_tensors, &ctx->net, &self->config.detector,
+          ctx->detections)) {
     GST_WARNING_OBJECT (self, "parser '%s' rejected the model output",
         self->config.parser);
     return;
   }
 
-  for (guint i = 0; i < ml_detection_list_len (self->detections); i++) {
-    const MLDetection *d = ml_detection_list_get (self->detections, i);
+  for (guint i = 0; i < ml_detection_list_len (ctx->detections); i++) {
+    const MLDetection *d = ml_detection_list_get (ctx->detections, i);
     MLObjectMeta *o;
     MLRect r;
 
     if (!ml_infer_config_keeps_class (&self->config, d->class_id))
       continue;
-    r = ml_network_info_to_frame (net, &d->rect);
+    r = ml_network_info_to_frame (&ctx->net, &d->rect);
     if (r.width <= 0.0f || r.height <= 0.0f)
       continue;
 
@@ -210,6 +232,71 @@ on_output (guint index, const MLTensor *tensors, guint n_tensors,
   frame->infer_done = TRUE;
 }
 
+typedef struct {
+  GstMLInfer *self;
+  GstBuffer *buf;
+  MLFrameMeta *frames[ML_MAX_BATCH_SIZE];
+  gchar *error;                 /* first failure (set once, atomically) */
+} BatchJob;
+
+static void
+job_fail (BatchJob *job, gchar *msg)
+{
+  if (!g_atomic_pointer_compare_and_exchange (&job->error, NULL, msg))
+    g_free (msg);
+}
+
+/* One frame: scale -> predict -> parse. Slot k owns transfer[k] and
+ * detections[k]. */
+static void
+process_frame (void *data, size_t k)
+{
+  BatchJob *job = data;
+  GstMLInfer *self = job->self;
+  MLFrameMeta *f = job->frames[k];
+  CVPixelBufferRef src = ml_buffer_peek_pixel_buffer (job->buf, f->batch_id);
+  CVPixelBufferRef input;
+  GstMemory *mem;
+  OutputCtx ctx = { self, f, {0}, self->detections[k] };
+  MLRect roi;
+  GError *err = NULL;
+
+  mem = ml_pixel_buffer_pool_acquire (self->input_pool);
+  if (!mem) {
+    job_fail (job, g_strdup ("cannot get a model input image"));
+    return;
+  }
+  input = ml_pixel_buffer_memory_get_pixel_buffer (mem);
+
+  roi = (MLRect) {
+  0, 0, CVPixelBufferGetWidth (src), CVPixelBufferGetHeight (src)};
+  ml_network_info_init (&ctx.net, ml_infer_backend_input_width
+      (self->backend), ml_infer_backend_input_height (self->backend), &roi,
+      self->config.letterbox);
+
+  if (self->preprocessor) {
+    if (!ml_preprocessor_run (self->preprocessor, src, input, &ctx.net,
+            self->config.pad_value, &err)) {
+      job_fail (job, g_strdup (err->message));
+      g_clear_error (&err);
+      gst_memory_unref (mem);
+      return;
+    }
+  } else if (VTPixelTransferSessionTransferImage (self->transfer[k], src,
+          input) != noErr) {
+    job_fail (job, g_strdup ("preprocessing (VTPixelTransfer) failed"));
+    gst_memory_unref (mem);
+    return;
+  }
+
+  if (!ml_infer_backend_predict (self->backend, &input, 1, on_output, &ctx,
+          &err)) {
+    job_fail (job, g_strdup (err->message));
+    g_clear_error (&err);
+  }
+  gst_memory_unref (mem);
+}
+
 static GstFlowReturn
 gst_ml_infer_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
 {
@@ -217,13 +304,8 @@ gst_ml_infer_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
   MLBatchMeta *batch = ml_buffer_get_batch_meta (buf);
   guint interval = self->interval_override >= 0 ?
       (guint) self->interval_override : self->config.interval;
-  MLFrameMeta *frames[ML_MAX_BATCH_SIZE];
-  MLNetworkInfo nets[ML_MAX_BATCH_SIZE];
-  CVPixelBufferRef inputs[ML_MAX_BATCH_SIZE];
-  GstMemory *input_mems[ML_MAX_BATCH_SIZE];
+  BatchJob job = { self, buf, {NULL}, NULL };
   guint n = 0;
-  GstFlowReturn ret = GST_FLOW_OK;
-  GError *err = NULL;
 
   if (!batch) {
     if (!self->warned_no_meta) {
@@ -238,54 +320,24 @@ gst_ml_infer_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
   if (interval && (self->batch_counter++ % (interval + 1)) != 0)
     return GST_FLOW_OK;
 
-  /* Preprocess: whole frame -> model input image. */
-  for (guint i = 0; i < ml_batch_meta_get_num_frames (batch); i++) {
+  for (guint i = 0; i < ml_batch_meta_get_num_frames (batch) &&
+      n < ML_MAX_BATCH_SIZE; i++) {
     MLFrameMeta *f = ml_batch_meta_get_frame (batch, i);
-    CVPixelBufferRef src = ml_buffer_peek_pixel_buffer (buf, f->batch_id);
-    GstMemory *mem;
-    MLRect roi;
-
-    if (!src)
-      continue;
-    mem = ml_pixel_buffer_pool_acquire (self->input_pool);
-    if (!mem) {
-      ret = GST_FLOW_ERROR;
-      goto done;
-    }
-    if (VTPixelTransferSessionTransferImage (self->transfer, src,
-            ml_pixel_buffer_memory_get_pixel_buffer (mem)) != noErr) {
-      gst_memory_unref (mem);
-      GST_ELEMENT_ERROR (self, STREAM, FAILED, (NULL),
-          ("preprocessing (VTPixelTransfer) failed"));
-      ret = GST_FLOW_ERROR;
-      goto done;
-    }
-
-    roi = (MLRect) {
-    0, 0, CVPixelBufferGetWidth (src), CVPixelBufferGetHeight (src)};
-    ml_network_info_init (&nets[n], ml_infer_backend_input_width
-        (self->backend), ml_infer_backend_input_height (self->backend), &roi,
-        self->config.letterbox);
-    frames[n] = f;
-    input_mems[n] = mem;
-    inputs[n] = ml_pixel_buffer_memory_get_pixel_buffer (mem);
-    n++;
+    if (ml_buffer_peek_pixel_buffer (buf, f->batch_id))
+      job.frames[n++] = f;
   }
+  if (n == 0)
+    return GST_FLOW_OK;
 
-  if (n > 0) {
-    OutputCtx ctx = { self, frames, nets };
-    if (!ml_infer_backend_predict (self->backend, inputs, n, on_output, &ctx,
-            &err)) {
-      GST_ELEMENT_ERROR (self, STREAM, FAILED, (NULL), ("%s", err->message));
-      g_clear_error (&err);
-      ret = GST_FLOW_ERROR;
-    }
+  dispatch_apply_f (n, dispatch_get_global_queue (QOS_CLASS_USER_INITIATED,
+          0), &job, process_frame);
+
+  if (job.error) {
+    GST_ELEMENT_ERROR (self, STREAM, FAILED, (NULL), ("%s", job.error));
+    g_free (job.error);
+    return GST_FLOW_ERROR;
   }
-
-done:
-  for (guint i = 0; i < n; i++)
-    gst_memory_unref (input_mems[i]);
-  return ret;
+  return GST_FLOW_OK;
 }
 
 /* ------------------------------------------------------------------------ */

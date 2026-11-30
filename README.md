@@ -43,6 +43,10 @@ SNAPSHOT_DIR=/tmp/grid tools/show_grid.sh      # one PNG per second instead of a
 gst-launch-1.0 mlstreammux name=m width=1280 height=720 ! fakesink \
   avfvideosrc ! videoconvert ! video/x-raw,format=NV12 ! mlupload ! m.sink_0
 
+# end-to-end throughput: N streams through mux -> mlinfer -> tiler -> osd
+tools/bench_pipeline.sh 8          # ~570 fps total on M5 (71 fps/stream)
+tools/bench_pipeline.sh 16 1280x720  # ~730 fps total (46 fps/stream)
+
 # batching throughput: 8 streams, scaled to 720p
 tools/bench_mux.sh 8 1280x720
 

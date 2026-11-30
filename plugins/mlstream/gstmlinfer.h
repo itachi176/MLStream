@@ -4,11 +4,13 @@
 #include <VideoToolbox/VideoToolbox.h>
 #include <gst/base/gstbasetransform.h>
 #include <gst/video/video.h>
+#include <mlstream/mlbatchmeta.h>
 #include <mlstream/mlinfer.h>
 #include <mlstream/mlpixelbuffermemory.h>
 
 #include "mlinferbackend.h"
 #include "mlinferconfig.h"
+#include "mlpreprocess.h"
 
 G_BEGIN_DECLS
 
@@ -29,8 +31,11 @@ struct _GstMLInfer {
   MLParseDetectorFunc parser;
   gchar **labels;               /* from labels-file or model metadata */
   MLPixelBufferPool *input_pool;        /* model-input sized images */
-  VTPixelTransferSessionRef transfer;
-  MLDetectionList *detections;
+  MLPreprocessor *preprocessor;         /* Metal (scaler=metal) */
+  /* Frames of a batch are processed concurrently (GCD); each slot k has
+   * its own scaler session and detection list. */
+  VTPixelTransferSessionRef transfer[ML_MAX_BATCH_SIZE];
+  MLDetectionList *detections[ML_MAX_BATCH_SIZE];
   guint64 batch_counter;
   gboolean warned_no_meta;
 };

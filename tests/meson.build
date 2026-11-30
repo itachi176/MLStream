@@ -22,3 +22,12 @@ foreach t : [
   exe = executable(t[0], t[0] + '.c', dependencies : t[1])
   test(t[0], exe, env : test_env, timeout : 120, depends : t[2])
 endforeach
+
+# Metal preprocessing is internal to the plugin: build its source in.
+test('test_preprocess', executable('test_preprocess',
+    'test_preprocess.c', '../plugins/mlstream/mlpreprocess.m',
+    include_directories : include_directories('../plugins/mlstream'),
+    dependencies : [mlstreammemory_dep, mlstreaminfer_dep,
+                    dependency('appleframeworks',
+                      modules : ['Metal', 'Foundation', 'CoreVideo'])]),
+  env : test_env, timeout : 60)
