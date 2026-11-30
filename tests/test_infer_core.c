@@ -1,0 +1,239 @@
+/*
+ * Unit tests for libmlstreaminfer: tensors, YOLO parser, NMS, coordinate
+ * mapping, parser registry. No model needed.
+ */
+#include <mlstream/mlinfer.h>
+
+#define NC 3                    /* classes in the synthetic head */
+#define NA 10                   /* anchors (> 4+NC, like real heads) */
+
+/* Synthetic YOLOv8 head [1, 4+NC, NA] (attr-major, like the export). */
+static float head[(4 + NC) * NA];
+
+static void
+set_anchor (guint a, float cx, float cy, float w, float h, guint cls,
+    float score)
+{
+  head[0 * NA + a] = cx;
+  head[1 * NA + a] = cy;
+  head[2 * NA + a] = w;
+  head[3 * NA + a] = h;
+  for (guint c = 0; c < NC; c++)
+    head[(4 + c) * NA + a] = c == cls ? score : 0.01f;
+}
+
+static MLTensor
+head_tensor (void)
+{
+  MLTensor t = {
+    .name = "out", .dtype = ML_TENSOR_FLOAT32, .ndims = 3,
+    .shape = {1, 4 + NC, NA}, .strides = {(4 + NC) * NA, NA, 1},
+    .data = head,
+  };
+  return t;
+}
+
+static void
+fill_scene (void)
+{
+  memset (head, 0, sizeof (head));
+  set_anchor (0, 100, 100, 40, 40, 0, 0.90f);   /* person A */
+  set_anchor (1, 102, 101, 40, 40, 0, 0.80f);   /* duplicate of A -> NMS */
+  set_anchor (2, 102, 101, 40, 40, 1, 0.70f);   /* same box, other class */
+  set_anchor (3, 300, 300, 60, 20, 2, 0.60f);   /* car */
+  set_anchor (4, 500, 500, 10, 10, 2, 0.10f);   /* below threshold */
+  set_anchor (5, 400, 100, 30, 30, 1, 0.30f);
+  /* anchors 6..9: empty (all scores 0) */
+}
+
+static MLDetectorParams
+default_params (void)
+{
+  MLDetectorParams p = { .threshold = 0.25f, .nms_iou = 0.45f };
+  return p;
+}
+
+static void
+test_yolo_parse_nms (void)
+{
+  MLTensor t;
+  MLDetectorParams p = default_params ();
+  MLDetectionList *l = ml_detection_list_new ();
+  MLNetworkInfo net = { 0 };
+
+  fill_scene ();
+  t = head_tensor ();
+  g_assert_true (ml_parse_yolo (&t, 1, &net, &p, l));
+
+  /* 6 used anchors - 1 below threshold - 1 suppressed duplicate = 4,
+   * sorted by confidence. */
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 4);
+  const MLDetection *d0 = ml_detection_list_get (l, 0);
+  g_assert_cmpint (d0->class_id, ==, 0);
+  g_assert_cmpfloat_with_epsilon (d0->confidence, 0.90f, 1e-6);
+  g_assert_cmpfloat_with_epsilon (d0->rect.left, 80.0f, 1e-4);  /* cx - w/2 */
+  g_assert_cmpfloat_with_epsilon (d0->rect.top, 80.0f, 1e-4);
+  g_assert_cmpfloat_with_epsilon (d0->rect.width, 40.0f, 1e-4);
+  g_assert_cmpint (ml_detection_list_get (l, 1)->class_id, ==, 1);
+  g_assert_cmpint (ml_detection_list_get (l, 2)->class_id, ==, 2);
+
+  /* class-agnostic NMS also removes the class-1 box on top of person A */
+  ml_detection_list_clear (l);
+  p.class_agnostic_nms = TRUE;
+  g_assert_true (ml_parse_yolo (&t, 1, &net, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 3);
+
+  /* max-detections */
+  ml_detection_list_clear (l);
+  p.class_agnostic_nms = FALSE;
+  p.max_detections = 2;
+  g_assert_true (ml_parse_yolo (&t, 1, &net, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 2);
+
+  ml_detection_list_free (l);
+}
+
+/* Same scene as [1, NA, 4+NC] (anchor-major) and as float16. */
+static void
+test_yolo_layouts (void)
+{
+  float tr[NA * (4 + NC)];
+  __fp16 h16[(4 + NC) * NA];
+  MLDetectorParams p = default_params ();
+  MLNetworkInfo net = { 0 };
+  MLDetectionList *l = ml_detection_list_new ();
+
+  fill_scene ();
+  for (guint a = 0; a < NA; a++)
+    for (guint k = 0; k < 4 + NC; k++)
+      tr[a * (4 + NC) + k] = head[k * NA + a];
+  MLTensor t = {
+    .dtype = ML_TENSOR_FLOAT32, .ndims = 3, .shape = {1, NA, 4 + NC},
+    .strides = {NA * (4 + NC), 4 + NC, 1}, .data = tr,
+  };
+  g_assert_true (ml_parse_yolo (&t, 1, &net, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 4);
+
+  for (guint i = 0; i < G_N_ELEMENTS (h16); i++)
+    h16[i] = (__fp16) head[i];
+  MLTensor t16 = head_tensor ();
+  t16.dtype = ML_TENSOR_FLOAT16;
+  t16.data = h16;
+  ml_detection_list_clear (l);
+  g_assert_true (ml_parse_yolo (&t16, 1, &net, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 4);
+  g_assert_cmpfloat_with_epsilon (ml_detection_list_get (l, 0)->rect.left,
+      80.0f, 0.1f);
+
+  /* tiny anchor-major head (N < 4+C): only num-classes can disambiguate */
+  float tiny[2 * (4 + NC)];
+  for (guint a = 0; a < 2; a++)
+    for (guint k = 0; k < 4 + NC; k++)
+      tiny[a * (4 + NC) + k] = head[k * NA + a];
+  MLTensor tt = {
+    .dtype = ML_TENSOR_FLOAT32, .ndims = 3, .shape = {1, 2, 4 + NC},
+    .strides = {2 * (4 + NC), 4 + NC, 1}, .data = tiny,
+  };
+  p.num_classes = NC;
+  ml_detection_list_clear (l);
+  g_assert_true (ml_parse_yolo (&tt, 1, &net, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 1);  /* A + its dup */
+  g_assert_cmpfloat_with_epsilon (ml_detection_list_get (l, 0)->confidence,
+      0.90f, 1e-6);
+  p.num_classes = 0;
+
+  /* wrong rank is rejected, not crashed on */
+  t.ndims = 2;
+  g_assert_false (ml_parse_yolo (&t, 1, &net, &p, l));
+  ml_detection_list_free (l);
+}
+
+static void
+test_network_mapping (void)
+{
+  MLNetworkInfo net;
+  MLRect roi = { 0, 0, 1280, 720 };
+  MLRect r;
+
+  /* letterbox 1280x720 into 640x640: scale 0.5, pad_y = (640-360)/2 = 140 */
+  ml_network_info_init (&net, 640, 640, &roi, TRUE);
+  g_assert_cmpfloat_with_epsilon (net.scale_x, 0.5f, 1e-6);
+  g_assert_cmpfloat_with_epsilon (net.scale_y, 0.5f, 1e-6);
+  g_assert_cmpfloat_with_epsilon (net.pad_x, 0.0f, 1e-6);
+  g_assert_cmpfloat_with_epsilon (net.pad_y, 140.0f, 1e-6);
+
+  r = ml_network_info_to_frame (&net, &(MLRect) {100, 190, 50, 20});
+  g_assert_cmpfloat_with_epsilon (r.left, 200.0f, 1e-4);
+  g_assert_cmpfloat_with_epsilon (r.top, 100.0f, 1e-4);
+  g_assert_cmpfloat_with_epsilon (r.width, 100.0f, 1e-4);
+  g_assert_cmpfloat_with_epsilon (r.height, 40.0f, 1e-4);
+
+  /* box partly in the padding is clamped to the frame */
+  r = ml_network_info_to_frame (&net, &(MLRect) {0, 100, 50, 100});
+  g_assert_cmpfloat_with_epsilon (r.top, 0.0f, 1e-4);
+  g_assert_cmpfloat_with_epsilon (r.height, 120.0f, 1e-4);
+
+  /* stretch: independent scales, no padding */
+  ml_network_info_init (&net, 640, 640, &roi, FALSE);
+  r = ml_network_info_to_frame (&net, &(MLRect) {320, 320, 64, 64});
+  g_assert_cmpfloat_with_epsilon (r.left, 640.0f, 1e-3);
+  g_assert_cmpfloat_with_epsilon (r.top, 360.0f, 1e-3);
+  g_assert_cmpfloat_with_epsilon (r.width, 128.0f, 1e-3);
+  g_assert_cmpfloat_with_epsilon (r.height, 72.0f, 1e-3);
+
+  /* ROI offset (secondary inference on a crop) */
+  MLRect crop = { 100, 50, 200, 100 };
+  ml_network_info_init (&net, 100, 100, &crop, FALSE);
+  r = ml_network_info_to_frame (&net, &(MLRect) {0, 0, 100, 100});
+  g_assert_cmpfloat_with_epsilon (r.left, 100.0f, 1e-4);
+  g_assert_cmpfloat_with_epsilon (r.top, 50.0f, 1e-4);
+  g_assert_cmpfloat_with_epsilon (r.width, 200.0f, 1e-4);
+  g_assert_cmpfloat_with_epsilon (r.height, 100.0f, 1e-4);
+}
+
+static gboolean
+fake_parser (const MLTensor *outputs, guint n_outputs,
+    const MLNetworkInfo *net, const MLDetectorParams *params,
+    MLDetectionList *out)
+{
+  MLDetection d = { {1, 2, 3, 4}, 7, 0.5f };
+  ml_detection_list_add (out, &d);
+  return TRUE;
+}
+
+static void
+test_registry (void)
+{
+  g_assert_true (ml_infer_get_detector_parser ("yolo") == ml_parse_yolo);
+  g_assert_null (ml_infer_get_detector_parser ("nope"));
+
+  ml_infer_register_detector_parser ("fake", fake_parser);
+  MLParseDetectorFunc f = ml_infer_get_detector_parser ("fake");
+  g_assert_true (f == fake_parser);
+
+  MLDetectionList *l = ml_detection_list_new ();
+  g_assert_true (f (NULL, 0, NULL, NULL, l));
+  g_assert_cmpint (ml_detection_list_get (l, 0)->class_id, ==, 7);
+  ml_detection_list_free (l);
+}
+
+static void
+test_iou (void)
+{
+  MLRect a = { 0, 0, 10, 10 }, b = { 5, 0, 10, 10 }, c = { 20, 20, 5, 5 };
+  g_assert_cmpfloat_with_epsilon (ml_rect_iou (&a, &a), 1.0f, 1e-6);
+  g_assert_cmpfloat_with_epsilon (ml_rect_iou (&a, &b), 50.0f / 150.0f, 1e-6);
+  g_assert_cmpfloat_with_epsilon (ml_rect_iou (&a, &c), 0.0f, 1e-6);
+}
+
+int
+main (int argc, char **argv)
+{
+  g_test_init (&argc, &argv, NULL);
+  g_test_add_func ("/infer/yolo-parse-nms", test_yolo_parse_nms);
+  g_test_add_func ("/infer/yolo-layouts", test_yolo_layouts);
+  g_test_add_func ("/infer/network-mapping", test_network_mapping);
+  g_test_add_func ("/infer/registry", test_registry);
+  g_test_add_func ("/infer/iou", test_iou);
+  return g_test_run ();
+}

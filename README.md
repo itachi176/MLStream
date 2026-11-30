@@ -69,12 +69,32 @@ license: local development only, do not redistribute or commit them.
 | `yoga.mp4` | H.264 High | 3680x2428 10fps | high resolution |
 | `sample_720p_mjpeg.mp4` | MJPEG | 1280x720 25fps | not supported by mldec |
 
+## Models
+
+```sh
+tools/export_yolo.sh yolov8n          # -> models/yolov8n.mlpackage (fp16) + models/coco.txt
+```
+
+Each model has a config file (`configs/yolov8n.ini`): model path, compute
+units, preprocessing, parser, thresholds. Ultralytics models are
+**AGPL-3.0**; check the license before shipping a product with them.
+`models/` and the export venv (`.venv-export/`) are git-ignored.
+
+```sh
+# detections of one clip as JSON lines (+ per-label summary on stderr)
+build/tools/mlstream-dump "filesrc location=samples/deepstream/sample_720p.mp4 \
+  ! qtdemux ! h264parse ! mldec ! m.sink_0 \
+  mlstreammux name=m width=1280 height=720 \
+  ! mlinfer config-file=configs/yolov8n.ini ! appsink name=sink"
+```
+
 ## Elements
 
 | Element | DeepStream equivalent | What it does |
 |---|---|---|
 | `mldec` | `nvv4l2decoder` | H.264/HEVC → zero-copy CVPixelBuffer (VideoToolbox) |
 | `mlstreammux` | `nvstreammux` | N streams → batches + `MLBatchMeta`, HW scaling |
+| `mlinfer` | `nvinfer` | Core ML model on each frame of the batch → `MLObjectMeta` (config file + parser) |
 | `mltiler` | `nvmultistreamtiler` | batch → one grid frame (Metal), meta mapped to tiles |
 | `mlupload` | `nvvideoconvert` (upload) | system memory → MLPixelBuffer (copies) |
 | `mldownload` | `nvvideoconvert` (download) | MLPixelBuffer → system memory, frame 0 (debug) |
@@ -100,7 +120,10 @@ To stop GStreamer from upgrading unexpectedly: `brew pin gstreamer`
 libs/include/mlstream/   public headers
 libs/mlstreammeta/       MLBatchMeta / MLFrameMeta / MLObjectMeta
 libs/mlstreammemory/     CVPixelBuffer-backed GstMemory + pool
-plugins/mlstream/        GStreamer plugin: mldec, mlstreammux, mltiler, mlupload, mldownload
+libs/mlstreaminfer/      tensors, parsers (yolo), NMS: ABI for custom parsers
+plugins/mlstream/        GStreamer plugin: mldec, mlstreammux, mlinfer, mltiler, mlupload, mldownload
+configs/                 model configs for mlinfer
+models/                  exported models (git-ignored)
 tools/                   benchmarks, sample download
 samples/                 test videos (git-ignored)
 tests/                   GLib unit tests

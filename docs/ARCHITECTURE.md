@@ -51,7 +51,10 @@ src_7 → mldec ─┘
 | 3 | `mldec` (VideoToolbox → MLPixelBufferMemory) + `mldownload` | done |
 | 4 | `mlstreammux` (8 → batch, timeout, per-stream EOS) + `mlupload` | done |
 | 5 | `mltiler` + sink — 8-video grid, no AI (skeleton milestone) | done |
-| 6 | `mlinfer` + Vision backend | next |
+| 6a | `mlinfer` core: config, backend/parser layers, Core ML, `yolo` parser | done |
+| 6b | Vision backend + `vision-detector` parser | next |
+| 6c | custom parsers from a `.dylib` (+ template) | |
+| 6d | `MLClassifierMeta` + secondary mode (classifier on object crops) | |
 | 7 | `mlosd` | |
 | 8 | Core ML batch backend + Metal preprocess + async | |
 | 9 | `mltracker`, `interval` | |
@@ -150,6 +153,51 @@ Measured (8 × `sample_1080p_h264.mp4`, `TAIL=... tools/bench_mux.sh`):
 Heavy downscaling straight from decoder surfaces (1920→480 per tile) is
 slower than near-1:1 sampling; still >4x realtime. Candidates if it matters:
 async command buffers, mip/box prefilter.
+
+## mlinfer design (model-agnostic)
+
+```
+frame --preprocess--> model input --backend--> MLTensor[]
+      --parser--> MLDetection[] (model coords)
+      --MLNetworkInfo (letterbox/ROI)--> frame coords --> MLObjectMeta
+```
+
+- **Config file** per model (INI via `GKeyFile`, like nvinfer's
+  `config_infer_*.txt`): `[model] [preprocess] [inference] [parser]
+  [detector]`; paths relative to the file. Example: `configs/yolov8n.ini`.
+- **Backend** behind a C interface (`mlinferbackend.h`): Core ML today
+  (`.mlpackage`/`.mlmodel` compiled on load, image input size/format read
+  from the model, all frames of a batch in one `predictionsFromBatch`,
+  outputs exposed as `MLTensor` views without copies).
+- **Parsers** in `libmlstreaminfer` (stable C ABI, `mlstream/mlinfer.h`):
+  `MLTensor`, `MLNetworkInfo`, `MLDetectionList`, NMS, registry by name.
+  Built-in `yolo` = Ultralytics v8/v11 raw head `[1, 4+C, N]` (either axis
+  order; `num-classes` disambiguates tiny heads). Parsers work in model
+  coordinates only; mapping back to the frame is shared code.
+- **Preprocess** today: `VTPixelTransferSession` (letterbox = black padding,
+  Ultralytics pads gray 114 — slightly lower recall on some low-confidence
+  objects; Metal preprocessing in step 8 will match it).
+- Meta: one `MLObjectMeta` per detection (`unique_component_id`, class,
+  label, confidence, rect = detector_rect), `infer_done` on the frame.
+  `interval=N` infers one batch then skips N.
+- `tools/mlstream-dump` prints a pipeline's meta as JSON lines.
+
+Validation (YOLOv8n, `sample_720p.mp4` frame 0, vs Ultralytics' own
+predict on the same model): 9/10 objects matched, IoU 0.87–0.99.
+
+Measured: 8 × `sample_ride_bike.mov` (1080p) → mux 1280x720 → mlinfer,
+YOLOv8n 640, `tools/bench_mux.sh` with `TAIL=mlinfer ...`:
+
+| model precision | compute-units | frames/s (8 streams) |
+|---|---|---|
+| fp32 | all | ~171 |
+| fp32 | ane | ~100 (ANE can't run fp32 → CPU) |
+| **fp16** | **all / ane** | **~275 (1.15x realtime)** |
+| fp16 | gpu | ~127 |
+
+So: export fp16 for the Neural Engine. Headroom is thin; step 8 (true
+batch model, async pipeline, Metal preprocess) is where throughput comes
+from.
 
 ## Known limits
 

@@ -3,6 +3,7 @@ gst_app_dep = dependency('gstreamer-app-1.0', version : gst_req)
 test_env = environment()
 test_env.set('G_DEBUG', 'fatal-criticals')
 test_env.prepend('GST_PLUGIN_PATH', mlstream_plugin_dir)
+test_env.set('MLSTREAM_ROOT', meson.project_source_root())
 
 foreach t : [
     ['test_meta',   [mlstreammeta_dep], []],
@@ -13,6 +14,8 @@ foreach t : [
                     [gstmlstream]],
     ['test_mltiler', [mlstreammemory_dep, mlstreammeta_dep, gst_app_dep],
                     [gstmlstream]],
+    ['test_infer_core', [mlstreaminfer_dep], []],
+    ['test_mlinfer', [mlstreammeta_dep, gst_app_dep], [gstmlstream]],
   ]
   exe = executable(t[0], t[0] + '.c', dependencies : t[1])
   test(t[0], exe, env : test_env, timeout : 120, depends : t[2])

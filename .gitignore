@@ -4,3 +4,5 @@ build/
 DeepStream
 samples/
 .cache/
+.venv-export/
+models/

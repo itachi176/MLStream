@@ -29,6 +29,7 @@ pkg = import('pkgconfig')
 
 subdir('libs')
 subdir('plugins')
+subdir('tools')
 
 if get_option('tests')
   subdir('tests')

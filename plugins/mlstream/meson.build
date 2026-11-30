@@ -2,6 +2,7 @@ vt_dep = dependency('appleframeworks',
   modules : ['VideoToolbox', 'CoreMedia', 'CoreVideo', 'CoreFoundation'])
 metal_dep = dependency('appleframeworks',
   modules : ['Metal', 'Foundation', 'CoreVideo'])
+coreml_dep = dependency('appleframeworks', modules : ['CoreML', 'Foundation'])
 
 gstmlstream = shared_library('gstmlstream',
   'plugin.c',
@@ -10,8 +11,12 @@ gstmlstream = shared_library('gstmlstream',
   'gstmlstreammux.c',
   'gstmlupload.c',
   'gstmltiler.m',
+  'gstmlinfer.c',
+  'mlinferconfig.c',
+  'mlinferbackend_coreml.m',
   c_args : ['-DMLSTREAM_VERSION="@0@"'.format(meson.project_version())],
   dependencies : [gst_dep, gst_base_dep, gst_video_dep, vt_dep, metal_dep,
+                  coreml_dep, mlstreaminfer_dep,
                   mlstreammeta_dep, mlstreammemory_dep],
   install : true,
   install_dir : get_option('libdir') / 'gstreamer-1.0')
