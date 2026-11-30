@@ -49,8 +49,8 @@ src_7 → mldec ─┘
 |---|------|--------|
 | 2 | meson, `libmlstreammeta`, `MLPixelBufferMemory`, tests | done |
 | 3 | `mldec` (VideoToolbox → MLPixelBufferMemory) + `mldownload` | done |
-| 4 | `mlstreammux` (8 → batch, timeout, per-stream EOS) | next |
-| 5 | `mltiler` + sink — 8-video grid, no AI (skeleton milestone) | |
+| 4 | `mlstreammux` (8 → batch, timeout, per-stream EOS) + `mlupload` | done |
+| 5 | `mltiler` + sink — 8-video grid, no AI (skeleton milestone) | next |
 | 6 | `mlinfer` + Vision backend | |
 | 7 | `mlosd` | |
 | 8 | Core ML batch backend + Metal preprocess + async | |
@@ -86,6 +86,41 @@ src_7 → mldec ─┘
   `sample_1080p_h264/h265.mp4`, `sample_720p.mp4`, `sample_ride_bike.mov`.
   mldec PTS are strictly increasing on all of them; `vtdec` (gst-plugins-bad
   1.28.9) emits 1–2 duplicate PTS at EOS on the H.264 clips.
+
+## mlstreammux notes
+
+- `GstAggregator` subclass, request pads `sink_%u` (`source_id` = N).
+- One frame per source per batch. Non-live: waits for every non-EOS source
+  (lossless). Live: also pushes a partial batch after
+  `batched-push-timeout` (µs, via `gst_aggregator_set_latency`).
+  More sources than `batch-size` → round-robin. `batch-size=0` = #pads.
+- Per-stream EOS: the source stops contributing; EOS downstream when all
+  sources are EOS.
+- Every frame is made `width`×`height` in the negotiated format (NV12
+  preferred). Matching frames pass through (zero-copy); others are scaled
+  by `VTPixelTransferSession` (`enable-padding` = letterbox) into a pool.
+  Scaling runs in a buffer probe on each sink pad, i.e. in each input's
+  streaming thread (one transfer session per pad). The aggregator `clip`
+  vfunc can't be used for this: it asserts the buffer does not grow.
+- Output PTS = earliest running time in the batch, kept monotonic. Per-frame
+  original PTS is in `MLFrameMeta.pts`.
+- Letterbox offsets are not recorded in the meta yet (needed when mlinfer
+  maps boxes back to source coordinates).
+
+Measured on Apple M5, `tools/bench_mux.sh`, `sample_1080p_h264.mp4`
+(1443 frames/stream), `mldec ! queue` per stream:
+
+| streams | output | path | frames/s | × realtime |
+|---|---|---|---|---|
+| 8 | 1920x1080 | pass-through | ~2420 | 10.1 |
+| 8 | 1280x720 | scaled | ~1150 | 4.8 |
+| 8 | 640x640 | scaled | ~1240 | 5.1 |
+| 16 | 1280x720 | scaled | ~1120 | 2.3 |
+| 8 (HEVC) | 1280x720 | scaled | ~1140 | 4.7 |
+
+Scaling tops out around 1.1–1.2k frames/s regardless of thread layout
+(moving it from the aggregate thread to per-pad threads gained ~22%), so the
+hardware scaler is the limit. Pass-through is decode-bound.
 
 ## Known limits
 

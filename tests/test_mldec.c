@@ -41,18 +41,60 @@ run_to_eos (const gchar *desc)
   gst_object_unref (pipe);
 }
 
-static gchar *
-make_clip (const gchar *codec)
+/* Number of coded frames in a clip (what the decoder must output). */
+static guint
+count_coded_frames (const gchar *path)
 {
-  gchar *path = g_strdup_printf ("%s/clip_%s.mp4", tmp_dir, codec);
-  gchar *desc = g_strdup_printf ("videotestsrc num-buffers=%d pattern=white ! "
-      "video/x-raw,width=%d,height=%d,framerate=30/1 ! "
-      "vtenc_%s allow-frame-reordering=true realtime=false ! %sparse ! "
-      "mp4mux ! filesink location=%s", N_FRAMES, WIDTH, HEIGHT, codec, codec,
-      path);
-  run_to_eos (desc);
+  GError *err = NULL;
+  gchar *desc = g_strdup_printf ("filesrc location=%s ! qtdemux ! "
+      "appsink name=sink sync=false", path);
+  GstElement *pipe = gst_parse_launch (desc, &err);
+  GstElement *sink;
+  guint n = 0;
+  GstSample *s;
+
+  g_assert_no_error (err);
+  sink = gst_bin_get_by_name (GST_BIN (pipe), "sink");
+  gst_element_set_state (pipe, GST_STATE_PLAYING);
+  while ((s = gst_app_sink_try_pull_sample (GST_APP_SINK (sink),
+              10 * GST_SECOND))) {
+    n++;
+    gst_sample_unref (s);
+  }
+  gst_element_set_state (pipe, GST_STATE_NULL);
+  gst_object_unref (sink);
+  gst_object_unref (pipe);
   g_free (desc);
-  return path;
+  return n;
+}
+
+typedef struct {
+  gchar *path;
+  guint frames;                 /* coded frames actually in the file */
+} Clip;
+
+/* Generated once per codec. Note: under heavy CPU/GPU load vtenc
+ * occasionally encodes N-1 frames, so tests compare against the frame count
+ * of the file, not against N_FRAMES. */
+static const Clip *
+get_clip (const gchar *codec)
+{
+  static Clip h264, h265;
+  Clip *c = g_str_equal (codec, "h264") ? &h264 : &h265;
+
+  if (!c->path) {
+    c->path = g_strdup_printf ("%s/clip_%s.mp4", tmp_dir, codec);
+    gchar *desc = g_strdup_printf ("videotestsrc num-buffers=%d "
+        "pattern=white ! video/x-raw,width=%d,height=%d,framerate=30/1 ! "
+        "vtenc_%s allow-frame-reordering=true realtime=false ! %sparse ! "
+        "mp4mux ! filesink location=%s", N_FRAMES, WIDTH, HEIGHT, codec,
+        codec, c->path);
+    run_to_eos (desc);
+    g_free (desc);
+    c->frames = count_coded_frames (c->path);
+    g_assert_cmpuint (c->frames, >=, N_FRAMES - 5);   /* sanity */
+  }
+  return c;
 }
 
 typedef void (*SampleCheck) (GstSample *sample, guint index);
@@ -182,39 +224,35 @@ check_downloaded (GstSample *s, guint index)
 static void
 test_h264 (void)
 {
-  gchar *clip = make_clip ("h264");
-  g_assert_cmpuint (decode (clip, "h264", "identity", check_nv12_zero_copy),
-      ==, N_FRAMES);
-  g_free (clip);
+  const Clip *c = get_clip ("h264");
+  g_assert_cmpuint (decode (c->path, "h264", "identity",
+          check_nv12_zero_copy), ==, c->frames);
 }
 
 static void
 test_h265 (void)
 {
-  gchar *clip = make_clip ("h265");
-  g_assert_cmpuint (decode (clip, "h265", "identity", check_nv12_zero_copy),
-      ==, N_FRAMES);
-  g_free (clip);
+  const Clip *c = get_clip ("h265");
+  g_assert_cmpuint (decode (c->path, "h265", "identity",
+          check_nv12_zero_copy), ==, c->frames);
 }
 
 static void
 test_bgra_output (void)
 {
-  gchar *clip = make_clip ("h264");
-  g_assert_cmpuint (decode (clip, "h264",
+  const Clip *c = get_clip ("h264");
+  g_assert_cmpuint (decode (c->path, "h264",
           "video/x-raw(memory:MLPixelBuffer),format=BGRA", check_bgra),
-      ==, N_FRAMES);
-  g_free (clip);
+      ==, c->frames);
 }
 
 static void
 test_download (void)
 {
-  gchar *clip = make_clip ("h264");
-  g_assert_cmpuint (decode (clip, "h264",
+  const Clip *c = get_clip ("h264");
+  g_assert_cmpuint (decode (c->path, "h264",
           "mldownload ! video/x-raw,format=NV12", check_downloaded),
-      ==, N_FRAMES);
-  g_free (clip);
+      ==, c->frames);
 }
 
 int

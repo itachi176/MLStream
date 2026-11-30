@@ -9,6 +9,8 @@ foreach t : [
     ['test_memory', [mlstreammemory_dep, mlstreammeta_dep], []],
     ['test_mldec',  [mlstreammemory_dep, gst_video_dep, gst_app_dep],
                     [gstmlstream]],
+    ['test_mlstreammux', [mlstreammemory_dep, mlstreammeta_dep, gst_app_dep],
+                    [gstmlstream]],
   ]
   exe = executable(t[0], t[0] + '.c', dependencies : t[1])
   test(t[0], exe, env : test_env, timeout : 120, depends : t[2])

@@ -25,6 +25,21 @@ tools/fetch_deepstream_samples.sh
 gst-launch-1.0 filesrc location=samples/deepstream/sample_1080p_h264.mp4 \
   ! qtdemux ! h264parse ! mldec ! mldownload ! videoconvert ! osxvideosink
 
+# 4 different clips -> one 1280x720 batch of 4 per buffer
+S=samples/deepstream
+gst-launch-1.0 mlstreammux name=m batch-size=4 width=1280 height=720 ! fakesink \
+  filesrc location=$S/sample_1080p_h264.mp4 ! qtdemux ! h264parse ! mldec ! queue ! m.sink_0 \
+  filesrc location=$S/sample_720p.mp4      ! qtdemux ! h264parse ! mldec ! queue ! m.sink_1 \
+  filesrc location=$S/sample_ride_bike.mov ! qtdemux ! h264parse ! mldec ! queue ! m.sink_2 \
+  filesrc location=$S/sample_1080p_h265.mp4 ! qtdemux ! h265parse ! mldec ! queue ! m.sink_3
+
+# camera / any raw source: upload into MLPixelBuffer memory first
+gst-launch-1.0 mlstreammux name=m width=1280 height=720 ! fakesink \
+  avfvideosrc ! videoconvert ! video/x-raw,format=NV12 ! mlupload ! m.sink_0
+
+# batching throughput: 8 streams, scaled to 720p
+tools/bench_mux.sh 8 1280x720
+
 # decode throughput: 8 parallel 1080p streams
 CLIP=samples/deepstream/sample_1080p_h264.mp4 tools/bench_decode.sh 8 h264 mldec 1443
 tools/bench_decode.sh 8 h264 mldec      # synthetic clip, generated on first run
@@ -50,6 +65,15 @@ license: local development only, do not redistribute or commit them.
 | `yoga.mp4` | H.264 High | 3680x2428 10fps | high resolution |
 | `sample_720p_mjpeg.mp4` | MJPEG | 1280x720 25fps | not supported by mldec |
 
+## Elements
+
+| Element | DeepStream equivalent | What it does |
+|---|---|---|
+| `mldec` | `nvv4l2decoder` | H.264/HEVC → zero-copy CVPixelBuffer (VideoToolbox) |
+| `mlstreammux` | `nvstreammux` | N streams → batches + `MLBatchMeta`, HW scaling |
+| `mlupload` | `nvvideoconvert` (upload) | system memory → MLPixelBuffer (copies) |
+| `mldownload` | `nvvideoconvert` (download) | MLPixelBuffer → system memory, frame 0 (debug) |
+
 ## Troubleshooting
 
 **`ninja: error: '/opt/homebrew/Cellar/gstreamer/<old-version>/lib/...' missing`**
@@ -71,7 +95,7 @@ To stop GStreamer from upgrading unexpectedly: `brew pin gstreamer`
 libs/include/mlstream/   public headers
 libs/mlstreammeta/       MLBatchMeta / MLFrameMeta / MLObjectMeta
 libs/mlstreammemory/     CVPixelBuffer-backed GstMemory + pool
-plugins/mlstream/        GStreamer plugin: mldec, mldownload
+plugins/mlstream/        GStreamer plugin: mldec, mlstreammux, mlupload, mldownload
 tools/                   benchmarks, sample download
 samples/                 test videos (git-ignored)
 tests/                   GLib unit tests

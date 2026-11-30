@@ -4,6 +4,8 @@
 
 #include "gstmldec.h"
 #include "gstmldownload.h"
+#include "gstmlstreammux.h"
+#include "gstmlupload.h"
 
 static gboolean
 plugin_init (GstPlugin *plugin)
@@ -16,6 +18,10 @@ plugin_init (GstPlugin *plugin)
       GST_TYPE_ML_DEC);
   ok &= gst_element_register (plugin, "mldownload", GST_RANK_NONE,
       GST_TYPE_ML_DOWNLOAD);
+  ok &= gst_element_register (plugin, "mlupload", GST_RANK_NONE,
+      GST_TYPE_ML_UPLOAD);
+  ok &= gst_element_register (plugin, "mlstreammux", GST_RANK_NONE,
+      GST_TYPE_ML_STREAMMUX);
   return ok;
 }
 
