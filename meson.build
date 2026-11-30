@@ -27,6 +27,7 @@ apple_dep     = dependency('appleframeworks',
 pkg = import('pkgconfig')
 
 subdir('libs')
+subdir('plugins')
 
 if get_option('tests')
   subdir('tests')

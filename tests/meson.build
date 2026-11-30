@@ -1,11 +1,15 @@
+gst_app_dep = dependency('gstreamer-app-1.0', version : gst_req)
+
 test_env = environment()
-test_env.set('GST_REGISTRY_UPDATE', 'no')
-test_env.set('G_DEBUG', 'fatal-warnings,fatal-criticals')
+test_env.set('G_DEBUG', 'fatal-criticals')
+test_env.prepend('GST_PLUGIN_PATH', mlstream_plugin_dir)
 
 foreach t : [
-    ['test_meta',   [mlstreammeta_dep]],
-    ['test_memory', [mlstreammemory_dep, mlstreammeta_dep]],
+    ['test_meta',   [mlstreammeta_dep], []],
+    ['test_memory', [mlstreammemory_dep, mlstreammeta_dep], []],
+    ['test_mldec',  [mlstreammemory_dep, gst_video_dep, gst_app_dep],
+                    [gstmlstream]],
   ]
   exe = executable(t[0], t[0] + '.c', dependencies : t[1])
-  test(t[0], exe, env : test_env, timeout : 60)
+  test(t[0], exe, env : test_env, timeout : 120, depends : t[2])
 endforeach

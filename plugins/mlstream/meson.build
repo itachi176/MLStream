@@ -1,0 +1,15 @@
+vt_dep = dependency('appleframeworks',
+  modules : ['VideoToolbox', 'CoreMedia', 'CoreVideo', 'CoreFoundation'])
+
+gstmlstream = shared_library('gstmlstream',
+  'plugin.c',
+  'gstmldec.c',
+  'gstmldownload.c',
+  c_args : ['-DMLSTREAM_VERSION="@0@"'.format(meson.project_version())],
+  dependencies : [gst_dep, gst_base_dep, gst_video_dep, vt_dep,
+                  mlstreammeta_dep, mlstreammemory_dep],
+  install : true,
+  install_dir : get_option('libdir') / 'gstreamer-1.0')
+
+# Directory containing the built plugin, for GST_PLUGIN_PATH in tests/tools.
+mlstream_plugin_dir = meson.current_build_dir()

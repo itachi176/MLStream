@@ -1,0 +1,24 @@
+#define PACKAGE "mlstream"
+#include <gst/gst.h>
+#include <mlstream/mlpixelbuffermemory.h>
+
+#include "gstmldec.h"
+#include "gstmldownload.h"
+
+static gboolean
+plugin_init (GstPlugin *plugin)
+{
+  gboolean ok = TRUE;
+
+  ml_pixel_buffer_memory_init ();
+
+  ok &= gst_element_register (plugin, "mldec", GST_RANK_NONE,
+      GST_TYPE_ML_DEC);
+  ok &= gst_element_register (plugin, "mldownload", GST_RANK_NONE,
+      GST_TYPE_ML_DOWNLOAD);
+  return ok;
+}
+
+GST_PLUGIN_DEFINE (GST_VERSION_MAJOR, GST_VERSION_MINOR, mlstream,
+    "MLStream: DeepStream-style analytics for macOS", plugin_init,
+    MLSTREAM_VERSION, "Proprietary", "MLStream", "MLStream")
