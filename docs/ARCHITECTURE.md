@@ -28,7 +28,7 @@ src_7 → mldec ─┘
    even when N = 1.
 2. **`MLFrameMeta.batch_id` is the memory index** of that frame in the buffer.
    It never changes when other frames are removed. Access pixels via
-   `ml_buffer_peek_pixel_buffer(buf, frame->batch_id)` — never index memories
+   `ml_buffer_peek_pixel_buffer(buf, frame->batch_id)`; never index memories
    directly, so the storage layout can change later.
 3. **Zero-copy.** Frames stay in IOSurface-backed, Metal-compatible
    CVPixelBuffers. CPU mapping is only for debugging / packed formats.
@@ -39,8 +39,8 @@ src_7 → mldec ─┘
 
 ## Libraries
 
-- `libmlstreammeta` — `mlstream/mlbatchmeta.h`
-- `libmlstreammemory` — `mlstream/mlpixelbuffermemory.h`
+- `libmlstreammeta`: `mlstream/mlbatchmeta.h`
+- `libmlstreammemory`: `mlstream/mlpixelbuffermemory.h`
   (wrap / alloc / pool / GstVideoFormat ↔ OSType)
 
 ## Roadmap
@@ -48,14 +48,263 @@ src_7 → mldec ─┘
 | # | Step | Status |
 |---|------|--------|
 | 2 | meson, `libmlstreammeta`, `MLPixelBufferMemory`, tests | done |
-| 3 | `mldec` (VideoToolbox → MLPixelBufferMemory) | next |
-| 4 | `mlstreammux` (8 → batch, timeout, per-stream EOS) | |
-| 5 | `mltiler` + sink — 8-video grid, no AI (skeleton milestone) | |
-| 6 | `mlinfer` + Vision backend | |
-| 7 | `mlosd` | |
-| 8 | Core ML batch backend + Metal preprocess + async | |
+| 3 | `mldec` (VideoToolbox → MLPixelBufferMemory) + `mldownload` | done |
+| 4 | `mlstreammux` (8 → batch, timeout, per-stream EOS) + `mlupload` | done |
+| 5 | `mltiler` + sink: 8-video grid, no AI (skeleton milestone) | done |
+| 6a | `mlinfer` core: config, backend/parser layers, Core ML, `yolo` parser | done |
+| 6b | Vision backend + `vision-detector` parser | next |
+| 6c | custom parsers from a `.dylib` (+ template) | |
+| 6d | `MLClassifierMeta` + secondary mode (classifier on object crops) | |
+| 7 | `mlosd` | done |
+| 8 | performance: concurrency, SIMD parser, Metal preprocess, queues | done (first pass) |
+| S2 | sources: `mlurisrcbin` (file/RTSP, reconnect), mux `sync-inputs` | done |
+| B | Python bindings (`mlstream.meta`, `mlstream.Pipeline`), install script | done |
+| next | `mltracker`; outputs (JSON/MQTT, recording); SGIE/classifier; Swift API | |
 | 9 | `mltracker`, `interval` | |
 | 10 | demux, RTSP, SGIE, msgbroker, Swift API | |
+
+## mldec notes
+
+- VideoToolbox returns frames in **decode order** (`EnableTemporalProcessing`
+  is not honoured). mldec reorders: a decoded frame with PTS P is pushed once
+  a frame with DTS >= P has been submitted. Without DTS, decode order.
+- Synchronous decode on the streaming thread; one pipeline/thread per stream.
+- Measured on Apple M5 (MacBook Air), 1080p30, `videotestsrc pattern=ball`,
+  `tools/bench_decode.sh`:
+
+  | streams | codec | decoder | total fps |
+  |---|---|---|---|
+  | 1 | H.264 | mldec | ~1055 |
+  | 8 | H.264 | mldec | ~2400 (300/stream) |
+  | 8 | H.264 | vtdec | ~2330 |
+  | 8 | HEVC  | mldec | ~2580 |
+  | 16 | H.264 | mldec | ~2480 (155/stream) |
+
+  Real footage (DeepStream sample clips, 1443 frames each):
+
+  | streams | clip | decoder | total fps |
+  |---|---|---|---|
+  | 8 | `sample_1080p_h264.mp4` | mldec | ~2400 (300/stream) |
+  | 8 | `sample_1080p_h264.mp4` | vtdec | ~2390 |
+  | 8 | `sample_1080p_h265.mp4` | mldec | ~2780 (348/stream) |
+
+- Correctness on real clips: frame counts match `vtdec` on
+  `sample_1080p_h264/h265.mp4`, `sample_720p.mp4`, `sample_ride_bike.mov`.
+  mldec PTS are strictly increasing on all of them; `vtdec` (gst-plugins-bad
+  1.28.9) emits 1–2 duplicate PTS at EOS on the H.264 clips.
+
+## mlstreammux notes
+
+- `GstAggregator` subclass, request pads `sink_%u` (`source_id` = N).
+- One frame per source per batch. Non-live: waits for every non-EOS source
+  (lossless). Live: also pushes a partial batch after
+  `batched-push-timeout` (µs, via `gst_aggregator_set_latency`).
+  More sources than `batch-size` → round-robin. `batch-size=0` = #pads.
+- Per-stream EOS: the source stops contributing; EOS downstream when all
+  sources are EOS.
+- Every frame is made `width`×`height` in the negotiated format (NV12
+  preferred). Matching frames pass through (zero-copy); others are scaled
+  by `VTPixelTransferSession` (`enable-padding` = letterbox) into a pool.
+  Scaling runs in a buffer probe on each sink pad, i.e. in each input's
+  streaming thread (one transfer session per pad). The aggregator `clip`
+  vfunc can't be used for this: it asserts the buffer does not grow.
+- Output PTS = earliest running time in the batch, kept monotonic. Per-frame
+  original PTS is in `MLFrameMeta.pts`.
+- `sync-inputs` (default TRUE): a batch is a time slot `[t0, t0 + d)`, t0 =
+  earliest pending frame, d = shortest frame duration among sources; a
+  source contributes only if its next frame is in the slot. Mixed frame
+  rates keep their real pace (a 25 fps clip next to 30 fps ones shows
+  ~25 fps instead of being pulled to 30). `sync-inputs=false` = the old
+  "one frame per source per batch".
+- Letterbox offsets are not recorded in the meta yet (needed when mlinfer
+  maps boxes back to source coordinates).
+
+Measured on Apple M5, `tools/bench_mux.sh`, `sample_1080p_h264.mp4`
+(1443 frames/stream), `mldec ! queue` per stream:
+
+| streams | output | path | frames/s | × realtime |
+|---|---|---|---|---|
+| 8 | 1920x1080 | pass-through | ~2420 | 10.1 |
+| 8 | 1280x720 | scaled | ~1150 | 4.8 |
+| 8 | 640x640 | scaled | ~1240 | 5.1 |
+| 16 | 1280x720 | scaled | ~1120 | 2.3 |
+| 8 (HEVC) | 1280x720 | scaled | ~1140 | 4.7 |
+
+Scaling tops out around 1.1–1.2k frames/s regardless of thread layout
+(moving it from the aggregate thread to per-pad threads gained ~22%), so the
+hardware scaler is the limit. Pass-through is decode-bound.
+
+## mltiler notes
+
+- `GstBaseTransform`, batch (NV12/BGRA) in → one BGRA frame out.
+- Tile k always shows `source_id` k; the grid size is sticky (never
+  shrinks), so an ended/missing stream leaves a black tile. Auto layout:
+  `cols = ceil(sqrt(n))`, `rows = ceil(n / cols)` (8 → 3x3); `rows`/`columns`
+  override. `show-source=N` shows one source full frame (changeable while
+  playing).
+- Metal compute, zero-copy via `CVMetalTextureCache`: one clear pass, one
+  dispatch per tile (bilinear + YCbCr→RGB using the buffer's
+  `kCVImageBufferYCbCrMatrixKey`, BT.709 default, video/full range from the
+  pixel format). Shaders are compiled at runtime from source (no `.metal`
+  build step). Synchronous (`waitUntilCompleted`) for now.
+- Meta: all frames kept with `batch_id = 0`, pipeline size = output size,
+  object rects mapped into their tile; frames without a tile are removed.
+- `mlupload` now tags buffers with the YCbCr matrix from caps colorimetry.
+
+Measured (8 × `sample_1080p_h264.mp4`, `TAIL=... tools/bench_mux.sh`):
+
+| mux | tiler | grids/s |
+|---|---|---|
+| 1280x720 (scaled) | 1920x1080 | ~145 (mux scaler bound) |
+| 1920x1080 (pass-through) | 1920x1080 | ~127 |
+| 1920x1080 (pass-through) | 3840x2160 | ~302 (decode bound) |
+
+Heavy downscaling straight from decoder surfaces (1920→480 per tile) is
+slower than near-1:1 sampling; still >4x realtime. Candidates if it matters:
+async command buffers, mip/box prefilter.
+
+## mlinfer design (model-agnostic)
+
+```
+frame --preprocess--> model input --backend--> MLTensor[]
+      --parser--> MLDetection[] (model coords)
+      --MLNetworkInfo (letterbox/ROI)--> frame coords --> MLObjectMeta
+```
+
+- **Config file** per model (INI via `GKeyFile`, like nvinfer's
+  `config_infer_*.txt`): `[model] [preprocess] [inference] [parser]
+  [detector]`; paths relative to the file. Example: `configs/yolov8n.ini`.
+- **Backend** behind a C interface (`mlinferbackend.h`): Core ML today
+  (`.mlpackage`/`.mlmodel` compiled on load, image input size/format read
+  from the model, all frames of a batch in one `predictionsFromBatch`,
+  outputs exposed as `MLTensor` views without copies).
+- **Parsers** in `libmlstreaminfer` (stable C ABI, `mlstream/mlinfer.h`):
+  `MLTensor`, `MLNetworkInfo`, `MLDetectionList`, NMS, registry by name.
+  Built-in `yolo` = Ultralytics v8/v11 raw head `[1, 4+C, N]` (either axis
+  order; `num-classes` disambiguates tiny heads). Parsers work in model
+  coordinates only; mapping back to the frame is shared code.
+- **Preprocess**: Metal by default (`[preprocess] scaler=metal`,
+  `pad-value=114`), or `scaler=vt` (VTPixelTransfer, black padding).
+- Meta: one `MLObjectMeta` per detection (`unique_component_id`, class,
+  label, confidence, rect = detector_rect), `infer_done` on the frame.
+  `interval=N` infers one batch then skips N.
+- `tools/mlstream-dump` prints a pipeline's meta as JSON lines.
+
+Validation (YOLOv8n, `sample_720p.mp4` frame 0, vs Ultralytics' own
+predict on the same model): 9/10 objects matched, IoU 0.87–0.99.
+
+Measured: 8 × `sample_ride_bike.mov` (1080p) → mux 1280x720 → mlinfer,
+YOLOv8n 640, `tools/bench_mux.sh` with `TAIL=mlinfer ...`:
+
+| model precision | compute-units | frames/s (8 streams) |
+|---|---|---|
+| fp32 | all | ~171 |
+| fp32 | ane | ~100 (ANE can't run fp32 → CPU) |
+| **fp16** | **all / ane** | **~275 (1.15x realtime)** |
+| fp16 | gpu | ~127 |
+
+So: export fp16 for the Neural Engine. Headroom is thin; step 8 (true
+batch model, async pipeline, Metal preprocess) is where throughput comes
+from.
+
+## mlosd notes
+
+- In place on BGRA MLPixelBuffer (normally right after `mltiler`, whose
+  meta is already in tile coordinates). For each frame, its objects are
+  drawn on the surface `frame->batch_id`.
+- CoreGraphics bitmap context over the locked IOSurface (no copy; the CPU
+  only writes the pixels it draws) + CoreText labels (`"<label> <conf>"`,
+  black on a box in the class colour, above the object or inside if there
+  is no room). One colour per class id (20-colour palette).
+- Properties: `display-bbox`, `display-text`, `border-width`, `text-size`,
+  `display-fps` (all changeable while playing).
+- `display-fps`: per-source rate of frames reaching mlosd (1 s windows),
+  drawn as `src N  30.0 fps` at the top-left of the frame's area
+  `MLFrameMeta.surface_rect` (set by mltiler to the tile; all-zero = whole
+  surface).
+
+Full demo pipeline, 8 × `sample_ride_bike.mov` (1080p) → mux 1280x720 →
+YOLOv8n fp16 → 2x4 tiler 1920x1080 → mlosd: **~258 frames/s (1.1x
+realtime for 8 × 30 fps)**; mlosd costs ~4%.
+
+## Performance work (step 8)
+
+Measured with `tools/bench_pipeline.sh` (N × `sample_ride_bike.mov` 1080p →
+mux → queue → mlinfer (YOLOv8n fp16) → queue → mltiler → mlosd → fakesink,
+no sync), Apple M5:
+
+| change | 8 streams | 16 streams |
+|---|---|---|
+| baseline (one thread, mux 720p) | 259 fps total (32/stream) | ~287 (18/stream) |
+| + queues between stages | 281 | |
+| + per-frame concurrency in mlinfer (GCD) | 586 (73/stream) | 546 (34/stream) |
+| + vDSP YOLO parser (0.45 → 0.046 ms) | 583 (CPU freed, same fps) | 549 |
+| + Metal preprocessing (scaler=metal) | 569 / 559 at mux 1080p | **733 (46/stream)** |
+
+Where the time went, and why each change helped:
+
+- Raw YOLOv8n fp16 on the ANE is ~1.47 ms/frame (~680/s measured from
+  Python). The baseline ran scale → predict → parse serially per frame, so
+  ANE, CPU and scaler took turns. `dispatch_apply` over the batch overlaps
+  them (each worker owns a scaler session and detection list; Core ML
+  prediction is called concurrently, the ANE serialises internally).
+- With work overlapped, the hardware scaler became the limit (mux and
+  mlinfer each scaled every frame, ~1150 scales/s total). Moving mlinfer's
+  letterbox to a Metal kernel (`mlpreprocess.m`) leaves the scaler to the
+  mux and uses the otherwise idle GPU. It also pads grey 114 and maps
+  exactly through `MLNetworkInfo`: vs Ultralytics on the same frame, 10/10
+  objects matched, mean |Δconf| 0.007 (VT path: 9/10, 0.041).
+- 8 streams are now ANE-latency bound per batch (8 × ~1.5 ms); 16 streams
+  keep the ANE busier, hence higher total throughput.
+
+Not done yet (next candidates): cross-batch pipelining (submit batch k+1
+while k finishes), a batch-N Core ML model, zero-copy display sink.
+
+## mlurisrcbin (nvurisrcbin equivalent)
+
+```
+[rebuilt on reconnect]  rtsp://  rtspsrc -> rtph26Xdepay -> h26Xparse
+                        others   urisourcebin parse-streams -> h26Xparse
+[persistent]            mldec -> ghost "src"
+```
+
+- First H.264/HEVC video stream is decoded; others go to fakesinks.
+- The parser converts any packaging (byte-stream, avc3, hev1) to what
+  mldec takes (avc / hvc1).
+- Live URIs reconnect (new source chain, same src pad, downstream links
+  untouched) on: child ERROR (swallowed, also from a source being torn
+  down), EOS (let through the decoder so it drains its reorder queue,
+  dropped at the decoder output), or no frame for `data-timeout` s. Waits
+  `reconnect-interval`, posts `ml-source-reconnect`, gives up with an error
+  after `reconnect-attempts` consecutive failures.
+- Time base: rtspsrc runs with `buffer-mode=none` (RTP timestamps; the
+  default "slave" mode jitters PTS by 10-20 ms and puts B-frames out of
+  order). A reconnected source gets its own base time (= now, start-time
+  NONE) so its jitterbuffer behaves like in a fresh pipeline (otherwise it
+  hits the NPT stop of finite streams at once and sends EOS), and the bin's
+  src pad gets an offset = running time at reconnect, so downstream sees
+  continuous running time (no "late" frames in sync'ed sinks).
+- mldec without DTS (RTP): holds `reorder_depth` frames, read from the SPS
+  (`num_reorder_frames` / `max_num_reorder_pics`, 0 for baseline, DPB size
+  from the level otherwise).
+- `tools/rtsp-test-server` fakes cameras (live pattern or files);
+  `tools/rtsp_demo.sh` = the grid demo on 8 RTSP streams.
+
+## Python bindings and packaging
+
+- `bindings/python/mlstream`: pure Python (ctypes over `libmlstreammeta`,
+  PyGObject for GStreamer). Struct layouts are mirrored in ctypes and
+  checked against `ml_meta_abi_sizes()` at import. Buffers are reached with
+  `hash(Gst.Buffer)` (the C pointer, as pyds does).
+- `Pipeline.run()` with `display=True` on macOS goes through
+  `Gst.macos_main_simple()`: video sinks dispatch window work to the main
+  thread and need the Cocoa event loop there, otherwise the sink stalls at
+  its first frame (seen with osxvideosink and glimagesink).
+- `scripts/install.sh`: release build, `meson install` with an install rpath
+  to `<prefix>/lib`; default prefix `~/.local` puts the plugin in
+  `~/.local/share/gstreamer-1.0/plugins`, which GStreamer scans by default.
+  The Python package goes to `<prefix>/lib/mlstream/python` plus a `.pth`
+  file for Homebrew's Python (PEP 668 forbids `pip install` there).
 
 ## Known limits
 

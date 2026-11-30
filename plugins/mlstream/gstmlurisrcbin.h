@@ -1,0 +1,42 @@
+#ifndef __GST_ML_URI_SRC_BIN_H__
+#define __GST_ML_URI_SRC_BIN_H__
+
+#include <gst/gst.h>
+
+G_BEGIN_DECLS
+
+#define GST_TYPE_ML_URI_SRC_BIN (gst_ml_uri_src_bin_get_type ())
+G_DECLARE_FINAL_TYPE (GstMLUriSrcBin, gst_ml_uri_src_bin, GST,
+    ML_URI_SRC_BIN, GstBin)
+
+struct _GstMLUriSrcBin {
+  GstBin parent;
+
+  /* properties (lock) */
+  gchar *uri;
+  guint reconnect_interval;     /* s, 0 = never reconnect */
+  gint reconnect_attempts;      /* -1 = forever */
+  guint data_timeout;           /* s without frames before reconnecting */
+  guint latency;                /* ms, RTSP jitterbuffer */
+  gchar *rtsp_protocols;        /* rtspsrc "protocols", e.g. "tcp" */
+
+  /* children */
+  GstElement *source;           /* urisourcebin, rebuilt on reconnect */
+  GList *extras;                /* parser/fakesinks added per connection */
+  GstElement *dec;              /* mldec, persistent */
+
+  /* reconnect machinery */
+  GMutex lock;
+  GCond cond;
+  GThread *watchdog;
+  gboolean stopping;
+  gboolean reconnect_requested;
+  gboolean live;
+  gint64 last_activity;         /* monotonic us: last frame or (re)connect */
+  gint attempts;                /* consecutive, reset on data */
+  guint reconnects;             /* total, for stats */
+};
+
+G_END_DECLS
+
+#endif /* __GST_ML_URI_SRC_BIN_H__ */

@@ -94,6 +94,10 @@ struct _MLFrameMeta {
   /* TRUE if a primary inference ran on this frame (vs. skipped by interval). */
   gboolean infer_done;
 
+  /* Where this frame is drawn on surface batch_id. All zero = the whole
+   * surface (batches); mltiler sets it to the frame's tile. */
+  MLRect surface_rect;
+
   /*< private >*/
   GPtrArray *_objects;
   gpointer _reserved[8];
@@ -158,6 +162,10 @@ void ml_object_meta_set_label (MLObjectMeta *object, const gchar *label);
 
 /* Number of structs currently idle in the global pool. */
 void ml_meta_pool_get_stats (guint *free_frames, guint *free_objects);
+
+/* sizeof of the public structs, for language bindings that mirror them
+ * (the Python package checks these at import). */
+void ml_meta_abi_sizes (gsize *batch, gsize *frame, gsize *object);
 
 G_END_DECLS
 

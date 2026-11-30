@@ -138,6 +138,17 @@ ml_meta_pool_get_stats (guint *free_frames, guint *free_objects)
   g_mutex_unlock (&pool->lock);
 }
 
+void
+ml_meta_abi_sizes (gsize *batch, gsize *frame, gsize *object)
+{
+  if (batch)
+    *batch = sizeof (MLBatchMeta);
+  if (frame)
+    *frame = sizeof (MLFrameMeta);
+  if (object)
+    *object = sizeof (MLObjectMeta);
+}
+
 /* ------------------------------------------------------------------------ */
 /* GstMeta implementation                                                   */
 /* ------------------------------------------------------------------------ */

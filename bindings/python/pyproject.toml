@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mlstream"
+version = "0.1.0"
+description = "Python bindings for MLStream (DeepStream-style video analytics on macOS)"
+requires-python = ">=3.9"
+license = { text = "LGPL-2.1-or-later" }
+# PyGObject comes from Homebrew (brew install pygobject3) together with the
+# GStreamer typelibs; it is not installed from PyPI here.
+dependencies = []
+
+[tool.setuptools]
+packages = ["mlstream"]

@@ -2,3 +2,10 @@ build/
 *.mlmodelc/
 .DS_Store
 DeepStream
+samples/
+.cache/
+.venv-export/
+models/
+__pycache__/
+*.egg-info/
+build-release/
