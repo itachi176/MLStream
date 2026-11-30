@@ -34,3 +34,16 @@ test('test_preprocess', executable('test_preprocess',
                     dependency('appleframeworks',
                       modules : ['Metal', 'Foundation', 'CoreVideo'])]),
   env : test_env, timeout : 60)
+
+# Python bindings (skipped, exit 77, when that Python has no PyGObject).
+python_for_tests = find_program(get_option('python'), 'python3', required : false)
+if python_for_tests.found()
+  py_env = environment()
+  py_env.set('MLSTREAM_ROOT', meson.project_source_root())
+  py_env.set('PYTHONPATH', meson.project_source_root() / 'bindings' / 'python')
+  py_env.set('MLSTREAM_LIB_DIR', meson.project_build_root() / 'libs')
+  py_env.prepend('GST_PLUGIN_PATH', mlstream_plugin_dir)
+  test('test_python', python_for_tests,
+    args : [files('test_python.py')],
+    env : py_env, timeout : 180, depends : [gstmlstream])
+endif

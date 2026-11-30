@@ -1,149 +1,447 @@
 # MLStream
 
-DeepStream-style video analytics SDK for macOS: GStreamer + VideoToolbox +
-Core ML. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Multi-stream video analytics SDK for macOS, modelled on NVIDIA DeepStream.
+DeepStream is GStreamer plus TensorRT on NVIDIA GPUs; MLStream is GStreamer
+plus Apple's own stack: VideoToolbox for decoding, Core ML on the Neural
+Engine for inference, Metal for image work, all on zero-copy IOSurface
+frames.
 
-## Build
+```
+mlurisrcbin x N -> mlstreammux -> mlinfer -> mltiler -> mlosd -> display
+(file / RTSP)     (batch)        (Core ML)   (grid)     (boxes)
+```
+
+On an Apple M5 MacBook Air, YOLOv8n on 8 x 1080p streams runs at about 570
+frames/s in total (71 fps per stream), 16 streams at about 730 frames/s.
+
+Status: early (0.1.0). Detection models, multi-stream batching, RTSP with
+reconnection, display and Python bindings work. Tracking, secondary
+classifiers and result outputs (MQTT, recording) are not there yet; see
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and roadmap.
+
+## Contents
+
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Install](#install)
+- [Python](#python)
+- [GStreamer pipelines](#gstreamer-pipelines)
+- [Elements](#elements)
+- [Models and config files](#models-and-config-files)
+- [Tools](#tools)
+- [Performance](#performance)
+- [Troubleshooting](#troubleshooting)
+- [Project layout](#project-layout)
+- [Licenses](#licenses)
+
+## Requirements
+
+- Apple Silicon Mac, macOS 13 or later (developed on macOS 26, M5)
+- Xcode command line tools (`xcode-select --install`)
+- [Homebrew](https://brew.sh) packages:
 
 ```sh
-brew install gstreamer meson ninja
+brew install gstreamer meson ninja pygobject3
+```
+
+- For exporting YOLO models only: [uv](https://docs.astral.sh/uv/)
+  (`brew install uv`). It creates a private Python environment; nothing is
+  installed system wide.
+
+`pygobject3` provides the Python GStreamer bindings for Homebrew's Python
+(`/opt/homebrew/bin/python3`), which is the interpreter MLStream's Python
+package is used with.
+
+## Quick start
+
+All commands run from the repository root.
+
+**1. Build and test**
+
+```sh
 meson setup build
 ninja -C build
 meson test -C build --print-errorlogs
 ```
 
-## Try it
+Tests that need the model or the sample videos skip themselves until steps
+2 and 3 are done.
+
+**2. Get the sample videos** (DeepStream's own clips, about 600 MB, into
+`samples/deepstream/`)
+
+```sh
+tools/fetch_deepstream_samples.sh
+```
+
+**3. Export a detection model** (YOLOv8n to Core ML, into `models/`)
+
+```sh
+tools/export_yolo.sh yolov8n
+```
+
+**4. Run the demo**: 8 clips, YOLOv8n, a 2x4 grid with boxes and per-stream
+FPS in a window
+
+```sh
+tools/show_grid.sh
+```
+
+Other ways to run it:
+
+```sh
+tools/show_grid.sh 1280x720 4 4                            # 16 tiles (clips repeated at random)
+tools/show_grid.sh 1920x1080 2 4 glimagesink               # bigger, resizable window
+tools/show_grid.sh 1280x720 2 4 "osxvideosink sync=false"  # as fast as possible: FPS = throughput
+tools/rtsp_demo.sh                                         # same demo over 8 local RTSP streams
+URIS="rtsp://cam1/stream rtsp://cam2/stream" tools/show_grid.sh 1280x720 1 2   # your cameras
+```
+
+**5. Use it from Python**
+
+```sh
+PYTHONPATH=bindings/python /opt/homebrew/bin/python3 \
+  examples/python/detect.py samples/deepstream/sample_720p.mp4 --display
+```
+
+Without installing, GStreamer finds the plugin through
+`GST_PLUGIN_PATH`. The Python package sets it on its own; for `gst-launch-1.0`
+and `gst-inspect-1.0` set it yourself:
 
 ```sh
 export GST_PLUGIN_PATH=$PWD/build/plugins/mlstream
 gst-inspect-1.0 mlstream
-
-# DeepStream's own sample videos -> samples/deepstream/ (~600 MB, git-ignored)
-tools/fetch_deepstream_samples.sh
-
-# decode (zero-copy) and view through the debug download element
-gst-launch-1.0 filesrc location=samples/deepstream/sample_1080p_h264.mp4 \
-  ! qtdemux ! h264parse ! mldec ! mldownload ! videoconvert ! osxvideosink
-
-# 4 different clips -> one 1280x720 batch of 4 per buffer
-S=samples/deepstream
-gst-launch-1.0 mlstreammux name=m batch-size=4 width=1280 height=720 ! fakesink \
-  filesrc location=$S/sample_1080p_h264.mp4 ! qtdemux ! h264parse ! mldec ! queue ! m.sink_0 \
-  filesrc location=$S/sample_720p.mp4      ! qtdemux ! h264parse ! mldec ! queue ! m.sink_1 \
-  filesrc location=$S/sample_ride_bike.mov ! qtdemux ! h264parse ! mldec ! queue ! m.sink_2 \
-  filesrc location=$S/sample_1080p_h265.mp4 ! qtdemux ! h265parse ! mldec ! queue ! m.sink_3
-
-# DeepStream-style demo: 8 clips -> YOLOv8n -> 2x4 grid with boxes + per-stream FPS
-tools/show_grid.sh                             # 1280x720 window, fits a MacBook screen
-tools/show_grid.sh 1920x1080 2 4 glimagesink   # bigger, resizable window
-NOAI=1 tools/show_grid.sh                      # grid only, no inference
-SNAPSHOT_DIR=/tmp/grid tools/show_grid.sh      # one PNG per second instead of a window
-
-# any URI (file://, rtsp://, http://) with RTSP auto-reconnect
-gst-launch-1.0 mlstreammux name=m width=1280 height=720 ! fakesink \
-  mlurisrcbin uri=rtsp://camera-1/stream ! m.sink_0 \
-  mlurisrcbin uri=file://$PWD/samples/deepstream/sample_720p.mp4 ! m.sink_1
-
-# fake RTSP cameras (test pattern and/or files) + the demo on 8 RTSP streams
-build/tools/rtsp-test-server --port 8554 test samples/deepstream/sample_720p.mp4
-tools/rtsp_demo.sh
-URIS="rtsp://cam1/x rtsp://cam2/y" tools/show_grid.sh 1280x720 1 2   # your cameras
-
-# camera / any raw source: upload into MLPixelBuffer memory first
-gst-launch-1.0 mlstreammux name=m width=1280 height=720 ! fakesink \
-  avfvideosrc ! videoconvert ! video/x-raw,format=NV12 ! mlupload ! m.sink_0
-
-# end-to-end throughput: N streams through mux -> mlinfer -> tiler -> osd
-tools/bench_pipeline.sh 8          # ~570 fps total on M5 (71 fps/stream)
-tools/bench_pipeline.sh 16 1280x720  # ~730 fps total (46 fps/stream)
-
-# batching throughput: 8 streams, scaled to 720p
-tools/bench_mux.sh 8 1280x720
-
-# decode throughput: 8 parallel 1080p streams
-CLIP=samples/deepstream/sample_1080p_h264.mp4 tools/bench_decode.sh 8 h264 mldec 1443
-tools/bench_decode.sh 8 h264 mldec      # synthetic clip, generated on first run
 ```
 
-### Sample videos
-
-`tools/fetch_deepstream_samples.sh` pulls only the SDK layer of
-`nvcr.io/nvidia/deepstream:9.1-samples-multiarch` (anonymous, no Docker) and
-keeps `samples/streams/`. These are NVIDIA's files under the NGC container
-license: local development only, do not redistribute or commit them.
-
-| File | Codec | Size | Notes |
-|---|---|---|---|
-| `sample_1080p_h264.mp4` | H.264 High | 1920x1080 30fps, 48 s | the clip most DeepStream examples use |
-| `sample_1080p_h265.mp4` | HEVC Main | 1920x1080 30fps, 48 s | |
-| `sample_720p.mp4` / `.h264` | H.264 High | 1280x720 30fps, 48 s | `.h264` = raw Annex-B |
-| `sample_qHD.mp4` / `.h264` | H.264 High | 960x540 25fps | |
-| `sample_ride_bike/run/walk/push.mov` | H.264 Main | 1920x1080 29.97fps | people, short |
-| `sample_cam6.mp4` | H.264 High | 1472x1384 2fps | |
-| `sample_office.mp4` | H.264 Main | 1728x1080 30fps | |
-| `fisheye_dist.mp4` | H.264 Baseline | 1280x720 30fps | fisheye |
-| `yoga.mp4` | H.264 High | 3680x2428 10fps | high resolution |
-| `sample_720p_mjpeg.mp4` | MJPEG | 1280x720 25fps | not supported by mldec |
-
-## Models
+## Install
 
 ```sh
-tools/export_yolo.sh yolov8n          # -> models/yolov8n.mlpackage (fp16) + models/coco.txt
+scripts/install.sh                     # into ~/.local, no sudo
+scripts/install.sh --prefix /opt/mls   # elsewhere
+scripts/install.sh --uninstall         # remove (same --prefix as for install)
 ```
 
-Each model has a config file (`configs/yolov8n.ini`): model path, compute
-units, preprocessing, parser, thresholds. Ultralytics models are
-**AGPL-3.0**; check the license before shipping a product with them.
-`models/` and the export venv (`.venv-export/`) are git-ignored.
+What goes where with the default prefix `~/.local`:
+
+| What | Where |
+|---|---|
+| GStreamer plugin | `~/.local/share/gstreamer-1.0/plugins` (scanned by GStreamer, no `GST_PLUGIN_PATH` needed) |
+| Libraries, headers, pkg-config | `~/.local/lib`, `~/.local/include/mlstream`, `~/.local/lib/pkgconfig` |
+| Tools | `~/.local/bin/mlstream-dump`, `~/.local/bin/rtsp-test-server` |
+| Python package | `~/.local/lib/mlstream/python`, made importable for Homebrew's Python through a `.pth` file in its user site-packages |
+
+With another prefix the plugin is installed to `<prefix>/lib/gstreamer-1.0`:
+add that directory to `GST_PLUGIN_PATH` for `gst-launch-1.0` (the Python
+package finds it by itself).
+
+Check the installation:
 
 ```sh
-# detections of one clip as JSON lines (+ per-label summary on stderr)
-build/tools/mlstream-dump "filesrc location=samples/deepstream/sample_720p.mp4 \
-  ! qtdemux ! h264parse ! mldec ! m.sink_0 \
+gst-inspect-1.0 mlstream
+/opt/homebrew/bin/python3 -c "import mlstream; print(mlstream.__version__)"
+```
+
+The model, the config files and the demo scripts stay in the repository;
+config files refer to models with paths relative to themselves.
+
+Building against the libraries (custom parsers, own elements):
+
+```sh
+export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig
+pkg-config --cflags --libs mlstreammeta mlstreaminfer mlstreammemory
+```
+
+## Python
+
+`import mlstream` initialises GStreamer with the MLStream plugin loaded.
+
+### High level: `mlstream.Pipeline`
+
+```python
+import mlstream
+
+p = mlstream.Pipeline(
+    ["rtsp://camera-1/stream", "samples/deepstream/sample_720p.mp4"],
+    config="configs/yolov8n.ini",   # None: no inference
+    display=True,                   # grid window with boxes and FPS
+)
+
+@p.on_frame
+def on_frame(frame):                # one call per frame, from a streaming thread
+    labels = [o["label"] for o in frame["objects"]]
+    print(frame["source_id"], frame["frame_num"], labels)
+
+@p.on_reconnect
+def on_reconnect(uri, attempt):
+    print("reconnecting", uri, attempt)
+
+p.run()                             # until EOS, error, Ctrl+C; run(duration=10) to stop earlier
+```
+
+A frame passed to `on_frame` is a plain dict, safe to keep:
+
+```python
+{"source_id": 0, "frame_num": 42, "pts": 1400000000, "width": 1280, "height": 720,
+ "infer_done": True, "uri": "file:///...",
+ "objects": [{"class_id": 2, "label": "car", "confidence": 0.91,
+              "object_id": None, "box": [412.0, 300.5, 96.0, 70.0]}]}
+```
+
+`box` is `[left, top, width, height]` in pixels of the mux output
+(`width` x `height`, 1280x720 by default).
+
+Main `Pipeline` options: `width`, `height` (mux output), `display`,
+`tiler=(rows, columns)`, `display_size`, `sink` (`"glimagesink"` for a
+resizable window), `sync` (play at the sources' pace; default on with
+display), `interval` (run the model on 1 batch out of `interval + 1`),
+`reconnect` (seconds between RTSP reconnects, 0 = never).
+`p.describe()` returns the equivalent `gst-launch-1.0` description.
+
+On macOS a video window needs the Cocoa event loop on the main thread;
+`run()` takes care of that when `display=True` (as `gst-launch-1.0` does).
+
+### Metadata on buffers: `mlstream.meta`
+
+The equivalent of DeepStream's `pyds`, for your own pipelines and pad
+probes. Views are only valid inside the probe or callback.
+
+```python
+from mlstream import Gst, meta
+
+def probe(pad, info):
+    batch = meta.batch_meta(info.get_buffer())
+    for frame in batch.frames:
+        for obj in frame.objects:
+            print(frame.source_id, obj.label, obj.confidence, obj.box)
+        # results of your own model, drawn by mlosd like any other object
+        frame.add_object("plate", (100, 200, 80, 30), confidence=0.9, class_id=100)
+    return Gst.PadProbeReturn.OK
+
+pipeline = Gst.parse_launch("... mlinfer name=infer ... ")
+pipeline.get_by_name("infer").get_static_pad("src").add_probe(
+    Gst.PadProbeType.BUFFER, probe)
+```
+
+`Pipeline.on_batch(fn)` gives the same live `BatchMeta` view without writing
+a probe: `fn(batch, buffer)`.
+
+## GStreamer pipelines
+
+The elements compose like DeepStream's. With `GST_PLUGIN_PATH` set as in
+the quick start (or after installing):
+
+```sh
+S=$PWD/samples/deepstream
+
+# two sources, YOLOv8n, detections as JSON lines
+build/tools/mlstream-dump "mlurisrcbin uri=file://$S/sample_720p.mp4 ! m.sink_0 \
+  mlurisrcbin uri=file://$S/sample_1080p_h265.mp4 ! m.sink_1 \
   mlstreammux name=m width=1280 height=720 \
   ! mlinfer config-file=configs/yolov8n.ini ! appsink name=sink"
+
+# full display pipeline (what tools/show_grid.sh builds); the second source
+# needs a camera: start `build/tools/rtsp-test-server test` in another terminal
+gst-launch-1.0 mlstreammux name=m batch-size=2 width=1280 height=720 ! queue \
+  ! mlinfer config-file=configs/yolov8n.ini ! queue \
+  ! mltiler rows=1 columns=2 width=1280 height=360 ! mlosd display-fps=true \
+  ! mldownload ! videoconvert ! osxvideosink \
+  mlurisrcbin uri=file://$S/sample_720p.mp4 ! queue ! m.sink_0 \
+  mlurisrcbin uri=rtsp://127.0.0.1:8554/cam0 ! queue ! m.sink_1
+
+# camera or any raw video: upload into MLStream frames first
+gst-launch-1.0 mlstreammux name=m width=1280 height=720 ! fakesink \
+  avfvideosrc ! videoconvert ! video/x-raw,format=NV12 ! mlupload ! m.sink_0
 ```
 
 ## Elements
 
-| Element | DeepStream equivalent | What it does |
+| Element | DeepStream equivalent | Role |
 |---|---|---|
-| `mlurisrcbin` | `nvurisrcbin` | any URI → decoded frames, RTSP reconnect (`reconnect-interval`, `data-timeout`, `rtsp-protocols`) |
-| `mldec` | `nvv4l2decoder` | H.264/HEVC → zero-copy CVPixelBuffer (VideoToolbox) |
-| `mlstreammux` | `nvstreammux` | N streams → batches + `MLBatchMeta`, HW scaling, `sync-inputs` for mixed frame rates |
-| `mlinfer` | `nvinfer` | Core ML model on each frame of the batch → `MLObjectMeta` (config file + parser) |
-| `mlosd` | `nvdsosd` | draws boxes + labels from meta (CoreGraphics/CoreText) |
-| `mltiler` | `nvmultistreamtiler` | batch → one grid frame (Metal), meta mapped to tiles |
-| `mlupload` | `nvvideoconvert` (upload) | system memory → MLPixelBuffer (copies) |
-| `mldownload` | `nvvideoconvert` (download) | MLPixelBuffer → system memory, frame 0 (debug) |
+| `mlurisrcbin` | `nvurisrcbin` | Any URI (file, RTSP, HTTP) to decoded frames; RTSP reconnects by itself |
+| `mldec` | `nvv4l2decoder` | H.264/HEVC hardware decode (VideoToolbox) to zero-copy frames |
+| `mlstreammux` | `nvstreammux` | N streams to batches with `MLBatchMeta`; hardware scaling |
+| `mlinfer` | `nvinfer` | Core ML model on every frame of a batch; results as `MLObjectMeta` |
+| `mltiler` | `nvmultistreamtiler` | Batch to one grid frame (Metal); object boxes mapped to tiles |
+| `mlosd` | `nvdsosd` | Draws boxes, labels and per-stream FPS |
+| `mlupload` | `nvvideoconvert` | System-memory video into MLStream frames (copies) |
+| `mldownload` | `nvvideoconvert` | MLStream frames to system memory, e.g. for `osxvideosink` |
+
+Main properties (`gst-inspect-1.0 <element>` lists all of them):
+
+| Element | Property | Default | Meaning |
+|---|---|---|---|
+| `mlurisrcbin` | `uri` | | source |
+| | `reconnect-interval` | 5 | seconds before reconnecting a live source, 0 = never |
+| | `reconnect-attempts` | -1 | consecutive failures before an error, -1 = forever |
+| | `data-timeout` | 5 | reconnect after this many seconds without frames |
+| | `latency` | 200 | RTSP jitterbuffer, ms |
+| | `rtsp-protocols` | `tcp+udp-mcast+udp` | e.g. `tcp` for cameras behind NAT |
+| `mlstreammux` | `batch-size` | 0 | frames per batch, 0 = number of inputs (max 16) |
+| | `width`, `height` | 1920x1080 | every frame is scaled to this |
+| | `enable-padding` | false | keep aspect ratio (letterbox) |
+| | `batched-push-timeout` | 40000 | live sources: µs to wait for missing streams |
+| | `sync-inputs` | true | keep each source's frame rate when they differ |
+| `mlinfer` | `config-file` | | model config, see below |
+| | `interval` | -1 | batches to skip between inferences, -1 = from config |
+| `mltiler` | `rows`, `columns` | 0 | grid, 0 = automatic |
+| | `width`, `height` | 1920x1080 | output size |
+| | `show-source` | -1 | show only this source, full frame |
+| `mlosd` | `display-bbox`, `display-text`, `display-fps` | true, true, false | what to draw |
+| | `border-width`, `text-size` | 2, 12 | |
+
+Sources keep their tile: source `k` is always tile `k`, and a stream that
+ends leaves a black tile.
+
+## Models and config files
+
+`mlinfer` is model agnostic: each model has an INI config file, and the
+model's output is decoded by a named parser.
+
+```ini
+# configs/yolov8n.ini (paths relative to this file)
+[model]
+model-location=../models/yolov8n.mlpackage
+labels-file=../models/coco.txt
+compute-units=all          ; all | ane | gpu | cpu
+
+[preprocess]
+scaling=letterbox          ; letterbox | stretch
+scaler=metal               ; metal (GPU) | vt (hardware scaler)
+pad-value=114
+
+[inference]
+network-type=detector
+process-mode=primary
+interval=0
+unique-id=1
+
+[parser]
+name=yolo                  ; Ultralytics YOLOv8/v11 raw head
+
+[detector]
+threshold=0.25
+nms-iou=0.45
+max-detections=300
+# filter-classes=0;2       ; keep only these classes
+```
+
+Exporting other Ultralytics detectors:
+
+```sh
+tools/export_yolo.sh yolo11s          # -> models/yolo11s.mlpackage
+tools/export_yolo.sh yolov8n 640 fp32 # fp32 (not run by the Neural Engine, slower)
+```
+
+Copy `configs/yolov8n.ini` and change `model-location`. Export in fp16 (the
+default): the Neural Engine does not run fp32 models, Core ML then falls back
+to CPU/GPU at less than half the speed.
+
+Other model families need a parser for their output layout. Parsers have a
+stable C signature (`MLParseDetectorFunc` in `mlstream/mlinfer.h`) and are
+registered by name with `ml_infer_register_detector_parser()`.
+
+## Tools
+
+| Tool | Purpose |
+|---|---|
+| `tools/show_grid.sh` | the multi-stream demo (sample clips or `URIS=`) |
+| `tools/rtsp_demo.sh` | the demo over 8 local RTSP streams |
+| `tools/fetch_deepstream_samples.sh` | download DeepStream's sample videos (no Docker) |
+| `tools/export_yolo.sh` | export an Ultralytics YOLO model to Core ML |
+| `build/tools/mlstream-dump` | run a pipeline, print its metadata as JSON lines |
+| `build/tools/rtsp-test-server` | fake RTSP cameras: `rtsp-test-server test video.mp4` serves `rtsp://127.0.0.1:8554/cam0`, `/cam1` |
+| `tools/bench_pipeline.sh` | end-to-end throughput, N streams |
+| `tools/bench_mux.sh`, `tools/bench_decode.sh` | decode and batching throughput |
+| `scripts/install.sh` | release build and install |
+
+## Performance
+
+Apple M5 MacBook Air, YOLOv8n fp16 640x640, `sample_ride_bike.mov` 1080p,
+`tools/bench_pipeline.sh` (decode, batch, inference, grid, boxes; no
+display sync):
+
+| Streams | Total frames/s | Per stream |
+|---|---|---|
+| 8 | ~570 | ~71 fps |
+| 16 | ~730 | ~46 fps |
+
+Decoding alone reaches ~2400 frames/s for 8 x 1080p H.264. Details and the
+optimisation history are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Troubleshooting
 
 **`ninja: error: '/opt/homebrew/Cellar/gstreamer/<old-version>/lib/...' missing`**
 
 Homebrew upgraded GStreamer (often as a side effect of another
-`brew install`/`brew upgrade`) and removed the old keg, but `build/` still
-points at the old absolute paths. Reconfigure:
+`brew install` or `brew upgrade`) and removed the old version, but `build/`
+still points at it. Reconfigure:
 
 ```sh
 meson setup --wipe build && ninja -C build
 ```
 
-To stop GStreamer from upgrading unexpectedly: `brew pin gstreamer`
-(`brew unpin gstreamer` to allow upgrades again).
+`brew pin gstreamer` stops unexpected upgrades (`brew unpin gstreamer` to
+allow them again).
 
-## Layout
+**`No such element or plugin 'mlstreammux'`**
+
+The plugin is not visible: `export GST_PLUGIN_PATH=$PWD/build/plugins/mlstream`
+(source tree), or install with `scripts/install.sh`. After moving or
+rebuilding, `rm -rf ~/.cache/gstreamer-1.0` forces GStreamer to rescan.
+
+**The video window is larger than the screen**
+
+`osxvideosink` opens a window of exactly the video size. Use
+`tools/show_grid.sh 1280x720` (the default) or `glimagesink`, whose window
+can be resized.
+
+**`ModuleNotFoundError: No module named 'gi'`**
+
+Use Homebrew's Python (`/opt/homebrew/bin/python3`) after
+`brew install pygobject3`; the Python from Xcode has no GStreamer bindings.
+
+**FPS reads about 30 although the machine is faster**
+
+Display sinks play at the videos' own frame rate. For throughput use
+`sync=false` (`tools/show_grid.sh 1280x720 2 4 "osxvideosink sync=false"`)
+or `tools/bench_pipeline.sh`.
+
+**An RTSP stream shows a black tile**
+
+The camera is unreachable and `mlurisrcbin` is retrying; the
+`ml-source-reconnect` bus message (or `Pipeline.on_reconnect`) reports each
+attempt. Try `rtsp-protocols=tcp` for cameras behind NAT or firewalls.
+
+**Messages like `Failed to load shared library ... referenced by the typelib`
+or `Class ... is implemented in both ... gtk`**
+
+Printed by `gst-plugin-scanner` while it rebuilds its registry over all
+Homebrew plugins; harmless and only on the first run after a change.
+
+## Project layout
 
 ```
-libs/include/mlstream/   public headers
+libs/include/mlstream/   public C headers
 libs/mlstreammeta/       MLBatchMeta / MLFrameMeta / MLObjectMeta
-libs/mlstreammemory/     CVPixelBuffer-backed GstMemory + pool
-libs/mlstreaminfer/      tensors, parsers (yolo), NMS: ABI for custom parsers
-plugins/mlstream/        GStreamer plugin: mlurisrcbin, mldec, mlstreammux, mlinfer, mltiler, mlosd, mlupload, mldownload
-configs/                 model configs for mlinfer
-models/                  exported models (git-ignored)
-tools/                   demos, benchmarks, sample download, rtsp-test-server, mlstream-dump
-samples/                 test videos (git-ignored)
-tests/                   GLib unit tests
-DeepStream/              upstream DeepStream sources (reference only)
+libs/mlstreammemory/     CVPixelBuffer-backed GstMemory and pools
+libs/mlstreaminfer/      tensors, parsers, NMS: ABI for custom parsers
+plugins/mlstream/        the GStreamer plugin (all ml* elements)
+bindings/python/         Python package `mlstream`
+examples/python/         Python examples
+configs/                 model config files for mlinfer
+scripts/                 install
+tools/                   demos, benchmarks, model export, sample download, dev tools
+tests/                   C and Python tests (meson test)
+docs/ARCHITECTURE.md     design, decisions, measurements, roadmap
+models/, samples/        exported models and test videos (git-ignored)
+DeepStream/              NVIDIA DeepStream sources, reference only (git-ignored)
 ```
+
+## Licenses
+
+- MLStream: license not chosen yet (the plugin declares "Proprietary" as a
+  placeholder).
+- Ultralytics YOLO models and code: AGPL-3.0. Check before shipping a
+  product with them, or use a differently licensed model.
+- DeepStream sample videos: NVIDIA's files under the NGC container license,
+  for local development and testing only; do not redistribute or commit them.

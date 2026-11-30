@@ -1,1 +1,6 @@
-option('tests', type : 'boolean', value : true, description : 'Build unit tests')
+option('tests', type : 'boolean', value : true,
+  description : 'Build unit tests')
+option('plugindir', type : 'string', value : '',
+  description : 'Where to install the GStreamer plugin (default: <libdir>/gstreamer-1.0)')
+option('python', type : 'string', value : '/opt/homebrew/bin/python3',
+  description : 'Python with PyGObject used to test the bindings')

@@ -1,5 +1,5 @@
 /*
- * mlstreammux — batches frames from N streams into one buffer
+ * mlstreammux: batches frames from N streams into one buffer
  * (MLStream's nvstreammux).
  *
  *   mlstreammux name=m batch-size=8 width=1280 height=720 ! ...

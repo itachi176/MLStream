@@ -27,6 +27,12 @@ apple_dep     = dependency('appleframeworks',
 
 pkg = import('pkgconfig')
 
+# Installed plugin/tools find the installed libraries through this rpath
+# (the libraries' install names are @rpath/libmlstream*.dylib).
+ml_install_rpath = get_option('prefix') / get_option('libdir')
+ml_plugindir = get_option('plugindir') != '' ? get_option('plugindir') : \
+  get_option('prefix') / get_option('libdir') / 'gstreamer-1.0'
+
 subdir('libs')
 subdir('plugins')
 subdir('tools')

@@ -49,7 +49,8 @@ mlstreaminfer_lib = shared_library('mlstreaminfer',
   include_directories : mlstream_inc,
   dependencies : [gst_dep, mlstreammeta_dep, accelerate_dep],
   version : meson.project_version(),
-  install : true)
+  install : true,
+  install_rpath : ml_install_rpath)
 
 mlstreaminfer_dep = declare_dependency(
   link_with : mlstreaminfer_lib,

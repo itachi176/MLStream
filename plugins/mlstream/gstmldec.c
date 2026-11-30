@@ -1,5 +1,5 @@
 /*
- * mldec — hardware H.264/HEVC decoder (VideoToolbox) producing zero-copy
+ * mldec: hardware H.264/HEVC decoder (VideoToolbox) producing zero-copy
  * MLPixelBufferMemory.
  *
  *   filesrc ! qtdemux ! h264parse ! mldec ! ...

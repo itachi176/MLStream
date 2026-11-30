@@ -163,6 +163,10 @@ void ml_object_meta_set_label (MLObjectMeta *object, const gchar *label);
 /* Number of structs currently idle in the global pool. */
 void ml_meta_pool_get_stats (guint *free_frames, guint *free_objects);
 
+/* sizeof of the public structs, for language bindings that mirror them
+ * (the Python package checks these at import). */
+void ml_meta_abi_sizes (gsize *batch, gsize *frame, gsize *object);
+
 G_END_DECLS
 
 #endif /* __ML_BATCH_META_H__ */

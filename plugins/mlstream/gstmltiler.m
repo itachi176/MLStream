@@ -1,5 +1,5 @@
 /*
- * mltiler — composites a batch into one grid frame (MLStream's
+ * mltiler: composites a batch into one grid frame (MLStream's
  * nvmultistreamtiler).
  *
  *   mlstreammux batch-size=8 ... ! mltiler rows=2 columns=4 width=1920

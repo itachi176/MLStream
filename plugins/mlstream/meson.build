@@ -25,7 +25,8 @@ gstmlstream = shared_library('gstmlstream',
                   coreml_dep, draw_dep, codecparsers_dep, mlstreaminfer_dep,
                   mlstreammeta_dep, mlstreammemory_dep],
   install : true,
-  install_dir : get_option('libdir') / 'gstreamer-1.0')
+  install_dir : ml_plugindir,
+  install_rpath : ml_install_rpath)
 
 # Directory containing the built plugin, for GST_PLUGIN_PATH in tests/tools.
 mlstream_plugin_dir = meson.current_build_dir()

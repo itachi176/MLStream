@@ -1,5 +1,5 @@
 /*
- * mldownload — debug helper: copies MLPixelBufferMemory into ordinary
+ * mldownload: debug helper: copies MLPixelBufferMemory into ordinary
  * system-memory video frames so standard elements (videoconvert,
  * osxvideosink, filesink...) can consume them.
  *

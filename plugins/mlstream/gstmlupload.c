@@ -1,5 +1,5 @@
 /*
- * mlupload — copies system-memory video into MLPixelBufferMemory
+ * mlupload: copies system-memory video into MLPixelBufferMemory
  * (IOSurface-backed CVPixelBuffers from a pool). The inverse of mldownload.
  *
  *   videotestsrc ! video/x-raw,format=NV12 ! mlupload ! mlstreammux ...

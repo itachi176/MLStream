@@ -28,7 +28,7 @@ src_7 → mldec ─┘
    even when N = 1.
 2. **`MLFrameMeta.batch_id` is the memory index** of that frame in the buffer.
    It never changes when other frames are removed. Access pixels via
-   `ml_buffer_peek_pixel_buffer(buf, frame->batch_id)` — never index memories
+   `ml_buffer_peek_pixel_buffer(buf, frame->batch_id)`; never index memories
    directly, so the storage layout can change later.
 3. **Zero-copy.** Frames stay in IOSurface-backed, Metal-compatible
    CVPixelBuffers. CPU mapping is only for debugging / packed formats.
@@ -39,8 +39,8 @@ src_7 → mldec ─┘
 
 ## Libraries
 
-- `libmlstreammeta` — `mlstream/mlbatchmeta.h`
-- `libmlstreammemory` — `mlstream/mlpixelbuffermemory.h`
+- `libmlstreammeta`: `mlstream/mlbatchmeta.h`
+- `libmlstreammemory`: `mlstream/mlpixelbuffermemory.h`
   (wrap / alloc / pool / GstVideoFormat ↔ OSType)
 
 ## Roadmap
@@ -50,7 +50,7 @@ src_7 → mldec ─┘
 | 2 | meson, `libmlstreammeta`, `MLPixelBufferMemory`, tests | done |
 | 3 | `mldec` (VideoToolbox → MLPixelBufferMemory) + `mldownload` | done |
 | 4 | `mlstreammux` (8 → batch, timeout, per-stream EOS) + `mlupload` | done |
-| 5 | `mltiler` + sink — 8-video grid, no AI (skeleton milestone) | done |
+| 5 | `mltiler` + sink: 8-video grid, no AI (skeleton milestone) | done |
 | 6a | `mlinfer` core: config, backend/parser layers, Core ML, `yolo` parser | done |
 | 6b | Vision backend + `vision-detector` parser | next |
 | 6c | custom parsers from a `.dylib` (+ template) | |
@@ -58,6 +58,8 @@ src_7 → mldec ─┘
 | 7 | `mlosd` | done |
 | 8 | performance: concurrency, SIMD parser, Metal preprocess, queues | done (first pass) |
 | S2 | sources: `mlurisrcbin` (file/RTSP, reconnect), mux `sync-inputs` | done |
+| B | Python bindings (`mlstream.meta`, `mlstream.Pipeline`), install script | done |
+| next | `mltracker`; outputs (JSON/MQTT, recording); SGIE/classifier; Swift API | |
 | 9 | `mltracker`, `interval` | |
 | 10 | demux, RTSP, SGIE, msgbroker, Swift API | |
 
@@ -287,6 +289,22 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
   from the level otherwise).
 - `tools/rtsp-test-server` fakes cameras (live pattern or files);
   `tools/rtsp_demo.sh` = the grid demo on 8 RTSP streams.
+
+## Python bindings and packaging
+
+- `bindings/python/mlstream`: pure Python (ctypes over `libmlstreammeta`,
+  PyGObject for GStreamer). Struct layouts are mirrored in ctypes and
+  checked against `ml_meta_abi_sizes()` at import. Buffers are reached with
+  `hash(Gst.Buffer)` (the C pointer, as pyds does).
+- `Pipeline.run()` with `display=True` on macOS goes through
+  `Gst.macos_main_simple()`: video sinks dispatch window work to the main
+  thread and need the Cocoa event loop there, otherwise the sink stalls at
+  its first frame (seen with osxvideosink and glimagesink).
+- `scripts/install.sh`: release build, `meson install` with an install rpath
+  to `<prefix>/lib`; default prefix `~/.local` puts the plugin in
+  `~/.local/share/gstreamer-1.0/plugins`, which GStreamer scans by default.
+  The Python package goes to `<prefix>/lib/mlstream/python` plus a `.pth`
+  file for Homebrew's Python (PEP 668 forbids `pip install` there).
 
 ## Known limits
 

@@ -1,5 +1,5 @@
 /*
- * mlinfer — model inference on batches (MLStream's nvinfer).
+ * mlinfer: model inference on batches (MLStream's nvinfer).
  *
  *   mlstreammux ! mlinfer config-file=configs/yolov8n.ini ! mltiler ! ...
  *

@@ -1,5 +1,5 @@
 /*
- * mlosd — draws object boxes and labels (MLStream's nvdsosd).
+ * mlosd: draws object boxes and labels (MLStream's nvdsosd).
  *
  *   ... ! mlinfer ! mltiler ! mlosd ! mldownload ! videoconvert ! osxvideosink
  *

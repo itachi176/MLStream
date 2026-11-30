@@ -1,5 +1,5 @@
 /*
- * mlurisrcbin — URI source + hardware decode with RTSP reconnection
+ * mlurisrcbin: URI source + hardware decode with RTSP reconnection
  * (MLStream's nvurisrcbin).
  *
  *   mlurisrcbin uri=rtsp://cam/stream ! m.sink_0
