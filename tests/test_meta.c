@@ -1,0 +1,222 @@
+#include <gst/gst.h>
+#include <mlstream/mlbatchmeta.h>
+
+/* Build a buffer carrying a batch of nframes frames with nobj objects each.
+ * In every frame, object 1 is a child of object 0. */
+static GstBuffer *
+make_batch (guint max_frames, guint nframes, guint nobj)
+{
+  GstBuffer *buf = gst_buffer_new ();
+  MLBatchMeta *batch = ml_buffer_add_batch_meta (buf, max_frames);
+
+  g_assert_nonnull (batch);
+  for (guint i = 0; i < nframes; i++) {
+    MLFrameMeta *f = ml_batch_meta_acquire_frame (batch);
+    MLObjectMeta *first = NULL;
+
+    f->source_id = 100 + i;
+    f->pad_index = i;
+    f->frame_num = 42 + i;
+    f->pts = i * GST_SECOND;
+    f->pipeline_width = 1280;
+    f->pipeline_height = 720;
+    g_assert_true (ml_batch_meta_add_frame (batch, f));
+
+    for (guint j = 0; j < nobj; j++) {
+      MLObjectMeta *o = ml_batch_meta_acquire_object (batch);
+      o->class_id = (gint) j;
+      o->confidence = 0.5f + 0.01f * j;
+      o->rect = (MLRect) { j * 10.0f, j * 5.0f, 32.0f, 64.0f };
+      ml_object_meta_set_label (o, "car");
+      if (j == 1)
+        o->parent = first;
+      ml_frame_meta_add_object (f, o);
+      if (j == 0)
+        first = o;
+    }
+  }
+  return buf;
+}
+
+static void
+test_add_get (void)
+{
+  GstBuffer *buf = make_batch (8, 3, 4);
+  MLBatchMeta *batch = ml_buffer_get_batch_meta (buf);
+
+  g_assert_nonnull (batch);
+  g_assert_cmpuint (batch->max_frames, ==, 8);
+  g_assert_cmpuint (ml_batch_meta_get_num_frames (batch), ==, 3);
+
+  for (guint i = 0; i < 3; i++) {
+    MLFrameMeta *f = ml_batch_meta_get_frame (batch, i);
+    g_assert_true (f->batch == batch);
+    g_assert_cmpuint (f->batch_id, ==, i);
+    g_assert_cmpuint (f->source_id, ==, 100 + i);
+    g_assert_cmpuint (ml_frame_meta_get_num_objects (f), ==, 4);
+
+    MLObjectMeta *o0 = ml_frame_meta_get_object (f, 0);
+    MLObjectMeta *o1 = ml_frame_meta_get_object (f, 1);
+    g_assert_true (o0->frame == f);
+    g_assert_true (o1->parent == o0);
+    g_assert_cmpstr (o0->label, ==, "car");
+    g_assert_cmpuint (o0->object_id, ==, ML_UNTRACKED_OBJECT_ID);
+  }
+
+  g_assert_null (ml_batch_meta_get_frame (batch, 3));
+  g_assert_true (ml_batch_meta_find_frame_by_batch_id (batch, 2) ==
+      ml_batch_meta_get_frame (batch, 2));
+  gst_buffer_unref (buf);
+}
+
+static void
+test_batch_full (void)
+{
+  GstBuffer *buf = make_batch (2, 2, 0);
+  MLBatchMeta *batch = ml_buffer_get_batch_meta (buf);
+  MLFrameMeta *extra = ml_batch_meta_acquire_frame (batch);
+
+  g_assert_false (ml_batch_meta_add_frame (batch, extra));
+  ml_batch_meta_release_frame (extra);
+  g_assert_cmpuint (ml_batch_meta_get_num_frames (batch), ==, 2);
+  gst_buffer_unref (buf);
+}
+
+static void
+test_remove (void)
+{
+  GstBuffer *buf = make_batch (8, 3, 3);
+  MLBatchMeta *batch = ml_buffer_get_batch_meta (buf);
+  MLFrameMeta *f0 = ml_batch_meta_get_frame (batch, 0);
+  MLObjectMeta *parent = ml_frame_meta_get_object (f0, 0);
+
+  /* Removing a parent clears the child's pointer, order is preserved. */
+  ml_frame_meta_remove_object (f0, parent);
+  g_assert_cmpuint (ml_frame_meta_get_num_objects (f0), ==, 2);
+  g_assert_null (ml_frame_meta_get_object (f0, 0)->parent);
+  g_assert_cmpint (ml_frame_meta_get_object (f0, 0)->class_id, ==, 1);
+
+  ml_frame_meta_clear_objects (f0);
+  g_assert_cmpuint (ml_frame_meta_get_num_objects (f0), ==, 0);
+
+  /* Removing a frame keeps the others' batch_id (it is a memory index). */
+  ml_batch_meta_remove_frame (batch, ml_batch_meta_get_frame (batch, 1));
+  g_assert_cmpuint (ml_batch_meta_get_num_frames (batch), ==, 2);
+  g_assert_cmpuint (ml_batch_meta_get_frame (batch, 1)->batch_id, ==, 2);
+  g_assert_null (ml_batch_meta_find_frame_by_batch_id (batch, 1));
+  gst_buffer_unref (buf);
+}
+
+static void
+test_copy_is_deep (void)
+{
+  GstBuffer *src = make_batch (8, 2, 3);
+  GstBuffer *dst = gst_buffer_copy (src);
+  MLBatchMeta *sb = ml_buffer_get_batch_meta (src);
+  MLBatchMeta *db = ml_buffer_get_batch_meta (dst);
+
+  g_assert_nonnull (db);
+  g_assert_true (sb != db);
+  g_assert_cmpuint (db->max_frames, ==, 8);
+  g_assert_cmpuint (ml_batch_meta_get_num_frames (db), ==, 2);
+
+  for (guint i = 0; i < 2; i++) {
+    MLFrameMeta *sf = ml_batch_meta_get_frame (sb, i);
+    MLFrameMeta *df = ml_batch_meta_get_frame (db, i);
+    g_assert_true (sf != df);
+    g_assert_true (df->batch == db);
+    g_assert_cmpuint (df->source_id, ==, sf->source_id);
+    g_assert_cmpuint (df->batch_id, ==, sf->batch_id);
+    g_assert_cmpuint (ml_frame_meta_get_num_objects (df), ==, 3);
+
+    MLObjectMeta *d0 = ml_frame_meta_get_object (df, 0);
+    MLObjectMeta *d1 = ml_frame_meta_get_object (df, 1);
+    g_assert_true (d0 != ml_frame_meta_get_object (sf, 0));
+    g_assert_true (d0->frame == df);
+    g_assert_true (d1->parent == d0);   /* remapped to the copy */
+    g_assert_cmpfloat (d1->rect.left, ==, 10.0f);
+  }
+
+  /* Mutating the copy must not touch the source. */
+  ml_frame_meta_clear_objects (ml_batch_meta_get_frame (db, 0));
+  g_assert_cmpuint (ml_frame_meta_get_num_objects (ml_batch_meta_get_frame (sb,
+              0)), ==, 3);
+
+  gst_buffer_unref (src);
+  gst_buffer_unref (dst);
+}
+
+static void
+test_pool_reuse (void)
+{
+  guint ff0, fo0, ff1, fo1, ff2, fo2;
+  GstBuffer *buf;
+
+  /* Warm up so the pool has something in it. */
+  gst_buffer_unref (make_batch (8, 4, 10));
+  ml_meta_pool_get_stats (&ff0, &fo0);
+  g_assert_cmpuint (ff0, >=, 4);
+  g_assert_cmpuint (fo0, >=, 40);
+
+  /* Acquiring takes from the pool... */
+  buf = make_batch (8, 4, 10);
+  ml_meta_pool_get_stats (&ff1, &fo1);
+  g_assert_cmpuint (ff1, ==, ff0 - 4);
+  g_assert_cmpuint (fo1, ==, fo0 - 40);
+
+  /* ...and freeing the buffer returns everything. */
+  gst_buffer_unref (buf);
+  ml_meta_pool_get_stats (&ff2, &fo2);
+  g_assert_cmpuint (ff2, ==, ff0);
+  g_assert_cmpuint (fo2, ==, fo0);
+}
+
+#define N_THREADS 8
+#define N_ITERS 2000
+
+static gpointer
+stress_thread (gpointer data)
+{
+  (void) data;
+  for (guint i = 0; i < N_ITERS; i++) {
+    GstBuffer *buf = make_batch (8, 1 + i % 8, i % 20);
+    if (i % 3 == 0) {
+      GstBuffer *copy = gst_buffer_copy (buf);
+      gst_buffer_unref (copy);
+    }
+    gst_buffer_unref (buf);
+  }
+  return NULL;
+}
+
+static void
+test_threads (void)
+{
+  GThread *threads[N_THREADS];
+  guint ff, fo;
+
+  for (guint i = 0; i < N_THREADS; i++)
+    threads[i] = g_thread_new ("stress", stress_thread, NULL);
+  for (guint i = 0; i < N_THREADS; i++)
+    g_thread_join (threads[i]);
+
+  ml_meta_pool_get_stats (&ff, &fo);
+  g_assert_cmpuint (ff, <=, 256);
+  g_assert_cmpuint (fo, <=, 8192);
+}
+
+int
+main (int argc, char **argv)
+{
+  gst_init (&argc, &argv);
+  g_test_init (&argc, &argv, NULL);
+
+  g_test_add_func ("/meta/add-get", test_add_get);
+  g_test_add_func ("/meta/batch-full", test_batch_full);
+  g_test_add_func ("/meta/remove", test_remove);
+  g_test_add_func ("/meta/copy-is-deep", test_copy_is_deep);
+  g_test_add_func ("/meta/pool-reuse", test_pool_reuse);
+  g_test_add_func ("/meta/threads", test_threads);
+
+  return g_test_run ();
+}

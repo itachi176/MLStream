@@ -1,0 +1,33 @@
+project('mlstream', 'c',
+  version : '0.1.0',
+  meson_version : '>= 1.0',
+  default_options : [
+    'c_std=gnu11',
+    'warning_level=2',
+    'buildtype=debugoptimized',
+  ])
+
+if host_machine.system() != 'darwin'
+  error('MLStream targets macOS only')
+endif
+
+cc = meson.get_compiler('c')
+add_project_arguments(cc.get_supported_arguments([
+    '-Wno-unused-parameter',
+    '-Wno-missing-field-initializers',
+  ]), language : 'c')
+
+gst_req = '>= 1.22'
+gst_dep       = dependency('gstreamer-1.0',       version : gst_req)
+gst_base_dep  = dependency('gstreamer-base-1.0',  version : gst_req)
+gst_video_dep = dependency('gstreamer-video-1.0', version : gst_req)
+apple_dep     = dependency('appleframeworks',
+                  modules : ['CoreFoundation', 'CoreVideo', 'IOSurface'])
+
+pkg = import('pkgconfig')
+
+subdir('libs')
+
+if get_option('tests')
+  subdir('tests')
+endif

@@ -1,0 +1,443 @@
+#include "mlstream/mlbatchmeta.h"
+
+#include <string.h>
+
+GST_DEBUG_CATEGORY_STATIC (ml_meta_debug);
+#define GST_CAT_DEFAULT ml_meta_debug
+
+/* Bound on idle structs kept around; excess is freed. */
+#define POOL_MAX_FREE_FRAMES 256
+#define POOL_MAX_FREE_OBJECTS 8192
+
+/* ------------------------------------------------------------------------ */
+/* Global pool                                                              */
+/* ------------------------------------------------------------------------ */
+
+typedef struct {
+  GMutex lock;
+  GPtrArray *free_frames;
+  GPtrArray *free_objects;
+} MLMetaPool;
+
+static MLMetaPool *
+pool_get (void)
+{
+  static gsize initialized = 0;
+  static MLMetaPool pool;
+
+  if (g_once_init_enter (&initialized)) {
+    g_mutex_init (&pool.lock);
+    pool.free_frames = g_ptr_array_new ();
+    pool.free_objects = g_ptr_array_new ();
+    GST_DEBUG_CATEGORY_INIT (ml_meta_debug, "mlbatchmeta", 0,
+        "MLStream batch metadata");
+    g_once_init_leave (&initialized, 1);
+  }
+  return &pool;
+}
+
+static MLObjectMeta *
+pool_take_object (void)
+{
+  MLMetaPool *pool = pool_get ();
+  MLObjectMeta *obj = NULL;
+
+  g_mutex_lock (&pool->lock);
+  if (pool->free_objects->len > 0)
+    obj = g_ptr_array_steal_index_fast (pool->free_objects,
+        pool->free_objects->len - 1);
+  g_mutex_unlock (&pool->lock);
+
+  if (obj)
+    memset (obj, 0, sizeof (*obj));
+  else
+    obj = g_new0 (MLObjectMeta, 1);
+
+  obj->class_id = -1;
+  obj->unique_component_id = -1;
+  obj->object_id = ML_UNTRACKED_OBJECT_ID;
+  return obj;
+}
+
+static void
+pool_give_object (MLObjectMeta *obj)
+{
+  MLMetaPool *pool = pool_get ();
+  gboolean keep;
+
+  g_mutex_lock (&pool->lock);
+  keep = pool->free_objects->len < POOL_MAX_FREE_OBJECTS;
+  if (keep)
+    g_ptr_array_add (pool->free_objects, obj);
+  g_mutex_unlock (&pool->lock);
+
+  if (!keep)
+    g_free (obj);
+}
+
+static MLFrameMeta *
+pool_take_frame (void)
+{
+  MLMetaPool *pool = pool_get ();
+  MLFrameMeta *frame = NULL;
+  GPtrArray *objects;
+
+  g_mutex_lock (&pool->lock);
+  if (pool->free_frames->len > 0)
+    frame = g_ptr_array_steal_index_fast (pool->free_frames,
+        pool->free_frames->len - 1);
+  g_mutex_unlock (&pool->lock);
+
+  if (frame) {
+    objects = frame->_objects;
+    memset (frame, 0, sizeof (*frame));
+    frame->_objects = objects;
+  } else {
+    frame = g_new0 (MLFrameMeta, 1);
+    frame->_objects = g_ptr_array_new ();
+  }
+
+  frame->batch_id = ML_INVALID_BATCH_ID;
+  frame->pts = GST_CLOCK_TIME_NONE;
+  return frame;
+}
+
+static void
+pool_give_frame (MLFrameMeta *frame)
+{
+  MLMetaPool *pool = pool_get ();
+  gboolean keep;
+
+  /* Objects go back first. */
+  for (guint i = 0; i < frame->_objects->len; i++)
+    pool_give_object (g_ptr_array_index (frame->_objects, i));
+  g_ptr_array_set_size (frame->_objects, 0);
+
+  g_mutex_lock (&pool->lock);
+  keep = pool->free_frames->len < POOL_MAX_FREE_FRAMES;
+  if (keep)
+    g_ptr_array_add (pool->free_frames, frame);
+  g_mutex_unlock (&pool->lock);
+
+  if (!keep) {
+    g_ptr_array_free (frame->_objects, TRUE);
+    g_free (frame);
+  }
+}
+
+void
+ml_meta_pool_get_stats (guint *free_frames, guint *free_objects)
+{
+  MLMetaPool *pool = pool_get ();
+
+  g_mutex_lock (&pool->lock);
+  if (free_frames)
+    *free_frames = pool->free_frames->len;
+  if (free_objects)
+    *free_objects = pool->free_objects->len;
+  g_mutex_unlock (&pool->lock);
+}
+
+/* ------------------------------------------------------------------------ */
+/* GstMeta implementation                                                   */
+/* ------------------------------------------------------------------------ */
+
+static void copy_batch_contents (const MLBatchMeta *src, MLBatchMeta *dst);
+
+static gboolean
+batch_meta_init (GstMeta *meta, gpointer params, GstBuffer *buffer)
+{
+  MLBatchMeta *batch = (MLBatchMeta *) meta;
+
+  (void) buffer;
+  batch->max_frames = params ? *(guint *) params : ML_MAX_BATCH_SIZE;
+  batch->_frames = g_ptr_array_sized_new (batch->max_frames);
+  return TRUE;
+}
+
+static void
+batch_meta_free (GstMeta *meta, GstBuffer *buffer)
+{
+  MLBatchMeta *batch = (MLBatchMeta *) meta;
+
+  (void) buffer;
+  for (guint i = 0; i < batch->_frames->len; i++)
+    pool_give_frame (g_ptr_array_index (batch->_frames, i));
+  g_ptr_array_free (batch->_frames, TRUE);
+  batch->_frames = NULL;
+}
+
+static gboolean
+batch_meta_transform (GstBuffer *dest, GstMeta *meta, GstBuffer *src,
+    GQuark type, gpointer data)
+{
+  MLBatchMeta *smeta = (MLBatchMeta *) meta;
+  MLBatchMeta *dmeta;
+
+  (void) src;
+  (void) data;
+
+  if (!GST_META_TRANSFORM_IS_COPY (type))
+    return FALSE;               /* scale etc.: meta is not carried over */
+
+  dmeta = ml_buffer_get_batch_meta (dest);
+  if (dmeta) {
+    /* Destination already has a batch (copy_into an existing buffer):
+     * replace its contents. */
+    while (dmeta->_frames->len > 0)
+      ml_batch_meta_remove_frame (dmeta,
+          g_ptr_array_index (dmeta->_frames, dmeta->_frames->len - 1));
+  } else {
+    dmeta = ml_buffer_add_batch_meta (dest, smeta->max_frames);
+    if (!dmeta)
+      return FALSE;
+  }
+
+  copy_batch_contents (smeta, dmeta);
+  return TRUE;
+}
+
+GType
+ml_batch_meta_api_get_type (void)
+{
+  static gsize type = 0;
+  static const gchar *tags[] = { NULL };
+
+  if (g_once_init_enter (&type)) {
+    GType t = gst_meta_api_type_register ("MLBatchMetaAPI", tags);
+    g_once_init_leave (&type, t);
+  }
+  return (GType) type;
+}
+
+const GstMetaInfo *
+ml_batch_meta_get_info (void)
+{
+  static const GstMetaInfo *info = NULL;
+
+  if (g_once_init_enter ((gsize *) &info)) {
+    const GstMetaInfo *mi = gst_meta_register (ML_BATCH_META_API_TYPE,
+        "MLBatchMeta", sizeof (MLBatchMeta),
+        batch_meta_init, batch_meta_free, batch_meta_transform);
+    g_once_init_leave ((gsize *) &info, (gsize) mi);
+  }
+  return info;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Public API                                                               */
+/* ------------------------------------------------------------------------ */
+
+MLBatchMeta *
+ml_buffer_add_batch_meta (GstBuffer *buffer, guint max_frames)
+{
+  g_return_val_if_fail (GST_IS_BUFFER (buffer), NULL);
+  g_return_val_if_fail (max_frames >= 1 && max_frames <= ML_MAX_BATCH_SIZE,
+      NULL);
+  g_return_val_if_fail (ml_buffer_get_batch_meta (buffer) == NULL, NULL);
+
+  pool_get ();                  /* make sure debug category exists */
+  return (MLBatchMeta *) gst_buffer_add_meta (buffer, ML_BATCH_META_INFO,
+      &max_frames);
+}
+
+MLBatchMeta *
+ml_buffer_get_batch_meta (GstBuffer *buffer)
+{
+  g_return_val_if_fail (GST_IS_BUFFER (buffer), NULL);
+  return (MLBatchMeta *) gst_buffer_get_meta (buffer, ML_BATCH_META_API_TYPE);
+}
+
+MLFrameMeta *
+ml_batch_meta_acquire_frame (MLBatchMeta *batch)
+{
+  MLFrameMeta *frame;
+
+  g_return_val_if_fail (batch != NULL, NULL);
+  frame = pool_take_frame ();
+  frame->batch = batch;
+  return frame;
+}
+
+gboolean
+ml_batch_meta_add_frame (MLBatchMeta *batch, MLFrameMeta *frame)
+{
+  g_return_val_if_fail (batch != NULL, FALSE);
+  g_return_val_if_fail (frame != NULL, FALSE);
+
+  if (batch->_frames->len >= batch->max_frames) {
+    GST_WARNING ("batch full (%u frames)", batch->max_frames);
+    return FALSE;
+  }
+
+  frame->batch = batch;
+  if (frame->batch_id == ML_INVALID_BATCH_ID)
+    frame->batch_id = batch->_frames->len;
+  g_ptr_array_add (batch->_frames, frame);
+  return TRUE;
+}
+
+void
+ml_batch_meta_remove_frame (MLBatchMeta *batch, MLFrameMeta *frame)
+{
+  g_return_if_fail (batch != NULL);
+  g_return_if_fail (frame != NULL);
+
+  /* batch_id of remaining frames is NOT changed: it is the memory index. */
+  if (!g_ptr_array_remove (batch->_frames, frame)) {
+    GST_WARNING ("frame %p not in batch %p", frame, batch);
+    return;
+  }
+  pool_give_frame (frame);
+}
+
+void
+ml_batch_meta_release_frame (MLFrameMeta *frame)
+{
+  g_return_if_fail (frame != NULL);
+  pool_give_frame (frame);
+}
+
+guint
+ml_batch_meta_get_num_frames (const MLBatchMeta *batch)
+{
+  g_return_val_if_fail (batch != NULL, 0);
+  return batch->_frames->len;
+}
+
+MLFrameMeta *
+ml_batch_meta_get_frame (const MLBatchMeta *batch, guint index)
+{
+  g_return_val_if_fail (batch != NULL, NULL);
+  if (index >= batch->_frames->len)
+    return NULL;
+  return g_ptr_array_index (batch->_frames, index);
+}
+
+MLFrameMeta *
+ml_batch_meta_find_frame_by_batch_id (const MLBatchMeta *batch, guint batch_id)
+{
+  g_return_val_if_fail (batch != NULL, NULL);
+  for (guint i = 0; i < batch->_frames->len; i++) {
+    MLFrameMeta *f = g_ptr_array_index (batch->_frames, i);
+    if (f->batch_id == batch_id)
+      return f;
+  }
+  return NULL;
+}
+
+MLObjectMeta *
+ml_batch_meta_acquire_object (MLBatchMeta *batch)
+{
+  g_return_val_if_fail (batch != NULL, NULL);
+  return pool_take_object ();
+}
+
+void
+ml_batch_meta_release_object (MLObjectMeta *object)
+{
+  g_return_if_fail (object != NULL);
+  pool_give_object (object);
+}
+
+void
+ml_frame_meta_add_object (MLFrameMeta *frame, MLObjectMeta *object)
+{
+  g_return_if_fail (frame != NULL);
+  g_return_if_fail (object != NULL);
+
+  object->frame = frame;
+  g_ptr_array_add (frame->_objects, object);
+}
+
+void
+ml_frame_meta_remove_object (MLFrameMeta *frame, MLObjectMeta *object)
+{
+  g_return_if_fail (frame != NULL);
+  g_return_if_fail (object != NULL);
+
+  if (!g_ptr_array_remove (frame->_objects, object)) {
+    GST_WARNING ("object %p not in frame %p", object, frame);
+    return;
+  }
+  for (guint i = 0; i < frame->_objects->len; i++) {
+    MLObjectMeta *o = g_ptr_array_index (frame->_objects, i);
+    if (o->parent == object)
+      o->parent = NULL;
+  }
+  pool_give_object (object);
+}
+
+void
+ml_frame_meta_clear_objects (MLFrameMeta *frame)
+{
+  g_return_if_fail (frame != NULL);
+  for (guint i = 0; i < frame->_objects->len; i++)
+    pool_give_object (g_ptr_array_index (frame->_objects, i));
+  g_ptr_array_set_size (frame->_objects, 0);
+}
+
+guint
+ml_frame_meta_get_num_objects (const MLFrameMeta *frame)
+{
+  g_return_val_if_fail (frame != NULL, 0);
+  return frame->_objects->len;
+}
+
+MLObjectMeta *
+ml_frame_meta_get_object (const MLFrameMeta *frame, guint index)
+{
+  g_return_val_if_fail (frame != NULL, NULL);
+  if (index >= frame->_objects->len)
+    return NULL;
+  return g_ptr_array_index (frame->_objects, index);
+}
+
+void
+ml_object_meta_set_label (MLObjectMeta *object, const gchar *label)
+{
+  g_return_if_fail (object != NULL);
+  g_strlcpy (object->label, label ? label : "", ML_MAX_LABEL_SIZE);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Deep copy                                                                */
+/* ------------------------------------------------------------------------ */
+
+static void
+copy_batch_contents (const MLBatchMeta *src, MLBatchMeta *dst)
+{
+  /* old object -> new object, for remapping parent pointers. */
+  GHashTable *remap = g_hash_table_new (g_direct_hash, g_direct_equal);
+  GPtrArray *new_objects = g_ptr_array_new ();
+
+  for (guint i = 0; i < src->_frames->len; i++) {
+    const MLFrameMeta *sf = g_ptr_array_index (src->_frames, i);
+    MLFrameMeta *df = ml_batch_meta_acquire_frame (dst);
+    GPtrArray *keep_objects = df->_objects;
+
+    memcpy (df, sf, sizeof (*df));
+    df->_objects = keep_objects;
+    df->batch = dst;
+    ml_batch_meta_add_frame (dst, df);
+
+    for (guint j = 0; j < sf->_objects->len; j++) {
+      const MLObjectMeta *so = g_ptr_array_index (sf->_objects, j);
+      MLObjectMeta *dobj = pool_take_object ();
+
+      memcpy (dobj, so, sizeof (*dobj));
+      ml_frame_meta_add_object (df, dobj);
+      g_hash_table_insert (remap, (gpointer) so, dobj);
+      g_ptr_array_add (new_objects, dobj);
+    }
+  }
+
+  for (guint i = 0; i < new_objects->len; i++) {
+    MLObjectMeta *o = g_ptr_array_index (new_objects, i);
+    if (o->parent)
+      o->parent = g_hash_table_lookup (remap, o->parent);
+  }
+
+  g_ptr_array_free (new_objects, TRUE);
+  g_hash_table_destroy (remap);
+}
