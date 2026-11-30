@@ -1,4 +1,4 @@
-project('mlstream', 'c',
+project('mlstream', 'c', 'objc',
   version : '0.1.0',
   meson_version : '>= 1.0',
   default_options : [
@@ -15,7 +15,8 @@ cc = meson.get_compiler('c')
 add_project_arguments(cc.get_supported_arguments([
     '-Wno-unused-parameter',
     '-Wno-missing-field-initializers',
-  ]), language : 'c')
+  ]), language : ['c', 'objc'])
+add_project_arguments('-fobjc-arc', language : 'objc')
 
 gst_req = '>= 1.22'
 gst_dep       = dependency('gstreamer-1.0',       version : gst_req)

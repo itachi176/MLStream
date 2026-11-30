@@ -86,6 +86,28 @@ gst_ml_upload_prepare_output_buffer (GstBaseTransform *trans,
   if (!mem)
     return GST_FLOW_ERROR;
 
+  /* Tell consumers (tiler, Core ML preprocessing) how to read YCbCr. */
+  if (GST_VIDEO_INFO_IS_YUV (&self->in_info)) {
+    CFStringRef matrix = NULL;
+    switch (GST_VIDEO_INFO_COLORIMETRY (&self->in_info).matrix) {
+      case GST_VIDEO_COLOR_MATRIX_BT601:
+        matrix = kCVImageBufferYCbCrMatrix_ITU_R_601_4;
+        break;
+      case GST_VIDEO_COLOR_MATRIX_BT709:
+        matrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2;
+        break;
+      case GST_VIDEO_COLOR_MATRIX_BT2020:
+        matrix = kCVImageBufferYCbCrMatrix_ITU_R_2020;
+        break;
+      default:
+        break;
+    }
+    if (matrix)
+      CVBufferSetAttachment (ml_pixel_buffer_memory_get_pixel_buffer (mem),
+          kCVImageBufferYCbCrMatrixKey, matrix,
+          kCVAttachmentMode_ShouldPropagate);
+  }
+
   *outbuf = gst_buffer_new ();
   gst_buffer_append_memory (*outbuf, mem);
   /* Timestamps and flags only: a GstVideoMeta from upstream would describe

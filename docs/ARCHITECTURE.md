@@ -50,8 +50,8 @@ src_7 → mldec ─┘
 | 2 | meson, `libmlstreammeta`, `MLPixelBufferMemory`, tests | done |
 | 3 | `mldec` (VideoToolbox → MLPixelBufferMemory) + `mldownload` | done |
 | 4 | `mlstreammux` (8 → batch, timeout, per-stream EOS) + `mlupload` | done |
-| 5 | `mltiler` + sink — 8-video grid, no AI (skeleton milestone) | next |
-| 6 | `mlinfer` + Vision backend | |
+| 5 | `mltiler` + sink — 8-video grid, no AI (skeleton milestone) | done |
+| 6 | `mlinfer` + Vision backend | next |
 | 7 | `mlosd` | |
 | 8 | Core ML batch backend + Metal preprocess + async | |
 | 9 | `mltracker`, `interval` | |
@@ -121,6 +121,35 @@ Measured on Apple M5, `tools/bench_mux.sh`, `sample_1080p_h264.mp4`
 Scaling tops out around 1.1–1.2k frames/s regardless of thread layout
 (moving it from the aggregate thread to per-pad threads gained ~22%), so the
 hardware scaler is the limit. Pass-through is decode-bound.
+
+## mltiler notes
+
+- `GstBaseTransform`, batch (NV12/BGRA) in → one BGRA frame out.
+- Tile k always shows `source_id` k; the grid size is sticky (never
+  shrinks), so an ended/missing stream leaves a black tile. Auto layout:
+  `cols = ceil(sqrt(n))`, `rows = ceil(n / cols)` (8 → 3x3); `rows`/`columns`
+  override. `show-source=N` shows one source full frame (changeable while
+  playing).
+- Metal compute, zero-copy via `CVMetalTextureCache`: one clear pass, one
+  dispatch per tile (bilinear + YCbCr→RGB using the buffer's
+  `kCVImageBufferYCbCrMatrixKey`, BT.709 default, video/full range from the
+  pixel format). Shaders are compiled at runtime from source (no `.metal`
+  build step). Synchronous (`waitUntilCompleted`) for now.
+- Meta: all frames kept with `batch_id = 0`, pipeline size = output size,
+  object rects mapped into their tile; frames without a tile are removed.
+- `mlupload` now tags buffers with the YCbCr matrix from caps colorimetry.
+
+Measured (8 × `sample_1080p_h264.mp4`, `TAIL=... tools/bench_mux.sh`):
+
+| mux | tiler | grids/s |
+|---|---|---|
+| 1280x720 (scaled) | 1920x1080 | ~145 (mux scaler bound) |
+| 1920x1080 (pass-through) | 1920x1080 | ~127 |
+| 1920x1080 (pass-through) | 3840x2160 | ~302 (decode bound) |
+
+Heavy downscaling straight from decoder surfaces (1920→480 per tile) is
+slower than near-1:1 sampling; still >4x realtime. Candidates if it matters:
+async command buffers, mip/box prefilter.
 
 ## Known limits
 

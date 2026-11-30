@@ -33,6 +33,10 @@ gst-launch-1.0 mlstreammux name=m batch-size=4 width=1280 height=720 ! fakesink 
   filesrc location=$S/sample_ride_bike.mov ! qtdemux ! h264parse ! mldec ! queue ! m.sink_2 \
   filesrc location=$S/sample_1080p_h265.mp4 ! qtdemux ! h265parse ! mldec ! queue ! m.sink_3
 
+# 8 clips in a 2x4 grid on screen (the "skeleton" demo, no AI yet)
+tools/show_grid.sh                          # 1280x720 window, fits a MacBook screen
+tools/show_grid.sh 1920x1080 2 4 glimagesink   # bigger, resizable window
+
 # camera / any raw source: upload into MLPixelBuffer memory first
 gst-launch-1.0 mlstreammux name=m width=1280 height=720 ! fakesink \
   avfvideosrc ! videoconvert ! video/x-raw,format=NV12 ! mlupload ! m.sink_0
@@ -71,6 +75,7 @@ license: local development only, do not redistribute or commit them.
 |---|---|---|
 | `mldec` | `nvv4l2decoder` | H.264/HEVC → zero-copy CVPixelBuffer (VideoToolbox) |
 | `mlstreammux` | `nvstreammux` | N streams → batches + `MLBatchMeta`, HW scaling |
+| `mltiler` | `nvmultistreamtiler` | batch → one grid frame (Metal), meta mapped to tiles |
 | `mlupload` | `nvvideoconvert` (upload) | system memory → MLPixelBuffer (copies) |
 | `mldownload` | `nvvideoconvert` (download) | MLPixelBuffer → system memory, frame 0 (debug) |
 
@@ -95,7 +100,7 @@ To stop GStreamer from upgrading unexpectedly: `brew pin gstreamer`
 libs/include/mlstream/   public headers
 libs/mlstreammeta/       MLBatchMeta / MLFrameMeta / MLObjectMeta
 libs/mlstreammemory/     CVPixelBuffer-backed GstMemory + pool
-plugins/mlstream/        GStreamer plugin: mldec, mlstreammux, mlupload, mldownload
+plugins/mlstream/        GStreamer plugin: mldec, mlstreammux, mltiler, mlupload, mldownload
 tools/                   benchmarks, sample download
 samples/                 test videos (git-ignored)
 tests/                   GLib unit tests

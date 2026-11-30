@@ -1,5 +1,7 @@
 vt_dep = dependency('appleframeworks',
   modules : ['VideoToolbox', 'CoreMedia', 'CoreVideo', 'CoreFoundation'])
+metal_dep = dependency('appleframeworks',
+  modules : ['Metal', 'Foundation', 'CoreVideo'])
 
 gstmlstream = shared_library('gstmlstream',
   'plugin.c',
@@ -7,8 +9,9 @@ gstmlstream = shared_library('gstmlstream',
   'gstmldownload.c',
   'gstmlstreammux.c',
   'gstmlupload.c',
+  'gstmltiler.m',
   c_args : ['-DMLSTREAM_VERSION="@0@"'.format(meson.project_version())],
-  dependencies : [gst_dep, gst_base_dep, gst_video_dep, vt_dep,
+  dependencies : [gst_dep, gst_base_dep, gst_video_dep, vt_dep, metal_dep,
                   mlstreammeta_dep, mlstreammemory_dep],
   install : true,
   install_dir : get_option('libdir') / 'gstreamer-1.0')
