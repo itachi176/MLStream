@@ -28,7 +28,9 @@ First public version.
   `mlstream.Pipeline` (sources, inference, callbacks, display)
 - `mlstream-app -c config.ini`: complete pipeline from an INI config
   (sources, streammux, primary-gie, tiled-display, osd, sinks), key names as
-  in deepstream-app, per-stream FPS, clean Ctrl+C; sample configs for
+  in deepstream-app, per-stream FPS, clean Ctrl+C; sinks: fakesink,
+  display, file (MP4/MOV) and RTSP output (built-in server, H.264/H.265,
+  hardware encoded); sample configs for
   clips, RTSP cameras and benchmarking
 - Tools: multi-stream demo, RTSP demo, `rtsp-test-server`,
   `mlstream-dump`, YOLO export, DeepStream sample download, benchmarks
