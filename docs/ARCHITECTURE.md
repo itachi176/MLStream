@@ -188,6 +188,8 @@ frame --preprocess--> model input --backend--> MLTensor[]
 - Meta: one `MLObjectMeta` per detection (`unique_component_id`, class,
   label, confidence, rect = detector_rect), `infer_done` on the frame.
   `interval=N` infers one batch then skips N.
+- `tools/mlstream-app` runs a pipeline described by an INI config
+  (`deepstream-app -c`).
 - `tools/mlstream-dump` prints a pipeline's meta as JSON lines.
 
 Validation (YOLOv8n, `sample_720p.mp4` frame 0, vs Ultralytics' own

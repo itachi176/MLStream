@@ -26,6 +26,10 @@ First public version.
   (stable C ABI for custom parsers), with headers and pkg-config files
 - Python bindings: `mlstream.meta` (pyds-style metadata access),
   `mlstream.Pipeline` (sources, inference, callbacks, display)
+- `mlstream-app -c config.ini`: complete pipeline from an INI config
+  (sources, streammux, primary-gie, tiled-display, osd, sinks), key names as
+  in deepstream-app, per-stream FPS, clean Ctrl+C; sample configs for
+  clips, RTSP cameras and benchmarking
 - Tools: multi-stream demo, RTSP demo, `rtsp-test-server`,
   `mlstream-dump`, YOLO export, DeepStream sample download, benchmarks
 - Packaging: `scripts/install.sh`, relocatable binary package, Python
