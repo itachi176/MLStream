@@ -1,0 +1,56 @@
+# Changelog
+
+All notable changes to MLStream. Versions follow [Semantic Versioning](https://semver.org);
+before 1.0 the API and ABI may change between minor versions.
+
+## [0.1.0] - 2026-11-30
+
+First public version.
+
+### Added
+
+- GStreamer plugin `mlstream`:
+  - `mlurisrcbin`: any URI (file, RTSP, HTTP) to decoded frames; RTSP
+    reconnects on error, EOS or data timeout, keeps a continuous timeline
+  - `mldec`: H.264/HEVC hardware decoding (VideoToolbox) to zero-copy
+    IOSurface frames, B-frame reordering with or without DTS
+  - `mlstreammux`: N streams into batches with `MLBatchMeta`, hardware
+    scaling, letterbox, live timeout, `sync-inputs` for mixed frame rates
+  - `mlinfer`: model-agnostic Core ML inference (INI config per model,
+    parser registry, built-in Ultralytics YOLO parser), Metal letterbox
+    preprocessing, frames of a batch processed concurrently
+  - `mltiler`: batch to grid (Metal), object boxes mapped to tiles
+  - `mlosd`: boxes, labels, per-stream FPS
+  - `mlupload`, `mldownload`: system memory to and from MLStream frames
+- Libraries: `libmlstreammeta`, `libmlstreammemory`, `libmlstreaminfer`
+  (stable C ABI for custom parsers), with headers and pkg-config files
+- Python bindings: `mlstream.meta` (pyds-style metadata access),
+  `mlstream.Pipeline` (sources, inference, callbacks, display)
+- Tools: multi-stream demo, RTSP demo, `rtsp-test-server`,
+  `mlstream-dump`, YOLO export, DeepStream sample download, benchmarks
+- Packaging: `scripts/install.sh`, relocatable binary package, Python
+  wheel, Homebrew formula
+
+### Verified
+
+- No memory leaks in MLStream code: `leaks` on every test suite and on an
+  8-stream RTSP pipeline (8 minutes, about 550 reconnects), GStreamer's
+  `leaks` tracer reports no live object at exit, memory stays flat at about
+  190 MB over time
+- An application EOS (`gst-launch-1.0 -e`, Ctrl+C) finishes pipelines with
+  RTSP sources, also while a reconnect is pending
+
+### Performance (Apple M5, YOLOv8n fp16, 1080p sources)
+
+- 8 streams: about 570 frames/s in total (71 fps per stream)
+- 16 streams: about 730 frames/s in total (46 fps per stream)
+
+### Known limitations
+
+- Detection models only; no tracker, secondary classifiers or result
+  outputs (MQTT, recording) yet
+- At most 16 frames per batch; Apple Silicon only
+- `rtspsrc` (GStreamer) leaks 80 bytes per RTSP connection, so each
+  reconnect costs a little memory
+
+[0.1.0]: https://github.com/itachi176/MLStream/releases/tag/v0.1.0

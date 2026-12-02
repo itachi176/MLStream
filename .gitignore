@@ -9,3 +9,6 @@ models/
 __pycache__/
 *.egg-info/
 build-release/
+dist/
+build-package/
+docs

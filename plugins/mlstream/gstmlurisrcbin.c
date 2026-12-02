@@ -27,6 +27,10 @@
  *     the rest of the pipeline keeps running;
  *   - the stream sends EOS (camera/server ended);
  *   - no frame arrived for data-timeout seconds.
+ * An EOS sent by the application (gst_element_send_event on the pipeline,
+ * gst-launch -e) ends a live source for good: it is pushed into the decoder
+ * (which drains its reorder queue), let out of the bin, and every later
+ * reconnect trigger is ignored, so the pipeline can finish cleanly.
  * Each reconnect waits reconnect-interval s and posts an element message
  *   ml-source-reconnect, uri=(string), attempt=(int)
  * After reconnect-attempts consecutive failures an ERROR is posted.
@@ -301,6 +305,13 @@ teardown_source (GstMLUriSrcBin *self)
     gst_bin_remove (GST_BIN (self), l->data);
   }
   g_list_free_full (extras, gst_object_unref);
+
+  /* GstBin drops the SOURCE flag when its last source child goes; the
+   * pipeline would then skip this bin when sending EOS (or other downstream
+   * events) to its sources while a reconnect is pending. */
+  GST_OBJECT_LOCK (self);
+  GST_OBJECT_FLAG_SET (self, GST_ELEMENT_FLAG_SOURCE);
+  GST_OBJECT_UNLOCK (self);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -311,7 +322,7 @@ static void
 request_reconnect (GstMLUriSrcBin *self, const gchar *why)
 {
   g_mutex_lock (&self->lock);
-  if (!self->reconnect_requested && !self->stopping) {
+  if (!self->reconnect_requested && !self->stopping && !self->eos_sent) {
     GST_WARNING_OBJECT (self, "%s: reconnecting %s", why, self->uri);
     self->reconnect_requested = TRUE;
     g_cond_signal (&self->cond);
@@ -348,8 +359,9 @@ do_reconnect (GstMLUriSrcBin *self)
   /* Wait reconnect-interval (interruptible by stop). */
   g_mutex_lock (&self->lock);
   until = g_get_monotonic_time () + self->reconnect_interval * G_TIME_SPAN_SECOND;
-  while (!self->stopping && g_cond_wait_until (&self->cond, &self->lock, until));
-  if (self->stopping) {
+  while (!self->stopping && !self->eos_sent &&
+      g_cond_wait_until (&self->cond, &self->lock, until));
+  if (self->stopping || self->eos_sent) {
     g_mutex_unlock (&self->lock);
     return;
   }
@@ -403,7 +415,7 @@ watchdog_thread (gpointer data)
       continue;
     }
 
-    if (reconnect_enabled (self) && self->data_timeout > 0 &&
+    if (reconnect_enabled (self) && !self->eos_sent && self->data_timeout > 0 &&
         GST_STATE (self) == GST_STATE_PLAYING &&
         now - self->last_activity > self->data_timeout * G_TIME_SPAN_SECOND) {
       GST_WARNING_OBJECT (self, "no data for %u s: reconnecting %s",
@@ -441,7 +453,8 @@ dec_src_probe (GstPad *pad, GstPadProbeInfo *info, gpointer data)
   GstMLUriSrcBin *self = data;
   GstEvent *ev = GST_PAD_PROBE_INFO_EVENT (info);
 
-  if (GST_EVENT_TYPE (ev) == GST_EVENT_EOS && reconnect_enabled (self)) {
+  if (GST_EVENT_TYPE (ev) == GST_EVENT_EOS && reconnect_enabled (self) &&
+      !g_atomic_int_get (&self->eos_sent)) {
     request_reconnect (self, "stream ended");
     return GST_PAD_PROBE_DROP;
   }
@@ -483,6 +496,49 @@ gst_ml_uri_src_bin_handle_message (GstBin *bin, GstMessage *msg)
   GST_BIN_CLASS (gst_ml_uri_src_bin_parent_class)->handle_message (bin, msg);
 }
 
+/* Application EOS on a live source: see the header comment. GstBin would
+ * forward it to the current source, where it is indistinguishable from the
+ * camera ending the stream (and the source may be mid-reconnect). */
+static gboolean
+gst_ml_uri_src_bin_send_event (GstElement *element, GstEvent *event)
+{
+  GstMLUriSrcBin *self = GST_ML_URI_SRC_BIN (element);
+
+  if (GST_EVENT_TYPE (event) == GST_EVENT_EOS && reconnect_enabled (self)) {
+    GstPad *decsink;
+    gboolean ret;
+
+    g_mutex_lock (&self->lock);
+    g_atomic_int_set (&self->eos_sent, TRUE);
+    self->reconnect_requested = FALSE;
+    g_cond_broadcast (&self->cond);
+    g_mutex_unlock (&self->lock);
+
+    GST_INFO_OBJECT (self, "EOS from the application: finishing %s",
+        self->uri);
+    /* Under the decoder's stream lock, so the connection cannot end (or
+     * start) in between. Normally the EOS goes into the decoder, which
+     * drains its reorder queue and lets it out. If the current connection
+     * already ended (reconnect pending), the decoder is drained and both of
+     * its pads are EOS (the src probe dropped that EOS, but the pad keeps
+     * it as sticky), so the EOS is pushed from the bin's src pad. */
+    decsink = gst_element_get_static_pad (self->dec, "sink");
+    GST_PAD_STREAM_LOCK (decsink);
+    if (GST_PAD_IS_EOS (decsink)) {
+      GstPad *srcpad = gst_element_get_static_pad (element, "src");
+      ret = gst_pad_push_event (srcpad, event);
+      gst_object_unref (srcpad);
+    } else {
+      ret = gst_pad_send_event (decsink, event);
+    }
+    GST_PAD_STREAM_UNLOCK (decsink);
+    gst_object_unref (decsink);
+    return ret;
+  }
+  return GST_ELEMENT_CLASS (gst_ml_uri_src_bin_parent_class)->send_event
+      (element, event);
+}
+
 static GstStateChangeReturn
 gst_ml_uri_src_bin_change_state (GstElement *element, GstStateChange t)
 {
@@ -499,6 +555,7 @@ gst_ml_uri_src_bin_change_state (GstElement *element, GstStateChange t)
     self->attempts = 0;
     self->reconnects = 0;
     self->stopping = FALSE;
+    self->eos_sent = FALSE;
     self->reconnect_requested = FALSE;
     self->last_activity = g_get_monotonic_time ();
     if (!build_source (self))
@@ -654,6 +711,8 @@ gst_ml_uri_src_bin_class_init (GstMLUriSrcBinClass *klass)
 
   element_class->change_state =
       GST_DEBUG_FUNCPTR (gst_ml_uri_src_bin_change_state);
+  element_class->send_event =
+      GST_DEBUG_FUNCPTR (gst_ml_uri_src_bin_send_event);
   bin_class->handle_message =
       GST_DEBUG_FUNCPTR (gst_ml_uri_src_bin_handle_message);
 }
@@ -685,8 +744,11 @@ gst_ml_uri_src_bin_init (GstMLUriSrcBin *self)
   decsrc = gst_element_get_static_pad (self->dec, "src");
   gst_pad_add_probe (decsrc, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
       dec_src_probe, self, NULL);
+  /* the class's template: gst_static_pad_template_get () would create (and
+   * leak) a new one per instance */
   ghost = gst_ghost_pad_new_from_template ("src", decsrc,
-      gst_static_pad_template_get (&src_template));
+      gst_element_class_get_pad_template (GST_ELEMENT_GET_CLASS (self),
+          "src"));
   gst_element_add_pad (GST_ELEMENT (self), ghost);
   gst_object_unref (decsrc);
 }

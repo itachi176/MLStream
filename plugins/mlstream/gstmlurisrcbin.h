@@ -30,6 +30,7 @@ struct _GstMLUriSrcBin {
   GCond cond;
   GThread *watchdog;
   gboolean stopping;
+  gboolean eos_sent;             /* app sent EOS: finish, never reconnect */
   gboolean reconnect_requested;
   gboolean live;
   gint64 last_activity;         /* monotonic us: last frame or (re)connect */

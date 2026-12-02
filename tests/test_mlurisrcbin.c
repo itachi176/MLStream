@@ -1,6 +1,7 @@
 /*
  * Integration tests for mlurisrcbin: file URIs, RTSP, and reconnection
- * (server killed and restarted, stream EOS, server never there).
+ * (server killed and restarted, stream EOS, server never there), and an
+ * application EOS on a live source finishing the pipeline.
  * RTSP cameras are simulated with tools/rtsp-test-server ($RTSP_TEST_SERVER).
  */
 #include <glib/gstdio.h>
@@ -336,6 +337,66 @@ test_give_up (void)
   g_free (props);
 }
 
+/* Application EOS (gst-launch -e, recording apps) must finish the pipeline
+ * instead of being taken for "the camera ended" and reconnected, both while
+ * streaming and while a reconnect is pending (source torn down). */
+static void
+check_app_eos (Run *r)
+{
+  guint reconnects = r->reconnects;
+  gint64 until = g_get_monotonic_time () + 5 * G_USEC_PER_SEC;
+
+  g_assert_true (gst_element_send_event (r->pipe, gst_event_new_eos ()));
+  while (!r->eos && !r->error && g_get_monotonic_time () < until) {
+    GstSample *smp = gst_app_sink_try_pull_sample (GST_APP_SINK (r->sink),
+        100 * GST_MSECOND);
+    if (smp)
+      gst_sample_unref (smp);
+    drain_bus (r);
+  }
+  g_assert_true (r->eos);
+  g_assert_false (r->error);
+  g_assert_cmpuint (r->reconnects, ==, reconnects);
+}
+
+static void
+test_app_eos (void)
+{
+  Server s;
+  Run r;
+  gint port = pick_port ();
+  gchar *props = g_strdup_printf ("uri=rtsp://127.0.0.1:%d/cam0 "
+      "reconnect-interval=1", port);
+
+  server_start (&s, port, "test");
+  run_start (&r, props);
+  g_assert_cmpuint (run_pull (&r, 30, 15), ==, 30);
+  check_app_eos (&r);
+  run_stop (&r);
+  server_kill (&s);
+  g_free (props);
+}
+
+static void
+test_app_eos_while_reconnecting (void)
+{
+  Server s;
+  Run r;
+  gint port = pick_port ();
+  gchar *props = g_strdup_printf ("uri=rtsp://127.0.0.1:%d/cam0 "
+      "reconnect-interval=30 data-timeout=1", port);
+
+  server_start (&s, port, "test");
+  run_start (&r, props);
+  g_assert_cmpuint (run_pull (&r, 30, 15), ==, 30);
+  server_kill (&s);
+  run_wait_bus (&r, 10, 1);             /* now waiting 30 s to reconnect */
+  g_assert_cmpuint (r.reconnects, ==, 1);
+  check_app_eos (&r);
+  run_stop (&r);
+  g_free (props);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -354,6 +415,9 @@ main (int argc, char **argv)
       test_reconnect_after_server_restart);
   g_test_add_func ("/urisrcbin/reconnect-on-eos", test_reconnect_on_eos);
   g_test_add_func ("/urisrcbin/give-up", test_give_up);
+  g_test_add_func ("/urisrcbin/app-eos", test_app_eos);
+  g_test_add_func ("/urisrcbin/app-eos-while-reconnecting",
+      test_app_eos_while_reconnecting);
   ret = g_test_run ();
 
   GDir *d = g_dir_open (tmp_dir, 0, NULL);

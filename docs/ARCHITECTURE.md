@@ -218,7 +218,8 @@ from.
   is no room). One colour per class id (20-colour palette).
 - Properties: `display-bbox`, `display-text`, `border-width`, `text-size`,
   `display-fps` (all changeable while playing).
-- `display-fps`: per-source rate of frames reaching mlosd (1 s windows),
+- `display-fps`: per-source rate of frames reaching mlosd (first estimate
+  after 0.25 s, then 1 s windows),
   drawn as `src N  30.0 fps` at the top-left of the frame's area
   `MLFrameMeta.surface_rect` (set by mltiler to the tile; all-zero = whole
   surface).

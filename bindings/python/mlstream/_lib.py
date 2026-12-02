@@ -30,8 +30,10 @@ def _lib_dirs():
 
 def _plugin_dirs():
     yield _UP3 / "build" / "plugins" / "mlstream"          # source tree
-    yield _UP3 / "gstreamer-1.0"                            # installed
-    # ~/.local/share/gstreamer-1.0/plugins is scanned by GStreamer itself
+    yield _UP3 / "gstreamer-1.0"                            # meson install
+    yield _UP3.parent / "share" / "gstreamer-1.0" / "plugins"   # binary package
+    yield Path("/opt/homebrew/opt/mlstream/lib/gstreamer-1.0")   # Homebrew
+    # ~/.local/share/gstreamer-1.0/plugins is also scanned by GStreamer itself
 
 
 def find_library(name="mlstreammeta"):

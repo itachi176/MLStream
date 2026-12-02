@@ -157,7 +157,10 @@ fps_tick (GstMLOsd *self, guint source_id, gint64 now)
     g_hash_table_insert (self->fps_stats, GUINT_TO_POINTER (source_id), st);
   }
   st->count++;
-  if (now - st->window_start >= FPS_WINDOW_US) {
+  /* first estimate after 1/4 window, so the overlay shows a number quickly;
+   * then full 1 s windows for a stable reading */
+  if (now - st->window_start >= (st->fps < 0 ? FPS_WINDOW_US / 4 :
+          FPS_WINDOW_US)) {
     st->fps = st->count * (gdouble) G_USEC_PER_SEC / (now - st->window_start);
     st->count = 0;
     st->window_start = now;
