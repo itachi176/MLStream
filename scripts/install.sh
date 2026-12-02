@@ -12,7 +12,7 @@
 # Installs:
 #   <prefix>/lib/libmlstream{meta,memory,infer}.dylib, headers, pkg-config
 #   the plugin (see above)
-#   <prefix>/bin/mlstream-dump, rtsp-test-server
+#   <prefix>/bin/mlstream-app, mlstream-dump, rtsp-test-server
 #   <prefix>/lib/mlstream/python/mlstream   (Python package)
 #   a .pth file in PY's user site-packages, so `import mlstream` works
 #   (skip with --no-python)
@@ -91,7 +91,7 @@ cat <<EOF
 
 Installed to $PREFIX
   plugin   $PLUGINDIR/libgstmlstream.dylib
-  tools    $PREFIX/bin/mlstream-dump, $PREFIX/bin/rtsp-test-server
+  tools    $PREFIX/bin/mlstream-app, $PREFIX/bin/mlstream-dump, $PREFIX/bin/rtsp-test-server
 Check:     gst-inspect-1.0 mlstream
 EOF
 if [[ "$PLUGINDIR" != "$HOME/.local/share/gstreamer-1.0/plugins" ]]; then

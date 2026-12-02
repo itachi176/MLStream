@@ -18,7 +18,7 @@ Contents
   lib/                     libmlstreammeta, libmlstreammemory, libmlstreaminfer, pkg-config
   include/mlstream/        C headers
   share/gstreamer-1.0/     GStreamer plugin (mlurisrcbin, mldec, mlstreammux, mlinfer, ...)
-  bin/                     mlstream-dump, rtsp-test-server
+  bin/                     mlstream-app, mlstream-dump, rtsp-test-server
   lib/mlstream/python/     Python package "mlstream"
   share/mlstream/          configs, export_yolo.sh, examples
 

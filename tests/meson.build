@@ -47,3 +47,8 @@ if python_for_tests.found()
     args : [files('test_python.py')],
     env : py_env, timeout : 180, depends : [gstmlstream])
 endif
+
+# mlstream-app (config parsing, runs, Ctrl+C)
+test('test_mlstream_app', find_program('bash'),
+  args : [files('test_mlstream_app.sh'), mlstream_app.full_path()],
+  env : test_env, timeout : 120, depends : [gstmlstream, mlstream_app])

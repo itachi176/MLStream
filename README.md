@@ -44,6 +44,7 @@ classifiers and result outputs (MQTT, recording) are not there yet; see
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
 - [Install](#install)
+- [Config files: mlstream-app](#config-files-mlstream-app)
 - [Python](#python)
 - [GStreamer pipelines](#gstreamer-pipelines)
 - [Elements](#elements)
@@ -117,6 +118,13 @@ tools/rtsp_demo.sh                                         # same demo over 8 lo
 URIS="rtsp://cam1/stream rtsp://cam2/stream" tools/show_grid.sh 1280x720 1 2   # your cameras
 ```
 
+Or describe the pipeline in a config file, like `deepstream-app -c`
+(see [Config files](#config-files-mlstream-app)):
+
+```sh
+build/tools/mlstream-app -c configs/app_samples.ini
+```
+
 **5. Use it from Python**
 
 ```sh
@@ -167,7 +175,7 @@ What goes where with the default prefix `~/.local`:
 |---|---|
 | GStreamer plugin | `~/.local/share/gstreamer-1.0/plugins` (scanned by GStreamer, no `GST_PLUGIN_PATH` needed) |
 | Libraries, headers, pkg-config | `~/.local/lib`, `~/.local/include/mlstream`, `~/.local/lib/pkgconfig` |
-| Tools | `~/.local/bin/mlstream-dump`, `~/.local/bin/rtsp-test-server` |
+| Tools | `~/.local/bin/mlstream-app`, `~/.local/bin/mlstream-dump`, `~/.local/bin/rtsp-test-server` |
 | Python package | `~/.local/lib/mlstream/python`, made importable for Homebrew's Python through a `.pth` file in its user site-packages |
 
 With another prefix the plugin is installed to `<prefix>/lib/gstreamer-1.0`:
@@ -190,6 +198,84 @@ Building against the libraries (custom parsers, own elements):
 export PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig
 pkg-config --cflags --libs mlstreammeta mlstreaminfer mlstreammemory
 ```
+
+## Config files: mlstream-app
+
+`mlstream-app` runs a complete pipeline described in an INI file: the
+sources, the model, the grid, the overlay and where the result goes. It is
+MLStream's `deepstream-app -c`, with the same group and key names where they
+exist, so DeepStream configs need little editing.
+
+```sh
+build/tools/mlstream-app -c configs/app_samples.ini     # 4 clips, YOLOv8n, window
+build/tools/mlstream-app -c configs/app_bench.ini       # 8 streams, no display, FPS only
+build/tools/mlstream-app -c configs/app_rtsp.ini        # IP cameras (edit the URIs)
+build/tools/mlstream-app -c my.ini --dry-run            # print the pipeline, don't run
+```
+
+(`mlstream-app` once installed.) Every few seconds it prints the frame rate
+of each stream, then the average over the run:
+
+```
+**PERF:  93.40 (92.03)  93.40 (92.03)  ...   | 747.2 fps total
+```
+
+Ctrl+C stops the sources and lets the pipeline drain, so a recording is
+finalised; press it twice to quit at once. A camera that drops out is
+reconnected while the others keep running.
+
+A config with two cameras, detection, a grid on screen and a recording:
+
+```ini
+[application]
+enable-perf-measurement=1
+perf-measurement-interval-sec=5
+
+[source0]
+uri=rtsp://user:pass@192.168.1.10/stream1
+rtsp-protocols=tcp
+
+[source1]
+uri=rtsp://user:pass@192.168.1.11/stream1
+
+[streammux]
+width=1920
+height=1080
+batched-push-timeout=40000
+
+[primary-gie]
+config-file=yolov8n.ini
+
+[tiled-display]
+width=1280
+height=720
+
+[osd]
+display-fps=1
+
+[sink0]
+type=display
+
+[sink1]
+type=file
+output-file=cameras.mp4
+```
+
+| Group | Keys | Notes |
+|---|---|---|
+| `[application]` | `enable-perf-measurement`, `perf-measurement-interval-sec` | FPS printing, on by default every 5 s |
+| `[sourceN]` | `uri`, `num-sources`, `reconnect-interval`, `reconnect-attempts`, `data-timeout`, `latency`, `rtsp-protocols` | one group per source (`num-sources=8` repeats it); `uri` is any URI or a file path |
+| `[streammux]` | `width`, `height`, `batched-push-timeout`, `enable-padding`, `sync-inputs` | batch size is the number of sources (at most 16) |
+| `[primary-gie]` | `config-file`, `interval` | the model config ([Models and config files](#models-and-config-files)) |
+| `[tiled-display]` | `rows`, `columns`, `width`, `height` | on by default; rows and columns are automatic |
+| `[osd]` | `display-fps`, `display-bbox`, `display-text`, `border-width`, `text-size` | |
+| `[sinkN]` | `type`, `sync`, `output-file`, `bitrate` | `type`: `fakesink` (1), `display` (2), `file` (3, H.264 MP4/MOV, `bitrate` in bit/s); several sinks are fed through a `tee` |
+
+Every group but `[application]` and `[streammux]` takes `enable=0` to switch
+it off. Input paths (`uri` without a scheme, `config-file`) are relative to
+the config file; `output-file` is relative to the current directory. Keys
+MLStream does not know (`gpu-id`, `cudadec-memtype`...) are reported and
+ignored. Without `[tiled-display]` only `fakesink` can take the batches.
 
 ## Python
 
@@ -423,6 +509,7 @@ registered by name with `ml_infer_register_detector_parser()`.
 | `tools/rtsp_demo.sh` | the demo over 8 local RTSP streams |
 | `tools/fetch_deepstream_samples.sh` | download DeepStream's sample videos (no Docker) |
 | `tools/export_yolo.sh` | export an Ultralytics YOLO model to Core ML |
+| `build/tools/mlstream-app` | run a pipeline from an INI config, like `deepstream-app -c` ([details](#config-files-mlstream-app)) |
 | `build/tools/mlstream-dump` | run a pipeline, print its metadata as JSON lines |
 | `build/tools/rtsp-test-server` | fake RTSP cameras: `rtsp-test-server test video.mp4` serves `rtsp://127.0.0.1:8554/cam0`, `/cam1` |
 | `tools/bench_pipeline.sh` | end-to-end throughput, N streams |
