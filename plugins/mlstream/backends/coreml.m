@@ -15,7 +15,7 @@
 #import <CoreML/CoreML.h>
 #import <Foundation/Foundation.h>
 
-#include "mlinferbackend_coreml.h"
+#include "coreml.h"
 
 #include <gst/gst.h>
 

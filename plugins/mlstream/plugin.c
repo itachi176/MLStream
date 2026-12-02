@@ -11,7 +11,7 @@
 #include "gstmltracker.h"
 #include "gstmlurisrcbin.h"
 #include "gstmlupload.h"
-#include "mlinferbackend_coreml.h"
+#include "backends/coreml.h"
 
 static gboolean
 plugin_init (GstPlugin *plugin)

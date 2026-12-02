@@ -720,8 +720,13 @@ Homebrew plugins; harmless and only on the first run after a change.
 libs/include/mlstream/   public C headers
 libs/mlstreammeta/       MLBatchMeta / MLFrameMeta / MLObjectMeta
 libs/mlstreammemory/     CVPixelBuffer-backed GstMemory and pools
-libs/mlstreaminfer/      tensors, parsers, NMS: ABI for custom parsers
+libs/mlstreaminfer/      inference ABI: tensors, NMS, base classes + factories
+  mlinferbackend.c       MLInferBackend (abstract) and its registry
+  mlinfertask.c          MLInferTask (abstract) and its registry
+  tasks/                 one file per kind of model: detector.c, classifier.c
+  parsers/               one file per detector output format: yolo.c
 plugins/mlstream/        the GStreamer plugin (all ml* elements)
+  backends/              one file per runtime: coreml.m
 bindings/python/         Python package `mlstream`
 examples/python/         Python examples
 configs/                 model config files for mlinfer

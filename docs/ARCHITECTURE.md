@@ -56,6 +56,7 @@ src_7 → mldec ─┘
 | 6c | custom parsers / tasks / backends from a `.dylib` (`custom-lib-path`, + template) | next |
 | 6d | `MLInferBackend` / `MLInferTask` classes + factories; classifier task, `MLClassification`, secondary mode (object crops, per-track cache) | done |
 | 6e | output tensor meta (`output-tensor-meta=1`, parse in Python); segmentation, pose tasks | |
+| 6f | secondary input selection as a pluggable class (`MLInferInputFilter`: ROI, best-quality crop per track, Python callback); `mlstream-app` free stage order / several primary GIEs | later |
 | 7 | `mlosd` | done |
 | 8 | performance: concurrency, SIMD parser, Metal preprocess, queues | done (first pass) |
 | S2 | sources: `mlurisrcbin` (file/RTSP, reconnect), mux `sync-inputs` | done |
@@ -202,6 +203,12 @@ in objects created by name from the model config file:
   without touching MLStream. The input selection (frame vs objects) stayed
   a mode in the element: it is two fixed cases with shared batching and
   caching, a class would not remove code.
+- **One file per class.** `libs/mlstreaminfer/tasks/<name>.c` per task,
+  `parsers/<name>.c` per detector output format,
+  `plugins/mlstream/backends/<name>.m` per runtime; the base classes and
+  registries are in `mlinfertask.c` / `mlinferbackend.c`, helpers shared by
+  the built-in tasks in `mlinfertask-private.h`. Adding a kind of model is
+  adding a file plus one registration line.
 - **Config file** per model (INI via `GKeyFile`, like nvinfer's
   `config_infer_*.txt`); paths relative to the file. mlinfer reads
   `[model] [preprocess] [inference]`; the backend and the task get the whole
