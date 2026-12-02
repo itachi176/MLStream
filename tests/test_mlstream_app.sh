@@ -130,4 +130,37 @@ if wait "$pid" && info=$(gst-discoverer-1.0 "$TMP/live.mp4" 2>/dev/null) &&
   ok "Ctrl+C finalises the file"
 else fail "Ctrl+C: $(cat "$TMP/live.log")"; fi
 
+# ---- type=rtsp: a client receives the encoded result ------------------------
+PORT=$((20000 + RANDOM % 20000))
+cat > "$TMP/rtsp.ini" <<EOF
+[source0]
+uri=clip.mp4
+num-sources=2
+[sink0]
+type=rtsp
+rtsp-port=$PORT
+udp-port=$((PORT + 1))
+rtsp-path=out
+EOF
+"$APP" -c "$TMP/rtsp.ini" > "$TMP/rtsp.log" 2>&1 &
+pid=$!
+for _ in $(seq 50); do grep -q "RTSP output" "$TMP/rtsp.log" && break; sleep 0.1; done
+info=$(gst-discoverer-1.0 -t 10 "rtsp://127.0.0.1:$PORT/out" 2>&1 || true)
+kill -INT "$pid" 2>/dev/null || true
+wait "$pid" || true
+if grep -q "H.264" <<< "$info" && grep -q "Width: 1280" <<< "$info" &&
+   grep -q "rtsp://127.0.0.1:$PORT/out" "$TMP/rtsp.log"; then
+  ok "rtsp output"
+else fail "rtsp output: $info $(cat "$TMP/rtsp.log")"; fi
+
+expect_fail "two rtsp sinks on one udp port" "already used" "[source0]
+uri=clip.mp4
+[sink0]
+type=rtsp
+udp-port=6000
+[sink1]
+type=rtsp
+rtsp-path=b
+udp-port=6000"
+
 [[ $fails == 0 ]] || { echo "$fails failed"; exit 1; }

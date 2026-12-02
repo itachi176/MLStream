@@ -269,7 +269,23 @@ output-file=cameras.mp4
 | `[primary-gie]` | `config-file`, `interval` | the model config ([Models and config files](#models-and-config-files)) |
 | `[tiled-display]` | `rows`, `columns`, `width`, `height` | on by default; rows and columns are automatic |
 | `[osd]` | `display-fps`, `display-bbox`, `display-text`, `border-width`, `text-size` | |
-| `[sinkN]` | `type`, `sync`, `output-file`, `bitrate` | `type`: `fakesink` (1), `display` (2), `file` (3, H.264 MP4/MOV, `bitrate` in bit/s); several sinks are fed through a `tee` |
+| `[sinkN]` | `type`, `sync`, `output-file`, `bitrate`, `codec`, `rtsp-port`, `rtsp-path`, `udp-port` | `type`: `fakesink` (1), `display` (2), `file` (3), `rtsp` (4); several sinks are fed through a `tee` |
+
+Sink types:
+
+| `type` | Output | Keys |
+|---|---|---|
+| `fakesink` (1) | nothing: benchmarking, or when only the metadata matters | `sync` (default 0) |
+| `display` (2) | a window | `sync` (default 1: real time; 0: as fast as possible) |
+| `file` (3) | H.264/H.265 in MP4 (or MOV by extension), hardware encoded | `output-file`, `codec`, `bitrate` (bit/s, default 8M), `sync` (default 0) |
+| `rtsp` (4) | the result served over RTSP to any number of viewers (VLC, ffplay, an NVR) | `rtsp-port` (8554), `rtsp-path` (`mlstream`), `codec`, `bitrate` (default 4M), `udp-port` (5400, internal), `sync` (default 1) |
+
+`codec` is `h264` (1, default) or `h265` (2). With `type=rtsp` the app prints
+the addresses to open, e.g. `rtsp://192.168.1.20:8554/mlstream`. As in
+deepstream-app, the encoder sends RTP to a local UDP port (`udp-port`) that
+the built-in RTSP server reads; sinks need distinct `udp-port`s (the default
+counts up) and distinct `rtsp-port` + `rtsp-path`. The stream has no
+B-frames and a keyframe every second, so viewers join quickly.
 
 Every group but `[application]` and `[streammux]` takes `enable=0` to switch
 it off. Input paths (`uri` without a scheme, `config-file`) are relative to

@@ -21,22 +21,46 @@
  *   [tiled-display] enable  rows  columns  width  height
  *   [osd]           enable  display-fps  display-bbox  display-text
  *                   border-width  text-size
- *   [sinkN]         enable  type=fakesink|display|file (or 1|2|3)  sync
- *                   output-file  bitrate (bit/s, file)
+ *   [sinkN]         enable  type=fakesink|display|file|rtsp (or 1|2|3|4)
+ *                   sync  output-file  bitrate (bit/s)  codec=h264|h265
+ *                   rtsp-port  rtsp-path  udp-port
  *
  * Input paths (uri without scheme, config-file) are relative to the config
  * file; output-file is relative to the current directory. Unknown keys are
  * reported and ignored, so deepstream-app configs need little editing.
+ *
+ * type=rtsp serves the result (grid with boxes) at
+ * rtsp://<this Mac>:<rtsp-port>/<rtsp-path> (default 8554, /mlstream), as
+ * deepstream-app does: encoder -> RTP -> local UDP (udp-port) -> RTSP server.
  *
  * Ctrl+C sends EOS (recordings are finalised), a second Ctrl+C quits.
  */
 #include <glib-unix.h>
 #include <gst/gst.h>
 #include <gst/gstmacos.h>
+#include <gst/rtsp-server/rtsp-server.h>
+#include <ifaddrs.h>
+#include <arpa/inet.h>
+#include <net/if.h>
 #include <mach-o/dyld.h>
 #include <mlstream/mlbatchmeta.h>
 
 #define MAX_SOURCES 16          /* frames per batch, see mlstreammux */
+
+typedef struct {
+  gint rtsp_port;
+  gint udp_port;                /* local RTP hop: udpsink -> server udpsrc */
+  gchar *path;
+  const gchar *codec;           /* "h264" / "h265" */
+} RtspOut;
+
+static void
+rtsp_out_free (gpointer p)
+{
+  RtspOut *o = p;
+  g_free (o->path);
+  g_free (o);
+}
 
 typedef struct {
   GKeyFile *kf;
@@ -49,6 +73,7 @@ typedef struct {
   guint num_sources;
   gchar **uris;                 /* per source id, for messages */
   gboolean has_display;
+  GPtrArray *rtsp_outs;         /* RtspOut, [sinkN] type=rtsp */
   gchar *perf_element;          /* element whose pad carries the batches */
   const gchar *perf_pad;
 
@@ -103,7 +128,8 @@ static const Key osd_keys[] = {
 };
 static const Key sink_keys[] = {
   {"enable", NULL}, {"type", NULL}, {"sync", NULL}, {"output-file", NULL},
-  {"bitrate", NULL}, {NULL, NULL}
+  {"bitrate", NULL}, {"codec", NULL}, {"rtsp-port", NULL},
+  {"udp-port", NULL}, {"rtsp-path", NULL}, {NULL, NULL}
 };
 static const Key app_keys[] = {
   {"enable-perf-measurement", NULL}, {"perf-measurement-interval-sec", NULL},
@@ -263,11 +289,42 @@ numbered_groups (App *app, const gchar *prefix)
 
 /* ---- pipeline description ----------------------------------------------- */
 
+/* type=file / type=rtsp: picture -> hardware H.264/H.265 encoder. */
+static gboolean
+append_encoder (App *app, const gchar *group, gboolean rtsp,
+    const gchar **codec_name, GError **err)
+{
+  gchar *c = get_str (app, group, "codec");
+  gboolean h265 = c && (g_str_equal (c, "2") || !g_ascii_strcasecmp (c,
+          "h265") || !g_ascii_strcasecmp (c, "hevc"));
+  gboolean h264 = !c || g_str_equal (c, "1") || !g_ascii_strcasecmp (c,
+      "h264");
+  gint bitrate = get_int (app, group, "bitrate", rtsp ? 4000000 : 8000000);
+
+  if (!h264 && !h265) {
+    g_set_error (err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
+        "[%s] codec=%s: use h264 (1) or h265 (2)", group, c);
+    g_free (c);
+    return FALSE;
+  }
+  g_free (c);
+  *codec_name = h265 ? "h265" : "h264";
+  /* streams: no B-frames and a keyframe every second, so a viewer can join
+   * at any time and the latency stays low */
+  g_string_append_printf (app->desc, "mldownload ! videoconvert ! "
+      "video/x-raw,format=NV12 ! vtenc_%s realtime=true "
+      "allow-frame-reordering=false bitrate=%d%s ! %sparse",
+      *codec_name, MAX (bitrate / 1000, 1),
+      rtsp ? " max-keyframe-interval-duration=1000000000" : "", *codec_name);
+  return TRUE;
+}
+
 static gboolean
 append_sink (App *app, const gchar *group, GError **err)
 {
   gchar *type = get_str (app, group, "type");
   const gchar *t = type ? type : "display";
+  const gchar *codec;
   gboolean ok = TRUE;
 
   check_keys (app, group, sink_keys);
@@ -281,24 +338,52 @@ append_sink (App *app, const gchar *group, GError **err)
     app->has_display = TRUE;
   } else if (g_str_equal (t, "3") || g_str_equal (t, "file")) {
     gchar *out = get_str (app, group, "output-file");
-    gint bitrate = get_int (app, group, "bitrate", 8000000);
     if (!out) {
       g_set_error (err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_KEY_NOT_FOUND,
           "[%s] type=file needs output-file", group);
       ok = FALSE;
-    } else {
+    } else if ((ok = append_encoder (app, group, FALSE, &codec, err))) {
       const gchar *mux = g_str_has_suffix (out, ".mov") ? "qtmux" : "mp4mux";
-      g_string_append_printf (app->desc, "mldownload ! videoconvert ! "
-          "video/x-raw,format=NV12 ! vtenc_h264 realtime=true "
-          "allow-frame-reordering=false bitrate=%d ! h264parse ! %s ! "
-          "filesink sync=%s location=", MAX (bitrate / 1000, 1), mux,
-          get_int (app, group, "sync", 0) ? "true" : "false");
+      g_string_append_printf (app->desc, " ! %s ! filesink sync=%s "
+          "location=", mux, get_int (app, group, "sync", 0) ?
+          "true" : "false");
       append_quoted (app->desc, out);
     }
     g_free (out);
+  } else if (g_str_equal (t, "4") || g_str_equal (t, "rtsp")) {
+    /* As deepstream-app: RTP over local UDP to an RTSP server in this
+     * process, which serves it (shared) to any number of viewers. */
+    RtspOut *o = g_new0 (RtspOut, 1);
+    gchar *path = get_str (app, group, "rtsp-path");
+
+    o->rtsp_port = get_int (app, group, "rtsp-port", 8554);
+    o->udp_port = get_int (app, group, "udp-port",
+        5400 + (gint) app->rtsp_outs->len);
+    o->path = g_strdup_printf ("%s%s", path && path[0] == '/' ? "" : "/",
+        path ? path : "mlstream");
+    g_free (path);
+    g_ptr_array_add (app->rtsp_outs, o);
+    for (guint i = 0; i + 1 < app->rtsp_outs->len; i++) {
+      RtspOut *p = g_ptr_array_index (app->rtsp_outs, i);
+      if (p->udp_port == o->udp_port || (p->rtsp_port == o->rtsp_port &&
+              g_str_equal (p->path, o->path))) {
+        g_set_error (err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
+            "[%s] udp-port or rtsp-port + rtsp-path already used by "
+            "another sink", group);
+        return FALSE;
+      }
+    }
+    if ((ok = append_encoder (app, group, TRUE, &codec, err))) {
+      o->codec = codec;
+      g_string_append_printf (app->desc, " ! rtp%spay config-interval=-1 "
+          "pt=96 ! udpsink host=127.0.0.1 port=%d async=false sync=%s",
+          codec, o->udp_port, get_int (app, group, "sync", 1) ?
+          "true" : "false");
+    }
   } else {
     g_set_error (err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
-        "[%s] type=%s: use fakesink (1), display (2) or file (3)", group, t);
+        "[%s] type=%s: use fakesink (1), display (2), file (3) or "
+        "rtsp (4)", group, t);
     ok = FALSE;
   }
   g_free (type);
@@ -317,6 +402,7 @@ build_description (App *app, GError **err)
   gchar *last = g_strdup ("mux");
 
   app->desc = g_string_new (NULL);
+  app->rtsp_outs = g_ptr_array_new_with_free_func (rtsp_out_free);
 
   /* known groups */
   {
@@ -638,18 +724,116 @@ on_bus (GstBus *bus, GstMessage *msg, gpointer data)
   return G_SOURCE_CONTINUE;
 }
 
+/* IPv4 addresses viewers on the network can use. */
+static GPtrArray *
+local_addresses (void)
+{
+  GPtrArray *out = g_ptr_array_new_with_free_func (g_free);
+  struct ifaddrs *ifs, *i;
+
+  if (getifaddrs (&ifs) != 0)
+    return out;
+  for (i = ifs; i; i = i->ifa_next) {
+    char buf[INET_ADDRSTRLEN];
+    if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET ||
+        !(i->ifa_flags & IFF_UP) || (i->ifa_flags & IFF_LOOPBACK))
+      continue;
+    if (inet_ntop (AF_INET, &((struct sockaddr_in *) i->ifa_addr)->sin_addr,
+            buf, sizeof (buf)))
+      g_ptr_array_add (out, g_strdup (buf));
+  }
+  freeifaddrs (ifs);
+  return out;
+}
+
+/* One RTSP server per rtsp-port, one mount per rtsp sink. Returns FALSE if
+ * a port cannot be used. */
+static gboolean
+start_rtsp_servers (App *app, GPtrArray *servers, GArray *watch_ids)
+{
+  GPtrArray *addrs = NULL;
+
+  for (guint i = 0; i < app->rtsp_outs->len; i++) {
+    RtspOut *o = g_ptr_array_index (app->rtsp_outs, i);
+    GstRTSPServer *server = NULL;
+    GstRTSPMountPoints *mounts;
+    GstRTSPMediaFactory *factory;
+    gchar *launch;
+
+    for (guint k = 0; k < servers->len; k++) {
+      GstRTSPServer *s = g_ptr_array_index (servers, k);
+      if (gst_rtsp_server_get_bound_port (s) == o->rtsp_port)
+        server = s;
+    }
+    if (!server) {
+      gchar *service = g_strdup_printf ("%d", o->rtsp_port);
+      guint id;
+      server = gst_rtsp_server_new ();
+      gst_rtsp_server_set_service (server, service);
+      g_free (service);
+      id = gst_rtsp_server_attach (server, NULL);
+      if (id == 0) {
+        g_printerr ("ERROR: cannot serve RTSP on port %d (in use?)\n",
+            o->rtsp_port);
+        g_object_unref (server);
+        if (addrs)
+          g_ptr_array_unref (addrs);
+        return FALSE;
+      }
+      g_array_append_val (watch_ids, id);
+      g_ptr_array_add (servers, server);
+    }
+
+    /* re-payloaded (no decoding): the server wants a payloader as pay0 */
+    launch = g_strdup_printf ("( udpsrc port=%d buffer-size=2097152 "
+        "caps=\"application/x-rtp, media=video, clock-rate=90000, "
+        "encoding-name=%s, payload=96\" ! rtp%sdepay ! rtp%spay name=pay0 "
+        "pt=96 config-interval=-1 )", o->udp_port,
+        g_str_equal (o->codec, "h265") ? "H265" : "H264", o->codec, o->codec);
+    factory = gst_rtsp_media_factory_new ();
+    gst_rtsp_media_factory_set_launch (factory, launch);
+    gst_rtsp_media_factory_set_shared (factory, TRUE);
+    g_free (launch);
+    mounts = gst_rtsp_server_get_mount_points (server);
+    gst_rtsp_mount_points_add_factory (mounts, o->path, factory);
+    g_object_unref (mounts);
+
+    if (!addrs)
+      addrs = local_addresses ();
+    g_print ("RTSP output: rtsp://127.0.0.1:%d%s\n", o->rtsp_port, o->path);
+    for (guint k = 0; k < addrs->len; k++)
+      g_print ("             rtsp://%s:%d%s\n",
+          (gchar *) g_ptr_array_index (addrs, k), o->rtsp_port, o->path);
+  }
+  if (addrs)
+    g_ptr_array_unref (addrs);
+  return TRUE;
+}
+
 static gint
 run (App *app)
 {
   GError *err = NULL;
   GstBus *bus;
   guint perf_id = 0, sig_id;
+  GPtrArray *servers = g_ptr_array_new_with_free_func (g_object_unref);
+  GArray *watch_ids = g_array_new (FALSE, FALSE, sizeof (guint));
+
+  if (!start_rtsp_servers (app, servers, watch_ids)) {
+    g_ptr_array_unref (servers);
+    g_array_unref (watch_ids);
+    return 1;
+  }
 
   app->pipeline = gst_parse_launch (app->desc->str, &err);
   if (err) {
     g_printerr ("pipeline: %s\n", err->message);
     g_clear_error (&err);
     gst_clear_object (&app->pipeline);
+    for (guint i = 0; i < watch_ids->len; i++)
+      g_source_remove (g_array_index (watch_ids, guint, i));
+    g_ptr_array_unref (servers);
+    g_array_unref (watch_ids);
     return 1;
   }
 
@@ -696,6 +880,10 @@ run (App *app)
   gst_element_set_state (app->pipeline, GST_STATE_NULL);
   gst_object_unref (app->pipeline);
   g_main_loop_unref (app->loop);
+  for (guint i = 0; i < watch_ids->len; i++)
+    g_source_remove (g_array_index (watch_ids, guint, i));
+  g_ptr_array_unref (servers);
+  g_array_unref (watch_ids);
   return app->exit_code;
 }
 
@@ -817,6 +1005,8 @@ done:
     g_string_free (app.desc, TRUE);
   g_strfreev (app.uris);
   g_free (app.perf_element);
+  if (app.rtsp_outs)
+    g_ptr_array_unref (app.rtsp_outs);
   g_free (app.config_path);
   g_free (app.config_dir);
   if (app.kf)
