@@ -36,6 +36,15 @@ before 1.0 the API and ABI may change between minor versions.
   `configs/yolov8n_cls.ini`
 - `mlstream-app` `[secondary-gieN]` groups; Python
   `Pipeline(secondary=[...])`
+- DETR-style detectors: parser `rtdetr` (`[1, N, 6]` end-to-end or
+  `[1, N, 4 + C]` raw, normalised boxes, no NMS); `configs/rtdetr_l.ini`
+  (`tools/export_yolo.sh rtdetr-l`) and `configs/deim_n.ini`
+  (`tools/export_deim.sh n`: DEIM-D-FINE-N, Apache-2.0; fp16 through
+  PyTorch -> ONNX -> onnxsim -> Core ML, since a direct fp16 export loses
+  the decoder's accuracy on the GPU; the script checks the result against
+  PyTorch). 8 streams: DEIM-N 416 frames/s (fp32: 202), RT-DETR-L 91
+- One file per parser / task / backend (`libs/mlstreaminfer/parsers/`,
+  `tasks/`, `plugins/mlstream/backends/`)
 
 ### Changed
 

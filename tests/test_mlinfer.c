@@ -250,6 +250,50 @@ out:
   g_free (cls_model);
 }
 
+/* DETR-style detectors through the same element (parser rtdetr, no NMS,
+ * stretch): RT-DETR-L and DEIM-N, skipped when not exported. */
+static void
+run_detr (const gchar *ini, const gchar *model_dir, const gchar *export)
+{
+  Stats st;
+  gchar *cfg = g_build_filename (root, "configs", ini, NULL);
+  gchar *model = g_build_filename (root, "models", model_dir, NULL);
+  gchar *props;
+
+  if (!have_assets ())
+    goto out;
+  if (!g_file_test (model, G_FILE_TEST_IS_DIR)) {
+    gchar *why = g_strdup_printf ("needs models/%s (%s)", model_dir, export);
+    g_test_skip (why);
+    g_free (why);
+    goto out;
+  }
+  props = g_strdup_printf ("config-file=%s", cfg);
+  run (1, 10, props, &st, FALSE);
+  g_free (props);
+  g_assert_cmpuint (st.inferred, ==, st.frames);
+  g_assert_cmpuint (st.cars, >=, 10);           /* several per frame */
+  g_assert_cmpuint (st.persons, >=, 10);
+  g_assert_cmpuint (st.bad_boxes, ==, 0);
+  g_assert_cmpuint (st.bad_component, ==, 0);
+out:
+  g_free (cfg);
+  g_free (model);
+}
+
+static void
+test_rtdetr (void)
+{
+  run_detr ("rtdetr_l.ini", "rtdetr-l.mlpackage",
+      "tools/export_yolo.sh rtdetr-l");
+}
+
+static void
+test_deim (void)
+{
+  run_detr ("deim_n.ini", "deim-n.mlpackage", "tools/export_deim.sh n");
+}
+
 static void
 test_bad_config (void)
 {
@@ -280,6 +324,8 @@ main (int argc, char **argv)
   g_test_add_func ("/mlinfer/filter-classes", test_filter_classes);
   g_test_add_func ("/mlinfer/secondary-classifier",
       test_secondary_classifier);
+  g_test_add_func ("/mlinfer/rtdetr", test_rtdetr);
+  g_test_add_func ("/mlinfer/deim", test_deim);
   g_test_add_func ("/mlinfer/bad-config", test_bad_config);
   return g_test_run ();
 }

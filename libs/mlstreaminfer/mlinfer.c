@@ -202,6 +202,8 @@ ensure_registry_locked (void)
     return;
   registry = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
   g_hash_table_insert (registry, g_strdup ("yolo"), (gpointer) ml_parse_yolo);
+  g_hash_table_insert (registry, g_strdup ("rtdetr"),
+      (gpointer) ml_parse_rtdetr);
 }
 
 void

@@ -111,6 +111,14 @@ gboolean ml_parse_yolo (const MLTensor *outputs, guint n_outputs,
     const MLNetworkInfo *net, const MLDetectorParams *params,
     MLDetectionList *out);
 
+/* RT-DETR (Ultralytics): one output [1, N, 6] (end-to-end: cx, cy, w, h,
+ * score, class) or [1, N, 4 + C] (raw: cx, cy, w, h, C class scores);
+ * boxes normalised to the model input. One query per object: no NMS
+ * unless params->nms_iou > 0. */
+gboolean ml_parse_rtdetr (const MLTensor *outputs, guint n_outputs,
+    const MLNetworkInfo *net, const MLDetectorParams *params,
+    MLDetectionList *out);
+
 G_END_DECLS
 
 #endif /* __ML_INFER_H__ */

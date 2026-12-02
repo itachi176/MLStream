@@ -228,6 +228,26 @@ in objects created by name from the model config file:
   workers). `classifier`: finds the score tensor (`output-name` or the
   first with more than one element, any `[1, C, 1, 1]` layout), optional
   softmax/sigmoid, top-k above threshold.
+- **DETR parser** (`parsers/rtdetr.c`): one query per object, boxes
+  normalised cx cy w h, no NMS (sorted and capped only). Layouts
+  `[1, N, 6]` (Ultralytics end-to-end RT-DETR) and `[1, N, 4 + C]` (raw;
+  `tools/export_deim.sh` concatenates D-FINE's `pred_boxes` and
+  `sigmoid(pred_logits)` into it, so no new parser was needed). Both are
+  trained on stretched images: `scaling=stretch`.
+- **DEIM / D-FINE on Core ML**: D-FINE's `Integral` uses `F.linear` with a
+  1-D weight, which coremltools rejects; the export script replaces it by
+  the same matmul. Converted directly, fp32 matches PyTorch exactly; fp16
+  is exact on CPU and ANE but not on the GPU (DEIM-N top score 0.95 ->
+  0.69, duplicates), and the ANE cannot compile the whole model (37 ms per
+  image). Keeping the decoder in fp32 with coremltools' op selector did not
+  help. Going through ONNX does: PyTorch -> ONNX -> onnxsim (constant
+  folding, 1595 -> 757 nodes) -> onnx2torch (plus a GridSample converter,
+  and empty optional inputs removed) -> Core ML fp16 is exact on the GPU:
+  416 frames/s for 8 streams, vs 202 in fp32. (coremltools has no ONNX
+  frontend since 6.0, hence the trip back to PyTorch.) The export script
+  checks Core ML against PyTorch on a real image, matching detections by
+  class and IoU: DETR selects its queries by top-k, so fp16 may reorder
+  them and query-by-query comparison is meaningless.
 - **Secondary inputs**: objects with `unique_component_id ==
   operate-on-gie-id`, class in `operate-on-class-ids`, at least
   `input-object-min-width/height`, clipped to the frame; the objects present

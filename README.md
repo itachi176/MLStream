@@ -615,11 +615,30 @@ own classifier and change `model-location`.
 tools/export_yolo.sh yolo11s          # detector -> models/yolo11s.mlpackage
 tools/export_yolo.sh yolov8n-cls      # classifier (224x224)
 tools/export_yolo.sh yolov8n 640 fp32 # fp32 (not run by the Neural Engine, slower)
+tools/export_yolo.sh rtdetr-l         # RT-DETR-L (transformer detector)
+tools/export_deim.sh n                # DEIM-N (small DETR, Apache-2.0)
 ```
 
-Copy a config and change `model-location`. Export in fp16 (the default):
-the Neural Engine does not run fp32 models, Core ML then falls back to
-CPU/GPU at less than half the speed.
+Copy a config and change `model-location`. Export YOLO in fp16 (the
+default): the Neural Engine does not run fp32 models, Core ML then falls
+back to CPU/GPU at less than half the speed. DEIM in fp16 must go through
+ONNX: converted directly, its decoder loses accuracy on the GPU;
+`export_deim.sh` does PyTorch -> ONNX -> onnxsim -> Core ML, which is exact
+in fp16, and checks the result against PyTorch.
+
+Detectors with a config in `configs/` (same COCO labels and `unique-id`:
+swap the config file to compare). 8 streams, M5, `configs/app_bench.ini`:
+
+| Config | Model | Parser | Size | NMS | 8 streams, frames/s |
+|---|---|---|---|---|---|
+| `yolov8n.ini` | YOLOv8n (Ultralytics, AGPL-3.0) | `yolo` | 3M | yes | 740 |
+| `deim_n.ini` | DEIM-D-FINE-N (Apache-2.0) | `rtdetr` | 4M | no | 416 (fp16; fp32: 202) |
+| `rtdetr_l.ini` | RT-DETR-L (Ultralytics, AGPL-3.0) | `rtdetr` | 32M | no | 91 |
+
+DETR-style models predict each object once (no duplicate boxes, no NMS)
+and are more accurate at the same size (DEIM-N: 43 COCO AP, YOLOv8n: 37),
+but their decoder does not run on the Neural Engine, hence the lower
+throughput here.
 
 ### Extending: parsers, tasks, backends
 

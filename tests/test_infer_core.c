@@ -217,6 +217,68 @@ test_registry (void)
   ml_detection_list_free (l);
 }
 
+/* RT-DETR: end-to-end [1, N, 6] and raw [1, N, 4 + C], normalised boxes,
+ * no NMS by default (overlapping queries both kept), sorted, capped. */
+static void
+test_rtdetr (void)
+{
+  MLNetworkInfo net = { 0 };
+  MLDetectorParams p = { 0.5f, 0.0f, FALSE, 0, 0 };
+  MLDetectionList *l = ml_detection_list_new ();
+  const MLDetection *d;
+  /* cx cy w h score class */
+  const gfloat e2e[4][6] = {
+    {0.5f, 0.5f, 0.25f, 0.5f, 0.6f, 2},
+    {0.5f, 0.5f, 0.25f, 0.5f, 0.9f, 0},       /* same box, other class */
+    {0.1f, 0.1f, 0.1f, 0.1f, 0.3f, 5},        /* under threshold */
+    {0.2f, 0.8f, 0.0f, 0.1f, 0.95f, 1},       /* empty box */
+  };
+  MLTensor t = { "out", ML_TENSOR_FLOAT32, 3, {1, 4, 6}, {24, 6, 1}, e2e };
+  /* raw: cx cy w h, 3 class scores */
+  const gfloat raw[2][7] = {
+    {0.25f, 0.5f, 0.5f, 1.0f, 0.1f, 0.2f, 0.8f},
+    {0.75f, 0.5f, 0.1f, 0.1f, 0.3f, 0.4f, 0.2f},
+  };
+  MLTensor r = { "out", ML_TENSOR_FLOAT32, 3, {1, 2, 7}, {14, 7, 1}, raw };
+
+  net.width = 640;
+  net.height = 480;
+  g_assert_true (ml_infer_get_detector_parser ("rtdetr") == ml_parse_rtdetr);
+
+  g_assert_true (ml_parse_rtdetr (&t, 1, &net, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 2);
+  d = ml_detection_list_get (l, 0);                     /* highest first */
+  g_assert_cmpint (d->class_id, ==, 0);
+  g_assert_cmpfloat_with_epsilon (d->rect.left, 240.0f, 1e-3);
+  g_assert_cmpfloat_with_epsilon (d->rect.top, 120.0f, 1e-3);
+  g_assert_cmpfloat_with_epsilon (d->rect.width, 160.0f, 1e-3);
+  g_assert_cmpfloat_with_epsilon (d->rect.height, 240.0f, 1e-3);
+  g_assert_cmpint (ml_detection_list_get (l, 1)->class_id, ==, 2);
+
+  /* NMS on request (class-agnostic): the duplicate goes */
+  ml_detection_list_clear (l);
+  p.nms_iou = 0.5f;
+  p.class_agnostic_nms = TRUE;
+  g_assert_true (ml_parse_rtdetr (&t, 1, &net, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 1);
+
+  /* raw layout: best class per query */
+  ml_detection_list_clear (l);
+  p.nms_iou = 0.0f;
+  g_assert_true (ml_parse_rtdetr (&r, 1, &net, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 1);
+  d = ml_detection_list_get (l, 0);
+  g_assert_cmpint (d->class_id, ==, 2);
+  g_assert_cmpfloat_with_epsilon (d->confidence, 0.8f, 1e-6);
+  g_assert_cmpfloat_with_epsilon (d->rect.left, 0.0f, 1e-3);
+  g_assert_cmpfloat_with_epsilon (d->rect.width, 320.0f, 1e-3);
+
+  /* not a [1, N, K >= 5] tensor */
+  r.shape[2] = 4;
+  g_assert_false (ml_parse_rtdetr (&r, 1, &net, &p, l));
+  ml_detection_list_free (l);
+}
+
 static void
 test_iou (void)
 {
@@ -235,5 +297,6 @@ main (int argc, char **argv)
   g_test_add_func ("/infer/network-mapping", test_network_mapping);
   g_test_add_func ("/infer/registry", test_registry);
   g_test_add_func ("/infer/iou", test_iou);
+  g_test_add_func ("/infer/rtdetr", test_rtdetr);
   return g_test_run ();
 }

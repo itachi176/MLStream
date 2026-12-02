@@ -4,6 +4,8 @@
 #   tools/export_yolo.sh [model=yolov8n] [imgsz] [precision=fp16|fp32]
 #   tools/export_yolo.sh yolov8n-cls      # ImageNet classifier (224), for
 #                                         # configs/yolov8n_cls.ini
+#   tools/export_yolo.sh rtdetr-l         # RT-DETR (COCO, no NMS), for
+#                                         # configs/rtdetr_l.ini
 #
 # imgsz defaults to 640 (detectors) or 224 (-cls classifiers).
 #
@@ -38,10 +40,11 @@ fi
 cd "$OUT"
 "$VENV/bin/python" - "$MODEL" "$IMGSZ" "$PRECISION" <<'PY'
 import sys
-from ultralytics import YOLO
+from ultralytics import RTDETR, YOLO
 
 name, imgsz, precision = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-m = YOLO(f"{name}.pt")                       # downloads weights if missing
+cls = RTDETR if name.startswith("rtdetr") else YOLO
+m = cls(f"{name}.pt")                        # downloads weights if missing
 path = m.export(format="coreml", imgsz=imgsz, nms=False,
                 half=(precision == "fp16"))
 print("exported", path)
