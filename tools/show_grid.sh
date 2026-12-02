@@ -18,6 +18,12 @@
 #   NOAI=1                       grid only, no inference/OSD
 #   SNAPSHOT_DIR=dir             write one PNG per second instead of a window
 #                                (played in real time, so FPS reads ~30)
+#   RECORD=demo.mp4|demo.gif     record the grid instead of a window, in real
+#   DURATION=12                  time, for DURATION seconds; .gif: 10 fps,
+#   GIF_WIDTH=960                GIF_WIDTH px wide, from GIF_START s (FPS
+#   GIF_START=2 GIF_LENGTH=      overlay needs ~1 s) for GIF_LENGTH s
+#   SYNC=0                       record as fast as possible: the FPS overlay
+#                                shows real throughput (times are content time)
 #
 # osxvideosink opens a window of exactly WxH points; on a MacBook (Retina,
 # ~1280x832 or 1470x956 points) 1920x1080 does not fit, hence the default.
@@ -54,7 +60,14 @@ fi
 # Boxes (when AI is on) + per-source FPS in each tile's top-left corner.
 OSD=(! mlosd display-fps=true)
 
-if [[ -n "${SNAPSHOT_DIR:-}" ]]; then
+if [[ -n "${RECORD:-}" ]]; then
+  MP4="$RECORD"
+  [[ "$RECORD" == *.gif ]] && MP4="${RECORD%.gif}.tmp.mp4"
+  OUT=(videoconvert ! video/x-raw,format=NV12
+       ! vtenc_h264 realtime=true allow-frame-reordering=false bitrate=12000
+       ! h264parse ! mp4mux ! filesink sync="$([[ "${SYNC:-1}" == 0 ]] && echo false || echo true)"
+       location="$MP4")
+elif [[ -n "${SNAPSHOT_DIR:-}" ]]; then
   mkdir -p "$SNAPSHOT_DIR"
   OUT=(videorate drop-only=true max-rate=1 ! pngenc
        ! multifilesink sync=true location="$SNAPSHOT_DIR/grid_%03d.png")
@@ -103,4 +116,21 @@ for ((i = 0; i < N; i++)); do
   args+=(mlurisrcbin uri="${uris[i]}" ! queue ! "m.sink_$i")
 done
 
-exec gst-launch-1.0 "${args[@]}"
+if [[ -z "${RECORD:-}" ]]; then
+  exec gst-launch-1.0 "${args[@]}"
+fi
+
+# Record for DURATION seconds, then EOS (-e) so the MP4 is finalised.
+gst-launch-1.0 -e "${args[@]}" >/dev/null &
+PID=$!
+sleep "${DURATION:-12}"
+kill -INT "$PID" 2>/dev/null || true
+wait "$PID" || true
+if [[ "$RECORD" == *.gif ]]; then
+  W=${GIF_WIDTH:-960}
+  ffmpeg -loglevel error -y -ss "${GIF_START:-2}" ${GIF_LENGTH:+-t "$GIF_LENGTH"} -i "$MP4" -vf \
+    "fps=10,scale=$W:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" \
+    "$RECORD"
+  rm -f "$MP4"
+fi
+echo "recorded $RECORD ($(du -h "$RECORD" | cut -f1))"

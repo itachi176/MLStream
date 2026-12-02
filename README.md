@@ -25,6 +25,15 @@ mlurisrcbin x N -> mlstreammux -> mlinfer -> mltiler -> mlosd -> display
 On an Apple M5 MacBook Air, YOLOv8n on 8 x 1080p streams runs at about 570
 frames/s in total (71 fps per stream), 16 streams at about 730 frames/s.
 
+<p align="center">
+  <img src="docs/assets/demo-4x2.gif" width="100%"
+       alt="8 video streams in a 4x2 grid, each with YOLOv8n detection boxes, labels and a per-stream FPS counter">
+</p>
+<p align="center"><sub>8 streams decoded, batched and run through YOLOv8n on the Neural Engine
+of an M5 MacBook Air, as fast as the machine goes: about 100 fps per stream
+(top left), 3.4x real time. Recorded with
+<code>SYNC=0 RECORD=demo.gif tools/show_grid.sh 1920x540 2 4</code>.</sub></p>
+
 Status: early (0.1.0). Detection models, multi-stream batching, RTSP with
 reconnection, display and Python bindings work. Tracking, secondary
 classifiers and result outputs (MQTT, recording) are not there yet; see
@@ -126,6 +135,25 @@ gst-inspect-1.0 mlstream
 ```
 
 ## Install
+
+Three ways, all for Apple Silicon with `brew install gstreamer` done.
+
+**Prebuilt package** (from the [Releases](https://github.com/itachi176/MLStream/releases) page):
+
+```sh
+tar xzf mlstream-0.1.0-macos-arm64.tar.gz
+cd mlstream-0.1.0-macos-arm64 && ./install.sh     # ~/.local, no sudo
+gst-inspect-1.0 mlstream
+```
+
+**Homebrew**:
+
+```sh
+brew install itachi176/mlstream/mlstream
+export GST_PLUGIN_PATH=$(brew --prefix mlstream)/lib/gstreamer-1.0
+```
+
+**From source** (this repository):
 
 ```sh
 scripts/install.sh                     # into ~/.local, no sudo
@@ -391,7 +419,7 @@ registered by name with `ml_infer_register_detector_parser()`.
 
 | Tool | Purpose |
 |---|---|
-| `tools/show_grid.sh` | the multi-stream demo (sample clips or `URIS=`) |
+| `tools/show_grid.sh` | the multi-stream demo (sample clips or `URIS=`); `RECORD=x.gif` / `x.mp4` records it |
 | `tools/rtsp_demo.sh` | the demo over 8 local RTSP streams |
 | `tools/fetch_deepstream_samples.sh` | download DeepStream's sample videos (no Docker) |
 | `tools/export_yolo.sh` | export an Ultralytics YOLO model to Core ML |
@@ -399,7 +427,8 @@ registered by name with `ml_infer_register_detector_parser()`.
 | `build/tools/rtsp-test-server` | fake RTSP cameras: `rtsp-test-server test video.mp4` serves `rtsp://127.0.0.1:8554/cam0`, `/cam1` |
 | `tools/bench_pipeline.sh` | end-to-end throughput, N streams |
 | `tools/bench_mux.sh`, `tools/bench_decode.sh` | decode and batching throughput |
-| `scripts/install.sh` | release build and install |
+| `scripts/install.sh` | release build and install from source |
+| `scripts/package.sh` | build release artifacts into `dist/` (binary package, wheel) |
 
 ## Performance
 

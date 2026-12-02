@@ -10,7 +10,10 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve()
+# source tree: <repo>/examples/python/detect.py, configs in <repo>/configs
+# installed:   <prefix>/share/mlstream/examples/detect.py, configs next to it
+ROOT = next((p for p in HERE.parents if (p / "configs").is_dir()), HERE.parent)
 # run from the source tree without installing
 sys.path.insert(0, str(ROOT / "bindings" / "python"))
 
