@@ -19,6 +19,8 @@
  */
 #include "gstmlosd.h"
 
+#include <string.h>
+
 #include <mlstream/mlbatchmeta.h>
 #include <mlstream/mlpixelbuffermemory.h>
 
@@ -92,7 +94,7 @@ static void
 draw_label (GstMLOsd *self, CGContextRef ctx, const MLObjectMeta *o,
     const guint8 color[3], guint surf_w)
 {
-  gchar text[ML_MAX_LABEL_SIZE + 16];
+  gchar text[4 * ML_MAX_LABEL_SIZE];
   CFStringRef str;
   CFAttributedStringRef astr;
   CFMutableDictionaryRef attrs;
@@ -111,6 +113,17 @@ draw_label (GstMLOsd *self, CGContextRef ctx, const MLObjectMeta *o,
         o->object_id, o->confidence);
   else
     g_snprintf (text, sizeof (text), "%s %.2f", name, o->confidence);
+  /* secondary classifiers: "car #3 0.91 | minivan 0.72" */
+  for (guint i = 0; i < ml_object_meta_get_num_classifications (o); i++) {
+    const MLClassification *c = ml_object_meta_get_classification (o, i);
+    gsize len = strlen (text);
+    if (c->label[0])
+      g_snprintf (text + len, sizeof (text) - len, " | %s %.2f", c->label,
+          c->confidence);
+    else
+      g_snprintf (text + len, sizeof (text) - len, " | %d %.2f", c->class_id,
+          c->confidence);
+  }
 
   str = CFStringCreateWithCString (kCFAllocatorDefault, text,
       kCFStringEncodingUTF8);

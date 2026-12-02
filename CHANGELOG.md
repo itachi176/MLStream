@@ -16,6 +16,38 @@ before 1.0 the API and ABI may change between minor versions.
 - `mlosd` labels tracked objects `class #id confidence`
 - `mlstream-app` `[tracker]` group; Python `Pipeline(tracker=True)`,
   `detect.py --track`; `mlstream-dump` prints `id`
+- Secondary inference (like a DeepStream SGIE): `process-mode=secondary`
+  runs the model on object crops chosen with `operate-on-gie-id`,
+  `operate-on-class-ids`, `input-object-min-width/height`; crops batched
+  8 per call; `secondary-reinfer-interval` reuses a classifier's result per
+  tracked object (8 streams: 631 frames/s vs 260 re-classifying every
+  frame)
+- Classifier task (`network-type=classifier`): top-k, threshold,
+  `activation=none|softmax|sigmoid`; results as `MLClassification` on the
+  object (secondary) or the frame (primary), new metadata API
+  `ml_object_meta_*_classification(s)` / `ml_frame_meta_*` (in reserved
+  space: struct sizes unchanged); `mlosd` draws them after the label,
+  `mlstream-dump` prints `cls`, Python `obj.classifications`,
+  `obj.add_classification()`, `frame.classifications`
+- A secondary detector makes child objects (`parent` set) in frame
+  coordinates
+- Core ML classifier models (class to probability dictionary output) are
+  supported; `tools/export_yolo.sh yolov8n-cls` and
+  `configs/yolov8n_cls.ini`
+- `mlstream-app` `[secondary-gieN]` groups; Python
+  `Pipeline(secondary=[...])`
+
+### Changed
+
+- `mlinfer` is split into replaceable parts created by name from the model
+  config (factories): `MLInferBackend` (`[model] backend`, built-in
+  `coreml`) and `MLInferTask` (`[inference] network-type`, built-in
+  `detector`, `classifier`), abstract GObject classes in
+  `libmlstreaminfer` (`mlstream/mlinferbackend.h`, `mlstream/mlinfertask.h`)
+  that applications and libraries can subclass and register. Existing
+  config files work unchanged; detector throughput unchanged.
+- `process-mode=secondary` needs `scaler=metal` (the default)
+- `tools/export_yolo.sh` writes `coco.txt` only for detectors
 
 ## [0.1.0] - 2026-11-30
 

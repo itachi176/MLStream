@@ -70,13 +70,16 @@ class Pipeline:
     interval     run the model on 1 batch out of interval+1
     tracker      give objects a persistent id (object_id): True, or a dict
                  of mltracker properties, e.g. {"max-age": 60}
+    secondary    model config files run after the tracker on the objects
+                 (process-mode=secondary), e.g. ["configs/yolov8n_cls.ini"];
+                 results in object["classifications"]
     reconnect    seconds between RTSP reconnects (0 = never)
     """
 
     def __init__(self, sources, config=None, *, width=1280, height=720,
                  display=False, tiler=None, display_size=(1280, 720),
                  sink="osxvideosink", sync=None, interval=None, reconnect=5,
-                 tracker=False):
+                 tracker=False, secondary=()):
         if not sources:
             raise ValueError("no sources")
         if len(sources) > 16:
@@ -96,6 +99,12 @@ class Pipeline:
         # True -> default settings; a dict (even empty) -> these properties
         self.tracker = ({} if tracker is True else
                         dict(tracker) if tracker not in (None, False) else None)
+        if isinstance(secondary, (str, Path)):
+            secondary = [secondary]
+        self.secondary = [str(Path(c).resolve()) for c in secondary or ()]
+        for c in self.secondary:
+            if not Path(c).exists():
+                raise FileNotFoundError(c)
 
         self._frame_cbs = []
         self._batch_cbs = []
@@ -139,6 +148,8 @@ class Pipeline:
         if self.tracker is not None:
             props = "".join(f" {k}={v}" for k, v in self.tracker.items())
             infer += f" ! mltracker{props}"
+        for c in self.secondary:
+            infer += f" ! mlinfer config-file=\"{c}\""
         # callbacks see the batch here: after inference and tracking
         parts.append(f"{infer} ! identity name=infer ! queue max-size-buffers=4")
         if self.display:

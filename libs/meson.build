@@ -4,6 +4,8 @@ install_headers(
   'include/mlstream/mlbatchmeta.h',
   'include/mlstream/mlpixelbuffermemory.h',
   'include/mlstream/mlinfer.h',
+  'include/mlstream/mlinferbackend.h',
+  'include/mlstream/mlinfertask.h',
   subdir : 'mlstream')
 
 # --- libmlstreammeta: batch/frame/object metadata -------------------------
@@ -42,12 +44,15 @@ pkg.generate(mlstreammemory_lib,
   description : 'MLStream CVPixelBuffer GstMemory',
   requires : ['gstreamer-1.0', 'gstreamer-video-1.0'])
 
-# --- libmlstreaminfer: tensors, parsers, NMS (stable ABI for custom parsers)
+# --- libmlstreaminfer: tensors, parsers, NMS, backend and task base classes
+# (stable ABI for custom parsers, backends and tasks)
 accelerate_dep = dependency('appleframeworks', modules : ['Accelerate'])
 mlstreaminfer_lib = shared_library('mlstreaminfer',
   'mlstreaminfer/mlinfer.c',
+  'mlstreaminfer/mlinferbackend.c',
+  'mlstreaminfer/mlinfertask.c',
   include_directories : mlstream_inc,
-  dependencies : [gst_dep, mlstreammeta_dep, accelerate_dep],
+  dependencies : [gst_dep, mlstreammeta_dep, accelerate_dep, apple_dep],
   version : meson.project_version(),
   install : true,
   install_rpath : ml_install_rpath)
@@ -55,7 +60,7 @@ mlstreaminfer_lib = shared_library('mlstreaminfer',
 mlstreaminfer_dep = declare_dependency(
   link_with : mlstreaminfer_lib,
   include_directories : mlstream_inc,
-  dependencies : [gst_dep, mlstreammeta_dep])
+  dependencies : [gst_dep, mlstreammeta_dep, apple_dep])
 
 pkg.generate(mlstreaminfer_lib,
   name : 'mlstreaminfer',

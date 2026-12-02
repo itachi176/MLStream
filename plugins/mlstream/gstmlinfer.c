@@ -1,26 +1,35 @@
 /*
  * mlinfer: model inference on batches (MLStream's nvinfer).
  *
- *   mlstreammux ! mlinfer config-file=configs/yolov8n.ini ! mltiler ! ...
+ *   mlstreammux ! mlinfer config-file=configs/yolov8n.ini ! mltracker
+ *     ! mlinfer config-file=configs/vehicle_type.ini ! mltiler ! mlosd ! ...
  *
- * Model-agnostic: everything model-specific lives in the config file and in
- * a named output parser (built-in or registered by the application):
+ * Model-agnostic. The element only orchestrates; the model-specific parts
+ * are objects created by name from the config file (factories, see
+ * mlinferbackend.h and mlinfertask.h):
  *
- *   frame --preprocess--> model input --backend--> MLTensor[]
- *         --parser--> MLDetection[] (model coords)
- *         --MLNetworkInfo--> frame coords --> MLObjectMeta
+ *   inputs (whole frame | object crops) --preprocess--> model input images
+ *     --MLInferBackend ([model] backend=coreml)--> MLTensor[]
+ *     --MLInferTask ([inference] network-type=detector|classifier|...)-->
+ *     metadata (objects, classifications, ...)
  *
- * Preprocess: the whole frame is letterboxed (or stretched) into a pooled
+ * process-mode=primary: one input per frame. process-mode=secondary: one
+ * input per object chosen by operate-on-gie-id / operate-on-class-ids /
+ * input-object-min-width|height; crops go to the backend in batches of up to
+ * CROP_BATCH. For classifiers, results of tracked objects are reused for
+ * secondary-reinfer-interval frames (and on batches skipped by interval),
+ * so a classifier costs per new object, not per object per frame.
+ *
+ * Preprocess: the input region is letterboxed (or stretched) into a pooled
  * image of the model's input size, either on the GPU (scaler=metal,
- * default: exact MLNetworkInfo mapping, grey padding like Ultralytics,
- * leaves the hardware scaler to mlstreammux) or with VTPixelTransferSession
- * (scaler=vt, black padding). In place: pixels are not modified.
+ * default: exact MLNetworkInfo mapping, grey padding like Ultralytics) or
+ * with VTPixelTransferSession (scaler=vt, black padding, primary only).
+ * In place: pixels are not modified.
  *
  * Concurrency: the frames of a batch are processed in parallel with GCD
- * (dispatch_apply), each worker doing scale -> predict -> parse for one
- * frame with its own scaler session and detection list. While one frame is
- * on the Neural Engine, others are being scaled or parsed on the CPU, so
- * the ANE is not idle between frames (it serialises requests itself).
+ * (dispatch_apply), each worker doing scale -> predict -> task for one
+ * frame. While one frame is on the Neural Engine, others are being scaled
+ * or parsed on the CPU.
  */
 #include "gstmlinfer.h"
 
@@ -30,6 +39,11 @@
 
 GST_DEBUG_CATEGORY_STATIC (gst_ml_infer_debug);
 #define GST_CAT_DEFAULT gst_ml_infer_debug
+
+/* secondary: crops per backend call */
+#define CROP_BATCH 8
+/* cache entries not seen for this many batches are dropped */
+#define CACHE_MAX_IDLE 1024
 
 enum {
   PROP_0,
@@ -46,6 +60,98 @@ static GstStaticPadTemplate src_template = GST_STATIC_PAD_TEMPLATE ("src",
     GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS (CAPS));
 
 G_DEFINE_TYPE (GstMLInfer, gst_ml_infer, GST_TYPE_BASE_TRANSFORM);
+
+/* ---- result cache (secondary classifiers) ------------------------------- */
+
+typedef struct {
+  guint source_id;
+  guint64 object_id;
+} CacheKey;
+
+typedef struct {
+  gint64 frame_num;             /* frame the results were computed on */
+  guint64 seen_batch;           /* last batch the object was seen in */
+  GArray *cls;                  /* MLClassification of this component */
+} CacheEntry;
+
+static guint
+cache_key_hash (gconstpointer p)
+{
+  const CacheKey *k = p;
+  return (guint) (k->object_id * 2654435761u) ^ k->source_id;
+}
+
+static gboolean
+cache_key_equal (gconstpointer a, gconstpointer b)
+{
+  const CacheKey *x = a, *y = b;
+  return x->source_id == y->source_id && x->object_id == y->object_id;
+}
+
+static void
+cache_entry_free (gpointer p)
+{
+  CacheEntry *e = p;
+  g_array_unref (e->cls);
+  g_free (e);
+}
+
+/* Results still valid for this object: copied onto it. */
+static gboolean
+cache_apply (GstMLInfer *self, MLFrameMeta *f, MLObjectMeta *o)
+{
+  CacheKey key = { f->source_id, o->object_id };
+  CacheEntry *e;
+  gboolean hit = FALSE;
+
+  g_mutex_lock (&self->cache_lock);
+  e = g_hash_table_lookup (self->cache, &key);
+  if (e) {
+    e->seen_batch = self->batch_counter;
+    if (f->frame_num >= e->frame_num &&
+        f->frame_num - e->frame_num < (gint64) self->config.reinfer_interval) {
+      ml_object_meta_clear_classifications (o, self->config.unique_id);
+      for (guint i = 0; i < e->cls->len; i++)
+        ml_object_meta_add_classification (o,
+            &g_array_index (e->cls, MLClassification, i));
+      hit = TRUE;
+    }
+  }
+  g_mutex_unlock (&self->cache_lock);
+  return hit;
+}
+
+static void
+cache_store (GstMLInfer *self, MLFrameMeta *f, MLObjectMeta *o)
+{
+  CacheKey key = { f->source_id, o->object_id };
+  CacheEntry *e;
+
+  g_mutex_lock (&self->cache_lock);
+  e = g_hash_table_lookup (self->cache, &key);
+  if (!e) {
+    e = g_new0 (CacheEntry, 1);
+    e->cls = g_array_new (FALSE, FALSE, sizeof (MLClassification));
+    g_hash_table_insert (self->cache, g_memdup2 (&key, sizeof (key)), e);
+  }
+  e->frame_num = f->frame_num;
+  e->seen_batch = self->batch_counter;
+  g_array_set_size (e->cls, 0);
+  for (guint i = 0; i < ml_object_meta_get_num_classifications (o); i++) {
+    const MLClassification *c = ml_object_meta_get_classification (o, i);
+    if (c->unique_component_id == self->config.unique_id)
+      g_array_append_val (e->cls, *c);
+  }
+  g_mutex_unlock (&self->cache_lock);
+}
+
+static gboolean
+cache_entry_idle (gpointer key, gpointer value, gpointer data)
+{
+  (void) key;
+  return ((CacheEntry *) value)->seen_batch + CACHE_MAX_IDLE <
+      *(guint64 *) data;
+}
 
 /* ------------------------------------------------------------------------ */
 
@@ -64,30 +170,23 @@ load_labels_file (const gchar *path, GError **error)
   return lines;
 }
 
-static const gchar *
-label_for (GstMLInfer *self, gint class_id)
-{
-  if (self->labels && class_id >= 0 &&
-      (guint) class_id < g_strv_length (self->labels))
-    return self->labels[class_id];
-  return NULL;
-}
-
 static void
 release_resources (GstMLInfer *self)
 {
-  g_clear_pointer (&self->backend, ml_infer_backend_free);
+  g_clear_object (&self->backend);
+  g_clear_object (&self->task);
   g_clear_pointer (&self->labels, g_strfreev);
   g_clear_pointer (&self->input_pool, ml_pixel_buffer_pool_unref);
   g_clear_pointer (&self->preprocessor, ml_preprocessor_free);
   for (guint k = 0; k < ML_MAX_BATCH_SIZE; k++) {
-    g_clear_pointer (&self->detections[k], ml_detection_list_free);
     if (self->transfer[k]) {
       VTPixelTransferSessionInvalidate (self->transfer[k]);
       CFRelease (self->transfer[k]);
       self->transfer[k] = NULL;
     }
   }
+  if (self->cache)
+    g_hash_table_remove_all (self->cache);
   ml_infer_config_clear (&self->config);
 }
 
@@ -97,6 +196,7 @@ gst_ml_infer_start (GstBaseTransform *trans)
   GstMLInfer *self = GST_ML_INFER (trans);
   GError *err = NULL;
   GstVideoFormat in_fmt;
+  MLInferInputInfo info;
   gint64 t0 = g_get_monotonic_time ();
 
   if (!self->config_file) {
@@ -107,31 +207,50 @@ gst_ml_infer_start (GstBaseTransform *trans)
   if (!ml_infer_config_load (&self->config, self->config_file, &err))
     goto error;
 
-  self->backend = ml_coreml_backend_new (self->config.model_location,
-      self->config.compute_units, &err);
-  if (!self->backend)
+  if (self->config.process_mode == ML_PROCESS_SECONDARY &&
+      !self->config.metal_scaler) {
+    g_set_error (&err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
+        "process-mode=secondary needs scaler=metal (object crops)");
     goto error;
+  }
 
-  self->parser = ml_infer_get_detector_parser (self->config.parser);
+  /* factories: the config names the classes */
+  self->task = ml_infer_task_new (self->config.network_type, &err);
+  if (!self->task || !ml_infer_task_configure (self->task, self->config.kf,
+          self->config.path, &err))
+    goto error;
+  self->backend = ml_infer_backend_new (self->config.backend, &err);
+  if (!self->backend || !ml_infer_backend_load (self->backend,
+          self->config.model_location, self->config.kf, &err))
+    goto error;
 
   if (self->config.labels_file) {
     self->labels = load_labels_file (self->config.labels_file, &err);
     if (!self->labels)
       goto error;
-  } else if (ml_infer_backend_labels (self->backend)) {
-    self->labels = g_strdupv ((gchar **) ml_infer_backend_labels
+  } else if (ml_infer_backend_get_labels (self->backend)) {
+    self->labels = g_strdupv ((gchar **) ml_infer_backend_get_labels
         (self->backend));
   }
 
+  /* results cache: classifiers on tracked objects */
+  self->use_cache = self->config.process_mode == ML_PROCESS_SECONDARY &&
+      self->config.reinfer_interval > 0 &&
+      g_type_is_a (G_OBJECT_TYPE (self->task), ML_TYPE_CLASSIFIER_TASK);
+  if (self->config.reinfer_interval > 0 && !self->use_cache)
+    GST_WARNING_OBJECT (self, "secondary-reinfer-interval only applies to "
+        "secondary classifiers: ignored");
+
   /* Model input images: the model's size and pixel format. Core ML takes
    * BGRA for RGB image inputs and converts itself. */
-  in_fmt = ml_video_format_from_cv (ml_infer_backend_input_format
-      (self->backend));
+  ml_infer_backend_get_input_info (self->backend, &info);
+  self->in_width = info.width;
+  self->in_height = info.height;
+  in_fmt = ml_video_format_from_cv (info.pixel_format);
   if (in_fmt == GST_VIDEO_FORMAT_UNKNOWN)
     in_fmt = GST_VIDEO_FORMAT_BGRA;
-  self->input_pool = ml_pixel_buffer_pool_new (ml_infer_backend_input_width
-      (self->backend), ml_infer_backend_input_height (self->backend), in_fmt,
-      ML_MAX_BATCH_SIZE);
+  self->input_pool = ml_pixel_buffer_pool_new (info.width, info.height,
+      in_fmt, ML_MAX_BATCH_SIZE);
   if (!self->input_pool) {
     g_set_error (&err, GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_FAILED,
         "cannot allocate %s input images", gst_video_format_to_string (in_fmt));
@@ -155,19 +274,21 @@ gst_ml_infer_start (GstBaseTransform *trans)
         kVTPixelTransferPropertyKey_ScalingMode,
         self->config.letterbox ? kVTScalingMode_Letterbox :
         kVTScalingMode_Normal);
-    self->detections[k] = ml_detection_list_new ();
   }
   self->batch_counter = 0;
   self->warned_no_meta = FALSE;
+  self->warned_task = 0;
 
-  GST_INFO_OBJECT (self, "ready in %.2f s: %s, parser=%s, %u labels",
+  GST_INFO_OBJECT (self, "ready in %.2f s: %s (%s, %s, %s), %u labels",
       (g_get_monotonic_time () - t0) / 1e6, self->config.model_location,
-      self->config.parser, self->labels ? g_strv_length (self->labels) : 0);
+      self->config.backend, self->config.network_type,
+      self->config.process_mode == ML_PROCESS_PRIMARY ? "primary" :
+      "secondary", self->labels ? g_strv_length (self->labels) : 0);
   return TRUE;
 
 error:
-  GST_ELEMENT_ERROR (self, RESOURCE, SETTINGS, (NULL), ("%s",
-          err ? err->message : "unknown error"));
+  GST_ELEMENT_ERROR (self, RESOURCE, SETTINGS, (NULL), ("%s: %s",
+          self->config_file, err ? err->message : "unknown error"));
   g_clear_error (&err);
   release_resources (self);
   return FALSE;
@@ -185,57 +306,43 @@ gst_ml_infer_stop (GstBaseTransform *trans)
 typedef struct {
   GstMLInfer *self;
   MLFrameMeta *frame;
-  MLNetworkInfo net;
-  MLDetectionList *detections;
+  MLObjectMeta *objects[CROP_BATCH];    /* NULL: whole frame */
+  MLNetworkInfo net[CROP_BATCH];
 } OutputCtx;
 
-/* Backend callback: tensors of one frame -> objects on that frame.
- * Runs on a GCD worker; each frame is touched by exactly one worker and
- * the object pool is thread-safe. */
+/* Backend callback: outputs of input `index` -> task. Runs on a GCD
+ * worker; each frame is touched by exactly one worker and the object pool
+ * is thread-safe. */
 static void
 on_output (guint index, const MLTensor *tensors, guint n_tensors,
     gpointer user_data)
 {
   OutputCtx *ctx = user_data;
   GstMLInfer *self = ctx->self;
-  MLFrameMeta *frame = ctx->frame;
+  MLObjectMeta *o = ctx->objects[index];
+  MLInferTaskInput in = { ctx->frame, o, &ctx->net[index],
+    self->config.unique_id, (const gchar * const *) self->labels
+  };
+  GError *err = NULL;
 
-  (void) index;
-  ml_detection_list_clear (ctx->detections);
-  if (!self->parser (tensors, n_tensors, &ctx->net, &self->config.detector,
-          ctx->detections)) {
-    GST_WARNING_OBJECT (self, "parser '%s' rejected the model output",
-        self->config.parser);
+  if (o)                        /* re-inferred: replace, do not append */
+    ml_object_meta_clear_classifications (o, self->config.unique_id);
+  if (!ml_infer_task_process (self->task, tensors, n_tensors, &in, &err)) {
+    if (g_atomic_int_compare_and_exchange (&self->warned_task, 0, 1))
+      GST_ELEMENT_WARNING (self, STREAM, DECODE, (NULL), ("%s: %s",
+              self->config.network_type, err ? err->message : "failed"));
+    g_clear_error (&err);
     return;
   }
-
-  for (guint i = 0; i < ml_detection_list_len (ctx->detections); i++) {
-    const MLDetection *d = ml_detection_list_get (ctx->detections, i);
-    MLObjectMeta *o;
-    MLRect r;
-
-    if (!ml_infer_config_keeps_class (&self->config, d->class_id))
-      continue;
-    r = ml_network_info_to_frame (&ctx->net, &d->rect);
-    if (r.width <= 0.0f || r.height <= 0.0f)
-      continue;
-
-    o = ml_batch_meta_acquire_object (frame->batch);
-    o->unique_component_id = self->config.unique_id;
-    o->class_id = d->class_id;
-    o->confidence = d->confidence;
-    o->rect = r;
-    o->detector_rect = r;
-    ml_object_meta_set_label (o, label_for (self, d->class_id));
-    ml_frame_meta_add_object (frame, o);
-  }
-  frame->infer_done = TRUE;
+  if (o && self->use_cache && o->object_id != ML_UNTRACKED_OBJECT_ID)
+    cache_store (self, ctx->frame, o);
 }
 
 typedef struct {
   GstMLInfer *self;
   GstBuffer *buf;
   MLFrameMeta *frames[ML_MAX_BATCH_SIZE];
+  gboolean cache_only;          /* batch skipped by interval */
   gchar *error;                 /* first failure (set once, atomically) */
 } BatchJob;
 
@@ -246,8 +353,58 @@ job_fail (BatchJob *job, gchar *msg)
     g_free (msg);
 }
 
-/* One frame: scale -> predict -> parse. Slot k owns transfer[k] and
- * detections[k]. */
+/* Scale up to CROP_BATCH regions of src into model inputs and run them. */
+static gboolean
+run_inputs (GstMLInfer *self, guint k, CVPixelBufferRef src, OutputCtx *ctx,
+    const MLRect *rois, guint n, gchar **error)
+{
+  GstMemory *mem[CROP_BATCH] = { NULL };
+  CVPixelBufferRef inputs[CROP_BATCH];
+  GError *err = NULL;
+  gboolean ok = FALSE;
+
+  for (guint j = 0; j < n; j++) {
+    mem[j] = ml_pixel_buffer_pool_acquire (self->input_pool);
+    if (!mem[j]) {
+      *error = g_strdup ("cannot get a model input image");
+      goto out;
+    }
+    inputs[j] = ml_pixel_buffer_memory_get_pixel_buffer (mem[j]);
+    ml_network_info_init (&ctx->net[j], self->in_width, self->in_height,
+        &rois[j], self->config.letterbox);
+
+    if (self->preprocessor) {
+      if (!ml_preprocessor_run (self->preprocessor, src, inputs[j],
+              &ctx->net[j], self->config.pad_value, &err)) {
+        *error = g_strdup (err->message);
+        g_clear_error (&err);
+        goto out;
+      }
+    } else {
+      if (VTPixelTransferSessionTransferImage (self->transfer[k], src,
+              inputs[j]) != noErr) {
+        *error = g_strdup ("preprocessing (VTPixelTransfer) failed");
+        goto out;
+      }
+    }
+  }
+
+  if (!ml_infer_backend_predict (self->backend, inputs, n, on_output, ctx,
+          &err)) {
+    *error = g_strdup (err->message);
+    g_clear_error (&err);
+    goto out;
+  }
+  ok = TRUE;
+out:
+  for (guint j = 0; j < n; j++)
+    if (mem[j])
+      gst_memory_unref (mem[j]);
+  return ok;
+}
+
+/* One frame: choose the inputs, then scale -> predict -> task. Slot k owns
+ * transfer[k]. */
 static void
 process_frame (void *data, size_t k)
 {
@@ -255,46 +412,54 @@ process_frame (void *data, size_t k)
   GstMLInfer *self = job->self;
   MLFrameMeta *f = job->frames[k];
   CVPixelBufferRef src = ml_buffer_peek_pixel_buffer (job->buf, f->batch_id);
-  CVPixelBufferRef input;
-  GstMemory *mem;
-  OutputCtx ctx = { self, f, {0}, self->detections[k] };
-  MLRect roi;
-  GError *err = NULL;
+  gfloat fw = CVPixelBufferGetWidth (src), fh = CVPixelBufferGetHeight (src);
+  OutputCtx ctx = { self, f, {NULL}, {{0}} };
+  MLRect rois[CROP_BATCH];
+  gchar *error = NULL;
+  guint n_obj, m = 0;
 
-  mem = ml_pixel_buffer_pool_acquire (self->input_pool);
-  if (!mem) {
-    job_fail (job, g_strdup ("cannot get a model input image"));
+  if (self->config.process_mode == ML_PROCESS_PRIMARY) {
+    rois[0] = (MLRect) { 0, 0, fw, fh };
+    if (!run_inputs (self, k, src, &ctx, rois, 1, &error))
+      job_fail (job, error);
+    else
+      f->infer_done = TRUE;
     return;
   }
-  input = ml_pixel_buffer_memory_get_pixel_buffer (mem);
 
-  roi = (MLRect) {
-  0, 0, CVPixelBufferGetWidth (src), CVPixelBufferGetHeight (src)};
-  ml_network_info_init (&ctx.net, ml_infer_backend_input_width
-      (self->backend), ml_infer_backend_input_height (self->backend), &roi,
-      self->config.letterbox);
+  /* secondary: the objects present now (a secondary detector adds
+   * children while we go) */
+  n_obj = ml_frame_meta_get_num_objects (f);
+  for (guint i = 0; i < n_obj; i++) {
+    MLObjectMeta *o = ml_frame_meta_get_object (f, i);
+    gfloat x0, y0, x1, y1;
 
-  if (self->preprocessor) {
-    if (!ml_preprocessor_run (self->preprocessor, src, input, &ctx.net,
-            self->config.pad_value, &err)) {
-      job_fail (job, g_strdup (err->message));
-      g_clear_error (&err);
-      gst_memory_unref (mem);
-      return;
+    if (!ml_infer_config_wants_object (&self->config, o))
+      continue;
+    if (self->use_cache && o->object_id != ML_UNTRACKED_OBJECT_ID &&
+        cache_apply (self, f, o))
+      continue;
+    if (job->cache_only)
+      continue;
+
+    x0 = CLAMP (o->rect.left, 0.0f, fw);
+    y0 = CLAMP (o->rect.top, 0.0f, fh);
+    x1 = CLAMP (o->rect.left + o->rect.width, 0.0f, fw);
+    y1 = CLAMP (o->rect.top + o->rect.height, 0.0f, fh);
+    if (x1 - x0 < 1.0f || y1 - y0 < 1.0f)
+      continue;
+    rois[m] = (MLRect) { x0, y0, x1 - x0, y1 - y0 };
+    ctx.objects[m++] = o;
+    if (m == CROP_BATCH) {
+      if (!run_inputs (self, k, src, &ctx, rois, m, &error)) {
+        job_fail (job, error);
+        return;
+      }
+      m = 0;
     }
-  } else if (VTPixelTransferSessionTransferImage (self->transfer[k], src,
-          input) != noErr) {
-    job_fail (job, g_strdup ("preprocessing (VTPixelTransfer) failed"));
-    gst_memory_unref (mem);
-    return;
   }
-
-  if (!ml_infer_backend_predict (self->backend, &input, 1, on_output, &ctx,
-          &err)) {
-    job_fail (job, g_strdup (err->message));
-    g_clear_error (&err);
-  }
-  gst_memory_unref (mem);
+  if (m && !run_inputs (self, k, src, &ctx, rois, m, &error))
+    job_fail (job, error);
 }
 
 static GstFlowReturn
@@ -304,7 +469,8 @@ gst_ml_infer_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
   MLBatchMeta *batch = ml_buffer_get_batch_meta (buf);
   guint interval = self->interval_override >= 0 ?
       (guint) self->interval_override : self->config.interval;
-  BatchJob job = { self, buf, {NULL}, NULL };
+  BatchJob job = { self, buf, {NULL}, FALSE, NULL };
+  guint64 counter;
   guint n = 0;
 
   if (!batch) {
@@ -316,9 +482,20 @@ gst_ml_infer_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
     return GST_FLOW_OK;
   }
 
-  /* interval N: infer one batch, skip the next N. */
-  if (interval && (self->batch_counter++ % (interval + 1)) != 0)
-    return GST_FLOW_OK;
+  /* interval N: infer one batch, skip the next N (cached classifier
+   * results are still attached on skipped batches). */
+  counter = self->batch_counter++;
+  if (interval && (counter % (interval + 1)) != 0) {
+    if (!self->use_cache)
+      return GST_FLOW_OK;
+    job.cache_only = TRUE;
+  }
+
+  if (self->use_cache && counter % 256 == 0) {
+    g_mutex_lock (&self->cache_lock);
+    g_hash_table_foreach_remove (self->cache, cache_entry_idle, &counter);
+    g_mutex_unlock (&self->cache_lock);
+  }
 
   for (guint i = 0; i < ml_batch_meta_get_num_frames (batch) &&
       n < ML_MAX_BATCH_SIZE; i++) {
@@ -385,6 +562,8 @@ gst_ml_infer_finalize (GObject *object)
   GstMLInfer *self = GST_ML_INFER (object);
 
   release_resources (self);
+  g_hash_table_destroy (self->cache);
+  g_mutex_clear (&self->cache_lock);
   g_free (self->config_file);
   G_OBJECT_CLASS (gst_ml_infer_parent_class)->finalize (object);
 }
@@ -419,7 +598,8 @@ gst_ml_infer_class_init (GstMLInferClass *klass)
   gst_element_class_add_static_pad_template (element_class, &src_template);
   gst_element_class_set_static_metadata (element_class,
       "MLStream inference", "Filter/Analyzer/Video",
-      "Runs a Core ML model on batched frames (like nvinfer)", "MLStream");
+      "Runs a model on batched frames or on their objects: detector, "
+      "classifier or registered task (like nvinfer)", "MLStream");
 
   trans_class->passthrough_on_same_caps = FALSE;
   trans_class->start = GST_DEBUG_FUNCPTR (gst_ml_infer_start);
@@ -431,5 +611,8 @@ static void
 gst_ml_infer_init (GstMLInfer *self)
 {
   self->interval_override = -1;
+  g_mutex_init (&self->cache_lock);
+  self->cache = g_hash_table_new_full (cache_key_hash, cache_key_equal,
+      g_free, cache_entry_free);
   gst_base_transform_set_in_place (GST_BASE_TRANSFORM (self), TRUE);
 }

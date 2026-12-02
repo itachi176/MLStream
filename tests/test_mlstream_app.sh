@@ -111,6 +111,34 @@ elif grep -q "algorithm=deepsort: expected bytetrack, sort or iou" <<< "$out"; t
   ok "bad tracker algorithm"
 else fail "bad tracker algorithm: $out"; fi
 
+# ---- [secondary-gieN] after the tracker, in order -----------------------------
+touch "$TMP/p.ini" "$TMP/s1.ini" "$TMP/s0.ini"
+cat > "$TMP/sgie.ini" <<EOF
+[source0]
+uri=clip.mp4
+[primary-gie]
+config-file=p.ini
+[tracker]
+[secondary-gie1]
+config-file=s1.ini
+[secondary-gie0]
+config-file=s0.ini
+operate-on-gie-id=1
+[sink0]
+type=fakesink
+EOF
+out=$("$APP" -c "$TMP/sgie.ini" --dry-run 2>&1)
+if grep -q 'mltracker name=tracker ! mlinfer name=sgie0 config-file="[^"]*/s0.ini" ! mlinfer name=sgie1 config-file="[^"]*/s1.ini" ! queue' <<< "$out" &&
+   grep -q "\[secondary-gie0\] operate-on-gie-id: unknown key" <<< "$out"; then
+  ok "secondary-gie groups"
+else fail "secondary-gie groups: $out"; fi
+sed -i '' 's/^config-file=s1.ini$//' "$TMP/sgie.ini"
+if out=$("$APP" -c "$TMP/sgie.ini" --dry-run 2>&1); then
+  fail "secondary-gie without config-file accepted"
+elif grep -q "\[secondary-gie1\] needs config-file" <<< "$out"; then
+  ok "secondary-gie without config-file"
+else fail "secondary-gie without config-file: $out"; fi
+
 # ---- run to EOS: 2 sources, fakesink + file through a tee -------------------
 cat > "$TMP/run.ini" <<EOF
 [application]

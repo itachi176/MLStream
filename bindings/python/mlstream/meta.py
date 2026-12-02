@@ -10,6 +10,8 @@ batch of a buffer and walk frames and objects.
         for frame in batch.frames:
             for obj in frame.objects:
                 print(frame.source_id, obj.label, obj.confidence, obj.box)
+                for c in obj.classifications:      # secondary classifiers
+                    print("   ", c["label"], c["confidence"])
         return Gst.PadProbeReturn.OK
 
 Views (BatchMeta, FrameMeta, ObjectMeta) point into the buffer's metadata
@@ -77,6 +79,21 @@ class _BatchMeta(C.Structure):
                 ("_frames", C.c_void_p)]
 
 
+class _Classification(C.Structure):
+    _fields_ = [
+        ("unique_component_id", C.c_int),
+        ("class_id", C.c_int),
+        ("confidence", C.c_float),
+        ("label", C.c_char * MAX_LABEL_SIZE),
+    ]
+
+    def to_dict(self):
+        return {"component_id": self.unique_component_id,
+                "class_id": self.class_id,
+                "label": self.label.decode("utf-8", "replace"),
+                "confidence": round(self.confidence, 4)}
+
+
 _lib = meta_lib()
 
 
@@ -102,6 +119,17 @@ _remove_object = _fn("ml_frame_meta_remove_object", None, C.POINTER(_FrameMeta),
                      C.POINTER(_ObjectMeta))
 _set_label = _fn("ml_object_meta_set_label", None, C.POINTER(_ObjectMeta),
                  C.c_char_p)
+_obj_num_cls = _fn("ml_object_meta_get_num_classifications", C.c_uint,
+                   C.POINTER(_ObjectMeta))
+_obj_get_cls = _fn("ml_object_meta_get_classification",
+                   C.POINTER(_Classification), C.POINTER(_ObjectMeta), C.c_uint)
+_obj_add_cls = _fn("ml_object_meta_add_classification", None,
+                   C.POINTER(_ObjectMeta), C.POINTER(_Classification))
+_frame_num_cls = _fn("ml_frame_meta_get_num_classifications", C.c_uint,
+                     C.POINTER(_FrameMeta))
+_frame_get_cls = _fn("ml_frame_meta_get_classification",
+                     C.POINTER(_Classification), C.POINTER(_FrameMeta),
+                     C.c_uint)
 _abi_sizes = _fn("ml_meta_abi_sizes", None, C.POINTER(C.c_size_t),
                  C.POINTER(C.c_size_t), C.POINTER(C.c_size_t))
 
@@ -173,11 +201,26 @@ class ObjectMeta:
         r.rect = Rect(*v)
         r.detector_rect = Rect(*v)
 
+    @property
+    def classifications(self):
+        """Secondary classifier results: [{"label", "confidence",
+        "class_id", "component_id"}]."""
+        return [_obj_get_cls(self._p, i).contents.to_dict()
+                for i in range(_obj_num_cls(self._p))]
+
+    def add_classification(self, label, confidence=1.0, class_id=-1,
+                           component_id=-1):
+        """Attach a classifier result (e.g. from a model run in Python)."""
+        c = _Classification(component_id, class_id, confidence,
+                            label.encode("utf-8")[:MAX_LABEL_SIZE - 1])
+        _obj_add_cls(self._p, C.byref(c))
+
     def to_dict(self):
         return {"class_id": self.class_id, "label": self.label,
                 "confidence": round(self.confidence, 4),
                 "object_id": self.object_id,
-                "box": [round(x, 1) for x in self.box]}
+                "box": [round(x, 1) for x in self.box],
+                "classifications": self.classifications}
 
     def __repr__(self):
         l, t, w, h = self.box
@@ -226,11 +269,18 @@ class FrameMeta:
     def remove_object(self, obj):
         _remove_object(self._p, obj._p)
 
+    @property
+    def classifications(self):
+        """Primary classifier results on the whole frame."""
+        return [_frame_get_cls(self._p, i).contents.to_dict()
+                for i in range(_frame_num_cls(self._p))]
+
     def to_dict(self):
         return {"source_id": self.source_id, "frame_num": self.frame_num,
                 "pts": self.pts, "width": self.width, "height": self.height,
                 "infer_done": self.infer_done,
-                "objects": [o.to_dict() for o in self.objects]}
+                "objects": [o.to_dict() for o in self.objects],
+                "classifications": self.classifications}
 
     def __repr__(self):
         return (f"<FrameMeta src={self.source_id} #{self.frame_num} "

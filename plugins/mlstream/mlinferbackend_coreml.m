@@ -1,46 +1,73 @@
 /*
- * Core ML backend: MLModel + predictionsFromBatch, outputs exposed as
- * MLTensor views (no copies) while the caller's callback runs.
+ * Core ML backend (MLInferBackend subclass "coreml"): MLModel +
+ * predictionsFromBatch, outputs exposed as MLTensor views (no copies) while
+ * the caller's callback runs.
+ *
+ * Outputs: multi-arrays are given as they are. Classifier models (Create
+ * ML, Ultralytics -cls, coremltools ClassifierConfig) output a
+ * class -> probability dictionary instead (plus the top label as a string):
+ * the dictionary becomes a float32 [C] tensor in the order of the model's
+ * class labels, which are also the backend's labels; string outputs are
+ * skipped.
+ *
+ * [model] keys read here: compute-units = all | ane | gpu | cpu.
  */
 #import <CoreML/CoreML.h>
 #import <Foundation/Foundation.h>
 
-#include "mlinferbackend.h"
+#include "mlinferbackend_coreml.h"
 
 #include <gst/gst.h>
 
 GST_DEBUG_CATEGORY_STATIC (ml_coreml_debug);
 #define GST_CAT_DEFAULT ml_coreml_debug
 
-struct _MLInferBackend {
+typedef struct {
+  gchar *name;
+  gboolean is_dict;             /* class -> probability dictionary */
+} Output;
+
+typedef struct {
+  MLInferBackend parent;
   void *model;                  /* MLModel *, +1 */
   void *compiled_url;           /* NSURL * of a temp .mlmodelc we own, or NULL */
+  void *class_index;            /* NSDictionary label -> NSNumber index, +1 */
   gchar *input_name;
   guint width, height;
   OSType format;
-  GPtrArray *output_names;      /* gchar*, model output order (sorted) */
+  GArray *outputs;              /* Output, model output order (sorted) */
   gchar **labels;
-};
+} MLCoreMLBackend;
+
+typedef struct {
+  MLInferBackendClass parent_class;
+} MLCoreMLBackendClass;
+
+G_DEFINE_TYPE (MLCoreMLBackend, ml_coreml_backend, ML_TYPE_INFER_BACKEND);
 
 #define MODEL(b) ((__bridge MLModel *) (b)->model)
 
 static void
 set_error (GError **error, const gchar *what, NSError *e)
 {
-  g_set_error (error, GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_FAILED, "%s: %s", what,
-      e ? e.localizedDescription.UTF8String : "unknown error");
+  g_set_error (error, GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_FAILED, "%s: %s",
+      what, e ? e.localizedDescription.UTF8String : "unknown error");
 }
 
-static MLComputeUnits
-compute_units_from_string (const gchar *s)
+static gboolean
+compute_units_from_string (const gchar *s, MLComputeUnits *out)
 {
-  if (g_strcmp0 (s, "cpu") == 0)
-    return MLComputeUnitsCPUOnly;
-  if (g_strcmp0 (s, "gpu") == 0)
-    return MLComputeUnitsCPUAndGPU;
-  if (g_strcmp0 (s, "ane") == 0)
-    return MLComputeUnitsCPUAndNeuralEngine;
-  return MLComputeUnitsAll;
+  if (!s || g_str_equal (s, "all"))
+    *out = MLComputeUnitsAll;
+  else if (g_str_equal (s, "cpu"))
+    *out = MLComputeUnitsCPUOnly;
+  else if (g_str_equal (s, "gpu"))
+    *out = MLComputeUnitsCPUAndGPU;
+  else if (g_str_equal (s, "ane"))
+    *out = MLComputeUnitsCPUAndNeuralEngine;
+  else
+    return FALSE;
+  return TRUE;
 }
 
 /* Ultralytics stores names as "{0: 'person', 1: 'bicycle', ...}". */
@@ -77,50 +104,77 @@ labels_from_metadata (MLModel *model)
   return (gchar **) g_ptr_array_free (out, FALSE);
 }
 
-MLInferBackend *
-ml_coreml_backend_new (const gchar *model_path, const gchar *compute_units,
+/* Classifier models: labels in classLabels order, and label -> index for
+ * turning the probability dictionary into a tensor. */
+static gchar **
+labels_from_classifier (MLModel *model, NSDictionary **index)
+{
+  NSArray *cls = model.modelDescription.classLabels;
+  NSMutableDictionary *idx;
+  GPtrArray *out;
+
+  if (cls.count == 0)
+    return NULL;
+  idx = [NSMutableDictionary dictionaryWithCapacity:cls.count];
+  out = g_ptr_array_new ();
+  for (NSUInteger i = 0; i < cls.count; i++) {
+    idx[cls[i]] = @(i);
+    g_ptr_array_add (out, g_strdup ([cls[i] description].UTF8String));
+  }
+  g_ptr_array_add (out, NULL);
+  *index = idx;
+  return (gchar **) g_ptr_array_free (out, FALSE);
+}
+
+static gboolean
+coreml_load (MLInferBackend *backend, const gchar *model_path, GKeyFile *kf,
     GError **error)
 {
-  static gsize init = 0;
-  if (g_once_init_enter (&init)) {
-    GST_DEBUG_CATEGORY_INIT (ml_coreml_debug, "mlcoreml", 0,
-        "MLStream Core ML backend");
-    g_once_init_leave (&init, 1);
+  MLCoreMLBackend *b = (MLCoreMLBackend *) backend;
+  gchar *units = kf ? g_key_file_get_string (kf, "model", "compute-units",
+      NULL) : NULL;
+  MLComputeUnits cu;
+
+  if (units)
+    g_strstrip (units);
+  if (!compute_units_from_string (units, &cu)) {
+    g_set_error (error, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
+        "compute-units must be all|ane|gpu|cpu");
+    g_free (units);
+    return FALSE;
   }
 
   @autoreleasepool {
     NSURL *url = [NSURL fileURLWithPath:@(model_path)];
     NSURL *compiled = nil, *load_url = url;
     NSError *e = nil;
+    NSDictionary *index = nil;
 
     if (![url.pathExtension isEqualToString:@"mlmodelc"]) {
       gint64 t0 = g_get_monotonic_time ();
       compiled = [MLModel compileModelAtURL:url error:&e];
       if (!compiled) {
         set_error (error, "compile model", e);
-        return NULL;
+        g_free (units);
+        return FALSE;
       }
       GST_INFO ("compiled %s in %.2f s", model_path,
           (g_get_monotonic_time () - t0) / 1e6);
       load_url = compiled;
+      b->compiled_url = (void *) CFBridgingRetain (compiled);
     }
 
     MLModelConfiguration *cfg = [MLModelConfiguration new];
-    cfg.computeUnits = compute_units_from_string (compute_units);
+    cfg.computeUnits = cu;
     MLModel *model = [MLModel modelWithContentsOfURL:load_url
                                        configuration:cfg
                                                error:&e];
     if (!model) {
       set_error (error, "load model", e);
-      if (compiled)
-        [[NSFileManager defaultManager] removeItemAtURL:compiled error:nil];
-      return NULL;
+      g_free (units);
+      return FALSE;
     }
-
-    MLInferBackend *b = g_new0 (MLInferBackend, 1);
     b->model = (void *) CFBridgingRetain (model);
-    b->compiled_url = compiled ? (void *) CFBridgingRetain (compiled) : NULL;
-    b->output_names = g_ptr_array_new_with_free_func (g_free);
 
     for (NSString *name in model.modelDescription.inputDescriptionsByName) {
       MLFeatureDescription *d =
@@ -137,65 +191,58 @@ ml_coreml_backend_new (const gchar *model_path, const gchar *compute_units,
       g_set_error (error, GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_SETTINGS,
           "%s: no image input (multi-array inputs not supported yet)",
           model_path);
-      ml_infer_backend_free (b);
-      return NULL;
+      g_free (units);
+      return FALSE;
     }
 
-    NSArray *outs = [model.modelDescription.outputDescriptionsByName.allKeys
-        sortedArrayUsingSelector:@selector (compare:)];
-    for (NSString *name in outs)
-      g_ptr_array_add (b->output_names, g_strdup (name.UTF8String));
+    b->labels = labels_from_classifier (model, &index);
+    if (b->labels)
+      b->class_index = (void *) CFBridgingRetain (index);
+    else
+      b->labels = labels_from_metadata (model);
 
-    b->labels = labels_from_metadata (model);
+    NSDictionary *outs = model.modelDescription.outputDescriptionsByName;
+    for (NSString *name in [outs.allKeys
+            sortedArrayUsingSelector:@selector (compare:)]) {
+      MLFeatureDescription *fd = outs[name];
+      MLFeatureType t = fd.type;
+      Output o = { NULL, t == MLFeatureTypeDictionary };
+      if (t != MLFeatureTypeMultiArray &&
+          !(o.is_dict && b->class_index))
+        continue;               /* e.g. the classifier's top label string */
+      o.name = g_strdup (name.UTF8String);
+      g_array_append_val (b->outputs, o);
+    }
+    if (b->outputs->len == 0) {
+      g_set_error (error, GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_SETTINGS,
+          "%s: no multi-array or class probability output", model_path);
+      g_free (units);
+      return FALSE;
+    }
 
     GST_INFO ("model %s: input '%s' %ux%u, %u output(s), %u labels, "
-        "compute-units=%s", model_path, b->input_name, b->width, b->height,
-        b->output_names->len, b->labels ? g_strv_length (b->labels) : 0,
-        compute_units);
-    return b;
+        "compute-units=%s%s", model_path, b->input_name, b->width, b->height,
+        b->outputs->len, b->labels ? g_strv_length (b->labels) : 0,
+        units ? units : "all", b->class_index ? ", classifier" : "");
   }
+  g_free (units);
+  return TRUE;
 }
 
-void
-ml_infer_backend_free (MLInferBackend *b)
+static void
+coreml_get_input_info (MLInferBackend *backend, MLInferInputInfo *info)
 {
-  if (!b)
-    return;
-  if (b->model)
-    CFBridgingRelease (b->model);
-  if (b->compiled_url) {
-    NSURL *u = CFBridgingRelease (b->compiled_url);
-    [[NSFileManager defaultManager] removeItemAtURL:u error:nil];
-  }
-  g_free (b->input_name);
-  if (b->output_names)
-    g_ptr_array_free (b->output_names, TRUE);
-  g_strfreev (b->labels);
-  g_free (b);
+  MLCoreMLBackend *b = (MLCoreMLBackend *) backend;
+
+  info->width = b->width;
+  info->height = b->height;
+  info->pixel_format = b->format;
 }
 
-guint
-ml_infer_backend_input_width (MLInferBackend *b)
+static const gchar *const *
+coreml_get_labels (MLInferBackend *backend)
 {
-  return b->width;
-}
-
-guint
-ml_infer_backend_input_height (MLInferBackend *b)
-{
-  return b->height;
-}
-
-OSType
-ml_infer_backend_input_format (MLInferBackend *b)
-{
-  return b->format;
-}
-
-const gchar *const *
-ml_infer_backend_labels (MLInferBackend *b)
-{
-  return (const gchar * const *) b->labels;
+  return (const gchar * const *) ((MLCoreMLBackend *) backend)->labels;
 }
 
 static gboolean
@@ -229,29 +276,40 @@ fill_tensor (MLMultiArray *a, const void *bytes, const gchar *name,
   return TRUE;
 }
 
-/* Keep every output's bytes valid at once by nesting getBytesWithHandler. */
+/* Keep every multi-array's bytes valid at once by nesting
+ * getBytesWithHandler; dictionary outputs are already in `tensors`. */
 static void
-with_tensors (NSArray<MLMultiArray *> *arrays, GPtrArray *names, NSUInteger i,
+with_tensors (NSArray *values, GArray *outputs, NSUInteger i,
     MLTensor *tensors, BOOL *ok, void (^body) (void))
 {
-  if (i == arrays.count) {
+  if (i == values.count) {
     body ();
     return;
   }
-  [arrays[i] getBytesWithHandler:^(const void *bytes, NSInteger size) {
+  if (g_array_index (outputs, Output, i).is_dict) {
+    with_tensors (values, outputs, i + 1, tensors, ok, body);
+    return;
+  }
+  MLMultiArray *a = values[i];
+  [a getBytesWithHandler:^(const void *bytes, NSInteger size) {
     (void) size;
-    if (!fill_tensor (arrays[i], bytes, names->pdata[i], &tensors[i])) {
+    if (!fill_tensor (a, bytes, g_array_index (outputs, Output, i).name,
+            &tensors[i])) {
       *ok = NO;
       return;
     }
-    with_tensors (arrays, names, i + 1, tensors, ok, body);
+    with_tensors (values, outputs, i + 1, tensors, ok, body);
   }];
 }
 
-gboolean
-ml_infer_backend_predict (MLInferBackend *b, const CVPixelBufferRef *inputs,
+static gboolean
+coreml_predict (MLInferBackend *backend, const CVPixelBufferRef *inputs,
     guint n, MLInferOutputFunc func, gpointer user_data, GError **error)
 {
+  MLCoreMLBackend *b = (MLCoreMLBackend *) backend;
+  NSDictionary *class_index = (__bridge NSDictionary *) b->class_index;
+  guint n_cls = b->labels ? g_strv_length (b->labels) : 0;
+
   @autoreleasepool {
     NSMutableArray *providers = [NSMutableArray arrayWithCapacity:n];
     NSString *input = @(b->input_name);
@@ -277,35 +335,106 @@ ml_infer_backend_predict (MLInferBackend *b, const CVPixelBufferRef *inputs,
       return FALSE;
     }
 
-    guint n_out = b->output_names->len;
+    guint n_out = b->outputs->len;
     MLTensor *tensors = g_newa (MLTensor, n_out);
+    gfloat *probs = n_cls ? g_new (gfloat, n_cls) : NULL;
 
     for (NSInteger i = 0; i < results.count; i++) {
       id<MLFeatureProvider> fp = [results featuresAtIndex:i];
-      NSMutableArray<MLMultiArray *> *arrays = [NSMutableArray array];
+      NSMutableArray *values = [NSMutableArray arrayWithCapacity:n_out];
 
       for (guint k = 0; k < n_out; k++) {
-        MLMultiArray *a = [fp featureValueForName:@(
-                (const char *) b->output_names->pdata[k])].multiArrayValue;
-        if (!a) {
+        const Output *o = &g_array_index (b->outputs, Output, k);
+        MLFeatureValue *fv = [fp featureValueForName:@(o->name)];
+
+        if (o->is_dict) {
+          MLTensor *t = &tensors[k];
+          memset (probs, 0, n_cls * sizeof (gfloat));
+          [fv.dictionaryValue enumerateKeysAndObjectsUsingBlock:^(id key,
+                  NSNumber *val, BOOL *stop) {
+            (void) stop;
+            NSNumber *idx = class_index[key];
+            if (idx && idx.unsignedIntValue < n_cls)
+              probs[idx.unsignedIntValue] = val.floatValue;
+          }];
+          memset (t, 0, sizeof (*t));
+          t->name = o->name;
+          t->dtype = ML_TENSOR_FLOAT32;
+          t->ndims = 1;
+          t->shape[0] = n_cls;
+          t->strides[0] = 1;
+          t->data = probs;
+          [values addObject:[NSNull null]];
+          continue;
+        }
+        if (!fv.multiArrayValue) {
           g_set_error (error, GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_SETTINGS,
-              "output '%s' is not a multi-array",
-              (const char *) b->output_names->pdata[k]);
+              "output '%s' is not a multi-array", o->name);
+          g_free (probs);
           return FALSE;
         }
-        [arrays addObject:a];
+        [values addObject:fv.multiArrayValue];
       }
 
       __block BOOL ok = YES;
-      with_tensors (arrays, b->output_names, 0, tensors, &ok, ^{
+      with_tensors (values, b->outputs, 0, tensors, &ok, ^{
         func ((guint) i, tensors, n_out, user_data);
       });
       if (!ok) {
         g_set_error (error, GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_SETTINGS,
             "unsupported output data type");
+        g_free (probs);
         return FALSE;
       }
     }
+    g_free (probs);
     return TRUE;
   }
+}
+
+static void
+coreml_finalize (GObject *obj)
+{
+  MLCoreMLBackend *b = (MLCoreMLBackend *) obj;
+
+  if (b->model)
+    CFBridgingRelease (b->model);
+  if (b->class_index)
+    CFBridgingRelease (b->class_index);
+  if (b->compiled_url) {
+    NSURL *u = CFBridgingRelease (b->compiled_url);
+    [[NSFileManager defaultManager] removeItemAtURL:u error:nil];
+  }
+  g_free (b->input_name);
+  for (guint i = 0; i < b->outputs->len; i++)
+    g_free (g_array_index (b->outputs, Output, i).name);
+  g_array_unref (b->outputs);
+  g_strfreev (b->labels);
+  G_OBJECT_CLASS (ml_coreml_backend_parent_class)->finalize (obj);
+}
+
+static void
+ml_coreml_backend_class_init (MLCoreMLBackendClass *klass)
+{
+  MLInferBackendClass *bc = (MLInferBackendClass *) klass;
+
+  G_OBJECT_CLASS (klass)->finalize = coreml_finalize;
+  bc->load = coreml_load;
+  bc->get_input_info = coreml_get_input_info;
+  bc->get_labels = coreml_get_labels;
+  bc->predict = coreml_predict;
+  GST_DEBUG_CATEGORY_INIT (ml_coreml_debug, "mlcoreml", 0,
+      "MLStream Core ML backend");
+}
+
+static void
+ml_coreml_backend_init (MLCoreMLBackend *b)
+{
+  b->outputs = g_array_new (FALSE, FALSE, sizeof (Output));
+}
+
+void
+ml_coreml_backend_register (void)
+{
+  ml_infer_backend_register ("coreml", ml_coreml_backend_get_type ());
 }

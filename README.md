@@ -268,6 +268,7 @@ output-file=cameras.mp4
 | `[sourceN]` | `uri`, `num-sources`, `reconnect-interval`, `reconnect-attempts`, `data-timeout`, `latency`, `rtsp-protocols` | one group per source (`num-sources=8` repeats it); `uri` is any URI or a file path |
 | `[streammux]` | `width`, `height`, `batched-push-timeout`, `enable-padding`, `sync-inputs` | batch size is the number of sources (at most 16) |
 | `[primary-gie]` | `config-file`, `interval` | the model config ([Models and config files](#models-and-config-files)) |
+| `[secondary-gieN]` | `config-file`, `interval` | models run on the objects after the tracker, in N order (what they run on is in their config file, see [Secondary models](#secondary-models-classifiers-on-objects)) |
 | `[tracker]` | `algorithm` (`bytetrack`, `sort`, `iou`), `max-age`, `min-hits`, `match-iou`, `track-high-thresh`, `track-low-thresh`, `new-track-thresh`, `class-agnostic` | persistent object ids ([mltracker](#elements)) |
 | `[tiled-display]` | `rows`, `columns`, `width`, `height` | on by default; rows and columns are automatic |
 | `[osd]` | `display-fps`, `display-bbox`, `display-text`, `border-width`, `text-size` | |
@@ -375,7 +376,8 @@ resizable window), `sync` (play at the sources' pace; default on with
 display), `interval` (run the model on 1 batch out of `interval + 1`),
 `reconnect` (seconds between RTSP reconnects, 0 = never), `tracker`
 (`True`, or a dict of `mltracker` properties such as `{"max-age": 60}`:
-objects get an `object_id`).
+objects get an `object_id`), `secondary` (model configs run on the
+objects after the tracker; their results are in `object["classifications"]`).
 `p.describe()` returns the equivalent `gst-launch-1.0` description.
 
 On macOS a video window needs the Cocoa event loop on the main thread;
@@ -441,7 +443,7 @@ gst-launch-1.0 mlstreammux name=m width=1280 height=720 ! fakesink \
 | `mlurisrcbin` | `nvurisrcbin` | Any URI (file, RTSP, HTTP) to decoded frames; RTSP reconnects by itself |
 | `mldec` | `nvv4l2decoder` | H.264/HEVC hardware decode (VideoToolbox) to zero-copy frames |
 | `mlstreammux` | `nvstreammux` | N streams to batches with `MLBatchMeta`; hardware scaling |
-| `mlinfer` | `nvinfer` | Core ML model on every frame of a batch; results as `MLObjectMeta` |
+| `mlinfer` | `nvinfer` | a model on every frame of a batch (primary) or on its objects (secondary); detector, classifier or registered task |
 | `mltracker` | `nvtracker` | Persistent object ids across frames (ByteTrack, SORT or IOU); fills the frames `interval` skips |
 | `mltiler` | `nvmultistreamtiler` | Batch to one grid frame (Metal); object boxes mapped to tiles |
 | `mlosd` | `nvdsosd` | Draws boxes, labels and per-stream FPS |
@@ -507,19 +509,27 @@ gst-launch-1.0 mlurisrcbin uri=file://$PWD/samples/deepstream/sample_walk.mov ! 
 
 ## Models and config files
 
-`mlinfer` is model agnostic: each model has an INI config file, and the
-model's output is decoded by a named parser.
+`mlinfer` is model agnostic. Each model has an INI config file that names
+three parts, each created by name from a registry (a factory), so a new
+kind of model is a new class, not a change to `mlinfer`:
+
+| Part | Key | Built in | What it does |
+|---|---|---|---|
+| backend | `[model] backend` | `coreml` | runs the model on input images, returns tensors |
+| task | `[inference] network-type` | `detector`, `classifier` | turns the tensors into metadata |
+| inputs | `[inference] process-mode` | `primary`, `secondary` | whole frame, or each selected object (crop) |
 
 ```ini
 # configs/yolov8n.ini (paths relative to this file)
 [model]
+backend=coreml             ; default
 model-location=../models/yolov8n.mlpackage
-labels-file=../models/coco.txt
-compute-units=all          ; all | ane | gpu | cpu
+labels-file=../models/coco.txt   ; optional: else the model's labels
+compute-units=all          ; coreml: all | ane | gpu | cpu
 
 [preprocess]
 scaling=letterbox          ; letterbox | stretch
-scaler=metal               ; metal (GPU) | vt (hardware scaler)
+scaler=metal               ; metal (GPU) | vt (hardware scaler, primary only)
 pad-value=114
 
 [inference]
@@ -538,20 +548,91 @@ max-detections=300
 # filter-classes=0;2       ; keep only these classes
 ```
 
-Exporting other Ultralytics detectors:
+### Secondary models (classifiers on objects)
+
+A second `mlinfer` after the tracker runs a model on the objects of the
+first one, like a DeepStream SGIE. The object selection uses DeepStream's
+key names:
+
+```ini
+# configs/yolov8n_cls.ini
+[model]
+model-location=../models/yolov8n-cls.mlpackage
+
+[inference]
+network-type=classifier
+process-mode=secondary
+unique-id=2
+operate-on-gie-id=1           ; objects of the detector (unique-id 1)
+operate-on-class-ids=2;3;5;7  ; car, motorcycle, bus, truck
+input-object-min-width=40
+input-object-min-height=40
+secondary-reinfer-interval=15 ; tracked objects: reuse the result 15 frames
+
+[classifier]
+threshold=0.3
+top-k=1                       ; > 1: several labels per object
+activation=none               ; none | softmax | sigmoid (raw logits)
+```
 
 ```sh
-tools/export_yolo.sh yolo11s          # -> models/yolo11s.mlpackage
+gst-launch-1.0 mlurisrcbin uri=file://$PWD/samples/deepstream/sample_720p.mp4 ! m.sink_0 \
+  mlstreammux name=m width=1280 height=720 ! mlinfer config-file=configs/yolov8n.ini \
+  ! mltracker ! mlinfer config-file=configs/yolov8n_cls.ini \
+  ! mltiler ! mlosd ! mldownload ! videoconvert ! osxvideosink
+```
+
+Results are `MLClassification` entries on each object
+(`ml_object_meta_get_classification()`, Python `obj.classifications`,
+`"cls"` in `mlstream-dump`), and `mlosd` labels the box
+`car #12 0.91 | minivan 0.72`. A classifier with `process-mode=primary`
+classifies the whole frame (`frame.classifications`). A detector can be
+secondary too: its boxes become child objects (`parent` set) in frame
+coordinates. In `mlstream-app`, add a `[secondary-gie0]` group with the
+config file; in Python, `Pipeline(..., tracker=True, secondary=[...])`.
+
+With `mltracker` before it, `secondary-reinfer-interval` makes a classifier
+cost per new object instead of per object per frame. 8 streams, YOLOv8n +
+tracker + YOLOv8n-cls on vehicles (M5):
+
+| | Total frames/s |
+|---|---|
+| detector + tracker | 738 |
+| + classifier, `secondary-reinfer-interval=15` | 631 |
+| + classifier, every frame (`=0`) | 260 |
+
+Core ML classifiers (Create ML, coremltools `ClassifierConfig`, Ultralytics
+`-cls`) output a class to probability dictionary rather than a tensor; the
+`coreml` backend turns it into a `[C]` tensor in the model's label order,
+so they work as they are. `configs/yolov8n_cls.ini` uses an ImageNet
+classifier to show the mechanism (its labels are ImageNet classes such as
+`minivan` or `cab`, not a vehicle type model); for real use, export your
+own classifier and change `model-location`.
+
+### Exporting models
+
+```sh
+tools/export_yolo.sh yolo11s          # detector -> models/yolo11s.mlpackage
+tools/export_yolo.sh yolov8n-cls      # classifier (224x224)
 tools/export_yolo.sh yolov8n 640 fp32 # fp32 (not run by the Neural Engine, slower)
 ```
 
-Copy `configs/yolov8n.ini` and change `model-location`. Export in fp16 (the
-default): the Neural Engine does not run fp32 models, Core ML then falls back
-to CPU/GPU at less than half the speed.
+Copy a config and change `model-location`. Export in fp16 (the default):
+the Neural Engine does not run fp32 models, Core ML then falls back to
+CPU/GPU at less than half the speed.
 
-Other model families need a parser for their output layout. Parsers have a
-stable C signature (`MLParseDetectorFunc` in `mlstream/mlinfer.h`) and are
-registered by name with `ml_infer_register_detector_parser()`.
+### Extending: parsers, tasks, backends
+
+| To support | Write | Register |
+|---|---|---|
+| another detector output layout | a parser function (`MLParseDetectorFunc`, `mlstream/mlinfer.h`) | `ml_infer_register_detector_parser ("name", fn)`, then `[parser] name=name` |
+| another kind of model (segmentation, pose, ...) | a subclass of `MLInferTask` (`mlstream/mlinfertask.h`): `configure()` reads its config groups, `process()` writes metadata | `ml_infer_task_register ("name", TYPE)`, then `network-type=name` |
+| a variant of a built-in task | a subclass of `ML_TYPE_CLASSIFIER_TASK` / `ML_TYPE_DETECTOR_TASK`, chaining up | same |
+| another runtime | a subclass of `MLInferBackend` (`mlstream/mlinferbackend.h`): `load`, `get_input_info`, `predict` | `ml_infer_backend_register ("name", TYPE)`, then `backend=name` |
+
+All are in `libmlstreaminfer` (stable C ABI). `tests/test_mlinfer_tasks.c`
+registers a fake backend, a parser and a classifier subclass this way and
+runs them in a pipeline.
 
 ## Tools
 

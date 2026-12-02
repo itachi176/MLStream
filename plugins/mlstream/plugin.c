@@ -11,6 +11,7 @@
 #include "gstmltracker.h"
 #include "gstmlurisrcbin.h"
 #include "gstmlupload.h"
+#include "mlinferbackend_coreml.h"
 
 static gboolean
 plugin_init (GstPlugin *plugin)
@@ -18,6 +19,7 @@ plugin_init (GstPlugin *plugin)
   gboolean ok = TRUE;
 
   ml_pixel_buffer_memory_init ();
+  ml_coreml_backend_register ();
 
   ok &= gst_element_register (plugin, "mldec", GST_RANK_NONE,
       GST_TYPE_ML_DEC);

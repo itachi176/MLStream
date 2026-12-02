@@ -146,6 +146,63 @@ test_copy_is_deep (void)
   gst_buffer_unref (dst);
 }
 
+/* Classifications: per object and per frame, cleared by component, deep
+ * copied with the buffer, gone when the struct comes back from the pool. */
+static void
+test_classifications (void)
+{
+  GstBuffer *src = make_batch (2, 1, 2), *dst;
+  MLFrameMeta *f = ml_batch_meta_get_frame (ml_buffer_get_batch_meta (src), 0);
+  MLObjectMeta *o = ml_frame_meta_get_object (f, 0);
+  MLClassification c = { 2, 7, 0.8f, "minivan" }, d = { 3, 1, 0.6f, "red" };
+
+  ml_object_meta_add_classification (o, &c);
+  ml_object_meta_add_classification (o, &d);
+  ml_frame_meta_add_classification (f, &c);
+  g_assert_cmpuint (ml_object_meta_get_num_classifications (o), ==, 2);
+  g_assert_cmpstr (ml_object_meta_get_classification (o, 1)->label, ==,
+      "red");
+  g_assert_null (ml_object_meta_get_classification (o, 2));
+  g_assert_cmpuint (ml_object_meta_get_num_classifications
+      (ml_frame_meta_get_object (f, 1)), ==, 0);
+
+  dst = gst_buffer_copy (src);
+  ml_object_meta_clear_classifications (o, 2);  /* only component 2 */
+  g_assert_cmpuint (ml_object_meta_get_num_classifications (o), ==, 1);
+  g_assert_cmpstr (ml_object_meta_get_classification (o, 0)->label, ==,
+      "red");
+  {
+    MLFrameMeta *df =
+        ml_batch_meta_get_frame (ml_buffer_get_batch_meta (dst), 0);
+    MLObjectMeta *dobj = ml_frame_meta_get_object (df, 0);
+    g_assert_cmpuint (ml_object_meta_get_num_classifications (dobj), ==, 2);
+    g_assert_cmpfloat (ml_object_meta_get_classification (dobj, 0)->confidence,
+        ==, 0.8f);
+    g_assert_cmpuint (ml_frame_meta_get_num_classifications (df), ==, 1);
+    ml_frame_meta_clear_classifications (df, -1);
+    g_assert_cmpuint (ml_frame_meta_get_num_classifications (f), ==, 1);
+  }
+  gst_buffer_unref (dst);
+  gst_buffer_unref (src);
+
+  /* recycled structs start empty */
+  for (guint i = 0; i < 4; i++) {
+    GstBuffer *b = make_batch (2, 2, 4);
+    MLBatchMeta *bm = ml_buffer_get_batch_meta (b);
+    for (guint k = 0; k < ml_batch_meta_get_num_frames (bm); k++) {
+      MLFrameMeta *ff = ml_batch_meta_get_frame (bm, k);
+      g_assert_cmpuint (ml_frame_meta_get_num_classifications (ff), ==, 0);
+      ml_frame_meta_add_classification (ff, &c);
+      for (guint j = 0; j < ml_frame_meta_get_num_objects (ff); j++) {
+        MLObjectMeta *oo = ml_frame_meta_get_object (ff, j);
+        g_assert_cmpuint (ml_object_meta_get_num_classifications (oo), ==, 0);
+        ml_object_meta_add_classification (oo, &d);
+      }
+    }
+    gst_buffer_unref (b);
+  }
+}
+
 static void
 test_pool_reuse (void)
 {
@@ -216,6 +273,7 @@ main (int argc, char **argv)
   g_test_add_func ("/meta/remove", test_remove);
   g_test_add_func ("/meta/copy-is-deep", test_copy_is_deep);
   g_test_add_func ("/meta/pool-reuse", test_pool_reuse);
+  g_test_add_func ("/meta/classifications", test_classifications);
   g_test_add_func ("/meta/threads", test_threads);
 
   return g_test_run ();

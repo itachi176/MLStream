@@ -35,6 +35,8 @@ typedef struct {
   guint cars, persons;
   guint bad_boxes;
   guint bad_component;
+  guint classified;             /* objects with a gie 2 classification */
+  guint bad_classified;         /* ... of a class not operated on */
   /* per batch: object count of each source (to compare sources) */
   gboolean sources_agree;
 } Stats;
@@ -87,6 +89,18 @@ run (guint n_src, guint frames, const gchar *infer_props, Stats *st,
       for (guint k = 0; k < n; k++) {
         MLObjectMeta *o = ml_frame_meta_get_object (f, k);
         st->objects++;
+        for (guint c = 0; c < ml_object_meta_get_num_classifications (o);
+            c++) {
+          const MLClassification *cl = ml_object_meta_get_classification (o,
+              c);
+          if (cl->unique_component_id != 2 || !cl->label[0] ||
+              cl->confidence < 0.3f)
+            continue;
+          st->classified++;
+          if (o->class_id != 2 && o->class_id != 3 && o->class_id != 5 &&
+              o->class_id != 7)
+            st->bad_classified++;
+        }
         if (g_str_equal (o->label, "car"))
           st->cars++;
         if (g_str_equal (o->label, "person"))
@@ -205,6 +219,37 @@ test_filter_classes (void)
   g_free (text);
 }
 
+/* Detector -> tracker -> secondary classifier (configs/yolov8n_cls.ini):
+ * vehicles get an ImageNet label from the classifier, nothing else does. */
+static void
+test_secondary_classifier (void)
+{
+  Stats st;
+  gchar *cls_cfg = g_build_filename (root, "configs", "yolov8n_cls.ini",
+      NULL);
+  gchar *cls_model = g_build_filename (root, "models",
+      "yolov8n-cls.mlpackage", NULL);
+  gchar *props;
+
+  if (!have_assets ())
+    goto out;
+  if (!g_file_test (cls_model, G_FILE_TEST_IS_DIR)) {
+    g_test_skip ("needs models/yolov8n-cls.mlpackage "
+        "(tools/export_yolo.sh yolov8n-cls)");
+    goto out;
+  }
+  props = g_strdup_printf ("config-file=%s ! mltracker ! mlinfer "
+      "config-file=%s", config, cls_cfg);
+  run (1, 60, props, &st, FALSE);
+  g_free (props);
+  g_assert_cmpuint (st.cars, >, 0);
+  g_assert_cmpuint (st.classified, >, st.cars / 4);
+  g_assert_cmpuint (st.bad_classified, ==, 0);
+out:
+  g_free (cls_cfg);
+  g_free (cls_model);
+}
+
 static void
 test_bad_config (void)
 {
@@ -233,6 +278,8 @@ main (int argc, char **argv)
   g_test_add_func ("/mlinfer/batch8-consistent", test_batch8_consistent);
   g_test_add_func ("/mlinfer/interval", test_interval);
   g_test_add_func ("/mlinfer/filter-classes", test_filter_classes);
+  g_test_add_func ("/mlinfer/secondary-classifier",
+      test_secondary_classifier);
   g_test_add_func ("/mlinfer/bad-config", test_bad_config);
   return g_test_run ();
 }

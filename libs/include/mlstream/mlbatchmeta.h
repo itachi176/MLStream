@@ -158,6 +158,35 @@ MLObjectMeta *ml_frame_meta_get_object (const MLFrameMeta *frame, guint index);
 
 void ml_object_meta_set_label (MLObjectMeta *object, const gchar *label);
 
+/* ---- Classifications ---------------------------------------------------- */
+
+/* Result of a classifier (mlinfer network-type=classifier): on an object
+ * (secondary, e.g. vehicle colour) or on a whole frame (primary, e.g.
+ * scene). A classifier may add several (top-k, multi-label). */
+typedef struct {
+  gint unique_component_id;     /* mlinfer unique-id of the classifier */
+  gint class_id;
+  gfloat confidence;
+  gchar label[ML_MAX_LABEL_SIZE];
+} MLClassification;
+
+void ml_object_meta_add_classification (MLObjectMeta *object,
+    const MLClassification *c);
+guint ml_object_meta_get_num_classifications (const MLObjectMeta *object);
+const MLClassification *ml_object_meta_get_classification
+    (const MLObjectMeta *object, guint index);
+/* Remove the classifications of one component (-1: all). */
+void ml_object_meta_clear_classifications (MLObjectMeta *object,
+    gint unique_component_id);
+
+void ml_frame_meta_add_classification (MLFrameMeta *frame,
+    const MLClassification *c);
+guint ml_frame_meta_get_num_classifications (const MLFrameMeta *frame);
+const MLClassification *ml_frame_meta_get_classification
+    (const MLFrameMeta *frame, guint index);
+void ml_frame_meta_clear_classifications (MLFrameMeta *frame,
+    gint unique_component_id);
+
 /* ---- Diagnostics ------------------------------------------------------- */
 
 /* Number of structs currently idle in the global pool. */

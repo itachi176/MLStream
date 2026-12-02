@@ -5,6 +5,12 @@
 GST_DEBUG_CATEGORY_STATIC (ml_meta_debug);
 #define GST_CAT_DEFAULT ml_meta_debug
 
+/* Classifications live in _reserved[0] (GArray of MLClassification,
+ * created on first use, kept with the struct in the pool): the public
+ * struct sizes do not change. */
+#define CLS_OBJ(o) (*(GArray **) &(o)->_reserved[0])
+#define CLS_FRAME(f) (*(GArray **) &(f)->_reserved[0])
+
 /* Bound on idle structs kept around; excess is freed. */
 #define POOL_MAX_FREE_FRAMES 256
 #define POOL_MAX_FREE_OBJECTS 8192
@@ -48,10 +54,15 @@ pool_take_object (void)
         pool->free_objects->len - 1);
   g_mutex_unlock (&pool->lock);
 
-  if (obj)
+  if (obj) {
+    GArray *cls = CLS_OBJ (obj);
     memset (obj, 0, sizeof (*obj));
-  else
+    if (cls)
+      g_array_set_size (cls, 0);
+    CLS_OBJ (obj) = cls;
+  } else {
     obj = g_new0 (MLObjectMeta, 1);
+  }
 
   obj->class_id = -1;
   obj->unique_component_id = -1;
@@ -71,8 +82,11 @@ pool_give_object (MLObjectMeta *obj)
     g_ptr_array_add (pool->free_objects, obj);
   g_mutex_unlock (&pool->lock);
 
-  if (!keep)
+  if (!keep) {
+    if (CLS_OBJ (obj))
+      g_array_unref (CLS_OBJ (obj));
     g_free (obj);
+  }
 }
 
 static MLFrameMeta *
@@ -89,9 +103,13 @@ pool_take_frame (void)
   g_mutex_unlock (&pool->lock);
 
   if (frame) {
+    GArray *cls = CLS_FRAME (frame);
     objects = frame->_objects;
     memset (frame, 0, sizeof (*frame));
     frame->_objects = objects;
+    if (cls)
+      g_array_set_size (cls, 0);
+    CLS_FRAME (frame) = cls;
   } else {
     frame = g_new0 (MLFrameMeta, 1);
     frame->_objects = g_ptr_array_new ();
@@ -121,6 +139,8 @@ pool_give_frame (MLFrameMeta *frame)
 
   if (!keep) {
     g_ptr_array_free (frame->_objects, TRUE);
+    if (CLS_FRAME (frame))
+      g_array_unref (CLS_FRAME (frame));
     g_free (frame);
   }
 }
@@ -411,9 +431,107 @@ ml_object_meta_set_label (MLObjectMeta *object, const gchar *label)
   g_strlcpy (object->label, label ? label : "", ML_MAX_LABEL_SIZE);
 }
 
+/* ---- classifications ---------------------------------------------------- */
+
+static void
+cls_add (GArray **arr, const MLClassification *c)
+{
+  MLClassification v = *c;
+  v.label[ML_MAX_LABEL_SIZE - 1] = '\0';
+  if (!*arr)
+    *arr = g_array_new (FALSE, FALSE, sizeof (MLClassification));
+  g_array_append_val (*arr, v);
+}
+
+static void
+cls_clear (GArray *arr, gint component)
+{
+  if (!arr)
+    return;
+  for (guint i = arr->len; i-- > 0;)
+    if (component < 0 ||
+        g_array_index (arr, MLClassification, i).unique_component_id ==
+        component)
+      g_array_remove_index (arr, i);
+}
+
+void
+ml_object_meta_add_classification (MLObjectMeta *object,
+    const MLClassification *c)
+{
+  g_return_if_fail (object != NULL && c != NULL);
+  cls_add (&CLS_OBJ (object), c);
+}
+
+guint
+ml_object_meta_get_num_classifications (const MLObjectMeta *object)
+{
+  g_return_val_if_fail (object != NULL, 0);
+  return CLS_OBJ (object) ? CLS_OBJ (object)->len : 0;
+}
+
+const MLClassification *
+ml_object_meta_get_classification (const MLObjectMeta *object, guint index)
+{
+  g_return_val_if_fail (object != NULL, NULL);
+  if (index >= ml_object_meta_get_num_classifications (object))
+    return NULL;
+  return &g_array_index (CLS_OBJ (object), MLClassification, index);
+}
+
+void
+ml_object_meta_clear_classifications (MLObjectMeta *object,
+    gint unique_component_id)
+{
+  g_return_if_fail (object != NULL);
+  cls_clear (CLS_OBJ (object), unique_component_id);
+}
+
+void
+ml_frame_meta_add_classification (MLFrameMeta *frame,
+    const MLClassification *c)
+{
+  g_return_if_fail (frame != NULL && c != NULL);
+  cls_add (&CLS_FRAME (frame), c);
+}
+
+guint
+ml_frame_meta_get_num_classifications (const MLFrameMeta *frame)
+{
+  g_return_val_if_fail (frame != NULL, 0);
+  return CLS_FRAME (frame) ? CLS_FRAME (frame)->len : 0;
+}
+
+const MLClassification *
+ml_frame_meta_get_classification (const MLFrameMeta *frame, guint index)
+{
+  g_return_val_if_fail (frame != NULL, NULL);
+  if (index >= ml_frame_meta_get_num_classifications (frame))
+    return NULL;
+  return &g_array_index (CLS_FRAME (frame), MLClassification, index);
+}
+
+void
+ml_frame_meta_clear_classifications (MLFrameMeta *frame,
+    gint unique_component_id)
+{
+  g_return_if_fail (frame != NULL);
+  cls_clear (CLS_FRAME (frame), unique_component_id);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Deep copy                                                                */
 /* ------------------------------------------------------------------------ */
+
+static void
+copy_classifications (GArray **dst, const GArray *src)
+{
+  if (!src || src->len == 0)
+    return;
+  if (!*dst)
+    *dst = g_array_new (FALSE, FALSE, sizeof (MLClassification));
+  g_array_append_vals (*dst, src->data, src->len);
+}
 
 static void
 copy_batch_contents (const MLBatchMeta *src, MLBatchMeta *dst)
@@ -426,17 +544,23 @@ copy_batch_contents (const MLBatchMeta *src, MLBatchMeta *dst)
     const MLFrameMeta *sf = g_ptr_array_index (src->_frames, i);
     MLFrameMeta *df = ml_batch_meta_acquire_frame (dst);
     GPtrArray *keep_objects = df->_objects;
+    GArray *keep_cls = CLS_FRAME (df);
 
     memcpy (df, sf, sizeof (*df));
     df->_objects = keep_objects;
+    CLS_FRAME (df) = keep_cls;
+    copy_classifications (&CLS_FRAME (df), CLS_FRAME (sf));
     df->batch = dst;
     ml_batch_meta_add_frame (dst, df);
 
     for (guint j = 0; j < sf->_objects->len; j++) {
       const MLObjectMeta *so = g_ptr_array_index (sf->_objects, j);
       MLObjectMeta *dobj = pool_take_object ();
+      GArray *keep = CLS_OBJ (dobj);
 
       memcpy (dobj, so, sizeof (*dobj));
+      CLS_OBJ (dobj) = keep;
+      copy_classifications (&CLS_OBJ (dobj), CLS_OBJ (so));
       ml_frame_meta_add_object (df, dobj);
       g_hash_table_insert (remap, (gpointer) so, dobj);
       g_ptr_array_add (new_objects, dobj);

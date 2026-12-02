@@ -1,0 +1,520 @@
+/*
+ * mlinfer's factories and tasks without a real model: the test registers
+ * its own backend ("fake", an MLInferBackend subclass returning fixed
+ * scores) and parser, which is exactly how an application or a
+ * custom-lib-path library extends mlinfer.
+ *
+ *   - task factory: built-ins, unknown names, a subclass of the classifier
+ *   - classifier task: softmax / sigmoid, top-k, threshold, labels
+ *   - pipeline, secondary classifier: operate-on-gie-id / class ids / min
+ *     size, results cached per tracked object (secondary-reinfer-interval)
+ *   - pipeline, primary classifier: results on the frame
+ *   - pipeline, secondary detector: child objects mapped into the crop
+ */
+#include <glib/gstdio.h>
+#include <gst/app/gstappsink.h>
+#include <gst/gst.h>
+#include <mlstream/mlbatchmeta.h>
+#include <mlstream/mlinferbackend.h>
+#include <mlstream/mlinfertask.h>
+
+/* ---- fake backend: 64x64 input, one float32 [3] output ------------------ */
+
+static const gfloat fake_scores[3] = { 0.1f, 0.7f, 0.2f };
+static const gchar *fake_labels[] = { "a", "b", "c", NULL };
+static gint fake_inputs;        /* images predicted, all instances */
+
+typedef struct {
+  MLInferBackend parent;
+  gboolean loaded;
+} FakeBackend;
+
+typedef struct {
+  MLInferBackendClass parent_class;
+} FakeBackendClass;
+
+G_DEFINE_TYPE (FakeBackend, fake_backend, ML_TYPE_INFER_BACKEND);
+
+static gboolean
+fake_load (MLInferBackend *b, const gchar *path, GKeyFile *kf, GError **err)
+{
+  (void) path;
+  (void) err;
+  /* backend-specific keys come from the same config file */
+  g_assert_true (g_key_file_has_group (kf, "model"));
+  ((FakeBackend *) b)->loaded = TRUE;
+  return TRUE;
+}
+
+static void
+fake_input_info (MLInferBackend *b, MLInferInputInfo *info)
+{
+  (void) b;
+  info->width = 64;
+  info->height = 64;
+}
+
+static const gchar *const *
+fake_get_labels (MLInferBackend *b)
+{
+  (void) b;
+  return fake_labels;
+}
+
+static gboolean
+fake_predict (MLInferBackend *b, const CVPixelBufferRef *inputs, guint n,
+    MLInferOutputFunc func, gpointer user_data, GError **err)
+{
+  MLTensor t = { "scores", ML_TENSOR_FLOAT32, 2, {1, 3}, {3, 1},
+    fake_scores
+  };
+
+  (void) inputs;
+  (void) err;
+  g_assert_true (((FakeBackend *) b)->loaded);
+  g_assert_cmpuint (n, >=, 1);
+  g_atomic_int_add (&fake_inputs, (gint) n);
+  for (guint i = 0; i < n; i++)
+    func (i, &t, 1, user_data);
+  return TRUE;
+}
+
+static void
+fake_backend_class_init (FakeBackendClass *k)
+{
+  k->parent_class.load = fake_load;
+  k->parent_class.get_input_info = fake_input_info;
+  k->parent_class.get_labels = fake_get_labels;
+  k->parent_class.predict = fake_predict;
+}
+
+static void
+fake_backend_init (FakeBackend *b)
+{
+  (void) b;
+}
+
+/* ---- a parser: one box covering the whole model input ------------------ */
+
+static gboolean
+parse_whole (const MLTensor *outputs, guint n, const MLNetworkInfo *net,
+    const MLDetectorParams *params, MLDetectionList *out)
+{
+  MLDetection d = { {0, 0, (gfloat) net->width, (gfloat) net->height}, 0,
+    0.9f
+  };
+  (void) outputs;
+  (void) n;
+  (void) params;
+  ml_detection_list_add (out, &d);
+  return TRUE;
+}
+
+/* ---- a classifier subclass (inheritance) -------------------------------- */
+
+static gint sub_calls;
+
+/* The classifier's structs are private: register the subclass with the
+ * parent's sizes (what G_DEFINE_TYPE does with a public parent). */
+static GType sub_classifier_get_type (void);
+
+static gboolean
+sub_process (MLInferTask *t, const MLTensor *o, guint n,
+    const MLInferTaskInput *in, GError **err)
+{
+  MLInferTaskClass *parent = g_type_class_peek (ML_TYPE_CLASSIFIER_TASK);
+  g_atomic_int_inc (&sub_calls);
+  return parent->process (t, o, n, in, err);    /* chain up */
+}
+
+static void
+sub_classifier_class_init (gpointer k, gpointer data)
+{
+  (void) data;
+  ((MLInferTaskClass *) k)->process = sub_process;
+}
+
+static GType
+sub_classifier_get_type (void)
+{
+  static gsize type = 0;
+  if (g_once_init_enter (&type)) {
+    GTypeQuery q;
+    GType t;
+    g_type_query (ML_TYPE_CLASSIFIER_TASK, &q);
+    t = g_type_register_static_simple (ML_TYPE_CLASSIFIER_TASK,
+        "TestSubClassifier", q.class_size, sub_classifier_class_init,
+        q.instance_size, NULL, 0);
+    g_once_init_leave (&type, t);
+  }
+  return type;
+}
+
+/* ======================================================================== */
+
+static void
+test_task_factory (void)
+{
+  GError *err = NULL;
+  gchar **names = ml_infer_task_list ();
+  MLInferTask *t;
+
+  g_assert_true (g_strv_contains ((const gchar * const *) names, "detector"));
+  g_assert_true (g_strv_contains ((const gchar * const *) names,
+          "classifier"));
+  g_strfreev (names);
+
+  g_assert_null (ml_infer_task_new ("segmentation-x", &err));
+  g_assert_nonnull (strstr (err->message, "known: "));
+  g_clear_error (&err);
+
+  g_assert_null (ml_infer_backend_new ("nope", &err));
+  g_assert_nonnull (strstr (err->message, "unknown backend 'nope'"));
+  g_clear_error (&err);
+
+  t = ml_infer_task_new ("sub-classifier", NULL);
+  g_assert_true (g_type_is_a (G_OBJECT_TYPE (t), ML_TYPE_CLASSIFIER_TASK));
+  g_object_unref (t);
+}
+
+static MLInferTask *
+classifier (const gchar *ini)
+{
+  GKeyFile *kf = g_key_file_new ();
+  MLInferTask *t = ml_infer_task_new ("classifier", NULL);
+  GError *err = NULL;
+
+  g_assert_true (g_key_file_load_from_data (kf, ini, -1, 0, NULL));
+  g_assert_true (ml_infer_task_configure (t, kf, "test.ini", &err));
+  g_assert_no_error (err);
+  g_key_file_unref (kf);
+  return t;
+}
+
+static void
+test_classifier_task (void)
+{
+  GstBuffer *buf = gst_buffer_new ();
+  MLBatchMeta *b = ml_buffer_add_batch_meta (buf, 1);
+  MLFrameMeta *f = ml_batch_meta_acquire_frame (b);
+  MLObjectMeta *o = ml_batch_meta_acquire_object (b);
+  MLNetworkInfo net = { 0 };
+  const gfloat logits[4] = { 1.0f, 3.0f, 2.0f, -1.0f };
+  MLTensor t = { "out", ML_TENSOR_FLOAT32, 4, {1, 4, 1, 1}, {4, 1, 1, 1},
+    logits
+  };
+  const gchar *labels[] = { "w", "x", "y", "z", NULL };
+  MLInferTaskInput in = { f, o, &net, 5, labels };
+  const MLClassification *c;
+  MLInferTask *task;
+  GKeyFile *kf = g_key_file_new ();
+  GError *err = NULL;
+
+  ml_batch_meta_add_frame (b, f);
+  ml_frame_meta_add_object (f, o);
+
+  /* softmax, top-2 */
+  task = classifier ("[classifier]\nactivation=softmax\ntop-k=2\n"
+      "threshold=0.2\n");
+  g_assert_true (ml_infer_task_process (task, &t, 1, &in, NULL));
+  g_assert_cmpuint (ml_object_meta_get_num_classifications (o), ==, 2);
+  c = ml_object_meta_get_classification (o, 0);
+  g_assert_cmpint (c->class_id, ==, 1);
+  g_assert_cmpstr (c->label, ==, "x");
+  g_assert_cmpint (c->unique_component_id, ==, 5);
+  g_assert_cmpfloat_with_epsilon (c->confidence, 0.6572f, 1e-3);
+  g_assert_cmpstr (ml_object_meta_get_classification (o, 1)->label, ==, "y");
+  g_object_unref (task);
+
+  /* threshold cuts the second one; on the frame when there is no object */
+  ml_object_meta_clear_classifications (o, -1);
+  task = classifier ("[classifier]\nactivation=softmax\ntop-k=3\n"
+      "threshold=0.5\n");
+  in.object = NULL;
+  g_assert_true (ml_infer_task_process (task, &t, 1, &in, NULL));
+  g_assert_cmpuint (ml_object_meta_get_num_classifications (o), ==, 0);
+  g_assert_cmpuint (ml_frame_meta_get_num_classifications (f), ==, 1);
+  g_object_unref (task);
+
+  /* sigmoid: multi-label */
+  ml_frame_meta_clear_classifications (f, -1);
+  task = classifier ("[classifier]\nactivation=sigmoid\ntop-k=4\n"
+      "threshold=0.7\n");
+  g_assert_true (ml_infer_task_process (task, &t, 1, &in, NULL));
+  g_assert_cmpuint (ml_frame_meta_get_num_classifications (f), ==, 3);
+  g_object_unref (task);
+
+  /* errors: bad activation, missing output */
+  task = ml_infer_task_new ("classifier", NULL);
+  g_key_file_load_from_data (kf, "[classifier]\nactivation=relu\n", -1, 0,
+      NULL);
+  g_assert_false (ml_infer_task_configure (task, kf, "t.ini", &err));
+  g_clear_error (&err);
+  g_key_file_load_from_data (kf, "[classifier]\noutput-name=nope\n", -1, 0,
+      NULL);
+  g_assert_true (ml_infer_task_configure (task, kf, "t.ini", NULL));
+  g_assert_false (ml_infer_task_process (task, &t, 1, &in, &err));
+  g_assert_nonnull (err);
+  g_clear_error (&err);
+  g_object_unref (task);
+
+  g_key_file_unref (kf);
+  gst_buffer_unref (buf);
+}
+
+/* ---- pipelines ---------------------------------------------------------- */
+
+/* Objects injected on every frame, as a detector + tracker would leave
+ * them (unique-id 1): 0 = car 128x96 tracked id 1, 1 = person (other
+ * class), 2 = tiny car, 3 = square car 64x64 at (200, 100), id 4. */
+static GstPadProbeReturn
+inject (GstPad *pad, GstPadProbeInfo *info, gpointer data)
+{
+  MLBatchMeta *b = ml_buffer_get_batch_meta (GST_PAD_PROBE_INFO_BUFFER (info));
+  MLFrameMeta *f = ml_batch_meta_get_frame (b, 0);
+  const struct {
+    gint cls;
+    MLRect r;
+    guint64 id;
+  } objs[] = {
+    {2, {10, 10, 128, 96}, 1},
+    {0, {150, 10, 60, 120}, 2},
+    {2, {10, 150, 12, 10}, 3},
+    {2, {200, 100, 64, 64}, 4},
+  };
+
+  (void) pad;
+  (void) data;
+  for (guint i = 0; i < G_N_ELEMENTS (objs); i++) {
+    MLObjectMeta *o = ml_batch_meta_acquire_object (b);
+    o->unique_component_id = 1;
+    o->class_id = objs[i].cls;
+    o->confidence = 0.9f;
+    o->rect = o->detector_rect = objs[i].r;
+    o->object_id = objs[i].id;
+    ml_object_meta_set_label (o, objs[i].cls ? "car" : "person");
+    ml_frame_meta_add_object (f, o);
+  }
+  f->infer_done = TRUE;
+  return GST_PAD_PROBE_OK;
+}
+
+typedef void (*CheckFunc) (MLFrameMeta *f, gpointer data);
+
+static gchar *
+write_config (const gchar *body)
+{
+  gchar *path = g_build_filename (g_get_tmp_dir (), "mlinfer-tasks.ini",
+      NULL);
+  gchar *ini = g_strconcat ("[model]\nbackend=fake\n"
+      "model-location=/nonexistent/fake.model\n", body, NULL);
+  g_file_set_contents (path, ini, -1, NULL);
+  g_free (ini);
+  return path;
+}
+
+static guint
+run (const gchar *config_body, guint frames, CheckFunc check, gpointer data)
+{
+  gchar *path = write_config (config_body);
+  gchar *desc = g_strdup_printf ("videotestsrc num-buffers=%u ! "
+      "video/x-raw,format=NV12,width=320,height=240,framerate=30/1 ! "
+      "mlupload ! m.sink_0 mlstreammux name=m width=320 height=240 ! "
+      "identity name=inj ! mlinfer config-file=%s ! appsink name=sink "
+      "sync=false", frames, path);
+  GError *err = NULL;
+  GstElement *pipe = gst_parse_launch (desc, &err), *inj, *sink;
+  GstBus *bus;
+  GstPad *pad;
+  GstSample *s;
+  guint n = 0;
+
+  g_assert_no_error (err);
+  inj = gst_bin_get_by_name (GST_BIN (pipe), "inj");
+  pad = gst_element_get_static_pad (inj, "src");
+  gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, inject, NULL, NULL);
+  gst_object_unref (pad);
+  gst_object_unref (inj);
+  sink = gst_bin_get_by_name (GST_BIN (pipe), "sink");
+  bus = gst_element_get_bus (pipe);
+  gst_element_set_state (pipe, GST_STATE_PLAYING);
+  for (gint idle = 0; idle < 100;) {
+    GstMessage *m;
+    s = gst_app_sink_try_pull_sample (GST_APP_SINK (sink), GST_SECOND / 10);
+    if (s) {
+      MLBatchMeta *b = ml_buffer_get_batch_meta (gst_sample_get_buffer (s));
+      check (ml_batch_meta_get_frame (b, 0), data);
+      n++;
+      gst_sample_unref (s);
+      idle = 0;
+      continue;
+    }
+    if (gst_app_sink_is_eos (GST_APP_SINK (sink)))
+      break;
+    m = gst_bus_pop_filtered (bus, GST_MESSAGE_ERROR);
+    if (m) {                    /* expected by test_bad_configs */
+      gst_message_unref (m);
+      break;
+    }
+    idle++;
+  }
+  gst_object_unref (bus);
+  gst_element_set_state (pipe, GST_STATE_NULL);
+  gst_object_unref (sink);
+  gst_object_unref (pipe);
+  g_remove (path);
+  g_free (path);
+  g_free (desc);
+  return n;
+}
+
+static void
+check_secondary (MLFrameMeta *f, gpointer data)
+{
+  (void) data;
+  for (guint i = 0; i < ml_frame_meta_get_num_objects (f); i++) {
+    MLObjectMeta *o = ml_frame_meta_get_object (f, i);
+    guint nc = ml_object_meta_get_num_classifications (o);
+    if (o->object_id == 1 || o->object_id == 4) {
+      const MLClassification *c;
+      g_assert_cmpuint (nc, ==, 1);     /* replaced, never appended */
+      c = ml_object_meta_get_classification (o, 0);
+      g_assert_cmpstr (c->label, ==, "b");
+      g_assert_cmpint (c->unique_component_id, ==, 2);
+      g_assert_cmpfloat_with_epsilon (c->confidence, 0.7f, 1e-6);
+    } else {
+      g_assert_cmpuint (nc, ==, 0);     /* other class, too small */
+    }
+  }
+}
+
+#define SECONDARY "[inference]\nnetwork-type=classifier\n" \
+    "process-mode=secondary\nunique-id=2\noperate-on-gie-id=1\n" \
+    "operate-on-class-ids=2\ninput-object-min-width=32\n" \
+    "input-object-min-height=32\n"
+
+static void
+test_secondary_classifier (void)
+{
+  /* every frame: 2 objects classified per frame */
+  g_atomic_int_set (&fake_inputs, 0);
+  g_assert_cmpuint (run (SECONDARY "[classifier]\nthreshold=0.5\n", 30,
+          check_secondary, NULL), ==, 30);
+  g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 60);
+
+  /* tracked objects: inferred on frames 0, 10, 20 only, results reused */
+  g_atomic_int_set (&fake_inputs, 0);
+  g_assert_cmpuint (run (SECONDARY "secondary-reinfer-interval=10\n"
+          "[classifier]\nthreshold=0.5\n", 30, check_secondary, NULL), ==, 30);
+  g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 6);
+
+  /* with interval=4 the cache still labels the skipped batches */
+  g_atomic_int_set (&fake_inputs, 0);
+  g_assert_cmpuint (run (SECONDARY "interval=4\n"
+          "secondary-reinfer-interval=10\n[classifier]\nthreshold=0.5\n", 30,
+          check_secondary, NULL), ==, 30);
+  g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 6);
+
+  /* a subclass, by name */
+  ml_infer_task_register ("sub-classifier", sub_classifier_get_type ());
+  g_atomic_int_set (&sub_calls, 0);
+  run ("[inference]\nnetwork-type=sub-classifier\nprocess-mode=secondary\n"
+      "unique-id=2\noperate-on-class-ids=2\ninput-object-min-width=32\n"
+      "input-object-min-height=32\n", 5, check_secondary, NULL);
+  g_assert_cmpint (g_atomic_int_get (&sub_calls), ==, 10);
+}
+
+static void
+check_primary (MLFrameMeta *f, gpointer data)
+{
+  (void) data;
+  g_assert_cmpuint (ml_frame_meta_get_num_classifications (f), ==, 1);
+  g_assert_cmpstr (ml_frame_meta_get_classification (f, 0)->label, ==, "b");
+  for (guint i = 0; i < ml_frame_meta_get_num_objects (f); i++)
+    g_assert_cmpuint (ml_object_meta_get_num_classifications
+        (ml_frame_meta_get_object (f, i)), ==, 0);
+}
+
+static void
+test_primary_classifier (void)
+{
+  g_assert_cmpuint (run ("[inference]\nnetwork-type=classifier\n"
+          "[classifier]\nthreshold=0.5\n", 10, check_primary, NULL), ==, 10);
+}
+
+static void
+check_secondary_detector (MLFrameMeta *f, gpointer data)
+{
+  guint children = 0;
+
+  (void) data;
+  for (guint i = 0; i < ml_frame_meta_get_num_objects (f); i++) {
+    MLObjectMeta *o = ml_frame_meta_get_object (f, i);
+    if (!o->parent)
+      continue;
+    children++;
+    /* a box covering the whole (letterboxed) crop maps back onto the
+     * object it was cropped from */
+    g_assert_true (o->parent->object_id == 1 || o->parent->object_id == 4);
+    g_assert_cmpint (o->unique_component_id, ==, 3);
+    g_assert_cmpstr (o->label, ==, "a");
+    g_assert_cmpfloat_with_epsilon (o->rect.left, o->parent->rect.left, 0.01f);
+    g_assert_cmpfloat_with_epsilon (o->rect.top, o->parent->rect.top, 0.01f);
+    g_assert_cmpfloat_with_epsilon (o->rect.width, o->parent->rect.width,
+        0.01f);
+    g_assert_cmpfloat_with_epsilon (o->rect.height, o->parent->rect.height,
+        0.01f);
+  }
+  g_assert_cmpuint (children, ==, 2);   /* cars 1 and 4, not tiny 3 */
+}
+
+static void
+test_secondary_detector (void)
+{
+  ml_infer_register_detector_parser ("whole", parse_whole);
+  g_assert_cmpuint (run ("[inference]\nnetwork-type=detector\n"
+          "process-mode=secondary\nunique-id=3\noperate-on-gie-id=1\n"
+          "operate-on-class-ids=2\ninput-object-min-width=60\n"
+          "input-object-min-height=60\n[parser]\nname=whole\n", 5,
+          check_secondary_detector, NULL), ==, 5);
+}
+
+static void
+check_nothing (MLFrameMeta *f, gpointer data)
+{
+  (void) f;
+  (void) data;
+}
+
+static void
+test_bad_configs (void)
+{
+  /* each fails at start: no frame comes out */
+  const gchar *bad[] = {
+    "[inference]\nnetwork-type=pose-x\n",
+    "[inference]\nprocess-mode=tertiary\n",
+    "[inference]\nprocess-mode=secondary\n[preprocess]\nscaler=vt\n",
+    "[inference]\nnetwork-type=classifier\n[classifier]\nactivation=x\n",
+  };
+  for (guint i = 0; i < G_N_ELEMENTS (bad); i++)
+    g_assert_cmpuint (run (bad[i], 3, check_nothing, NULL), ==, 0);
+}
+
+int
+main (int argc, char **argv)
+{
+  gst_init (&argc, &argv);
+  g_test_init (&argc, &argv, NULL);
+  /* plugin loaded (and "coreml" registered) before ours */
+  gst_object_unref (gst_element_factory_make ("mlinfer", NULL));
+  ml_infer_backend_register ("fake", fake_backend_get_type ());
+  ml_infer_task_register ("sub-classifier", sub_classifier_get_type ());
+
+  g_test_add_func ("/tasks/factory", test_task_factory);
+  g_test_add_func ("/tasks/classifier", test_classifier_task);
+  g_test_add_func ("/tasks/secondary-classifier", test_secondary_classifier);
+  g_test_add_func ("/tasks/primary-classifier", test_primary_classifier);
+  g_test_add_func ("/tasks/secondary-detector", test_secondary_detector);
+  g_test_add_func ("/tasks/bad-configs", test_bad_configs);
+  return g_test_run ();
+}

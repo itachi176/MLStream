@@ -53,8 +53,9 @@ src_7 → mldec ─┘
 | 5 | `mltiler` + sink: 8-video grid, no AI (skeleton milestone) | done |
 | 6a | `mlinfer` core: config, backend/parser layers, Core ML, `yolo` parser | done |
 | 6b | Vision backend + `vision-detector` parser | next |
-| 6c | custom parsers from a `.dylib` (+ template) | |
-| 6d | `MLClassifierMeta` + secondary mode (classifier on object crops) | |
+| 6c | custom parsers / tasks / backends from a `.dylib` (`custom-lib-path`, + template) | next |
+| 6d | `MLInferBackend` / `MLInferTask` classes + factories; classifier task, `MLClassification`, secondary mode (object crops, per-track cache) | done |
+| 6e | output tensor meta (`output-tensor-meta=1`, parse in Python); segmentation, pose tasks | |
 | 7 | `mlosd` | done |
 | 8 | performance: concurrency, SIMD parser, Metal preprocess, queues | done (first pass) |
 | S2 | sources: `mlurisrcbin` (file/RTSP, reconnect), mux `sync-inputs` | done |
@@ -62,7 +63,7 @@ src_7 → mldec ─┘
 | A | `mlstream-app -c config.ini` (sources, sinks: display/file/RTSP) | done |
 | 9 | `mltracker` (ByteTrack, SORT, IOU; fills `interval` frames) | done |
 | v0.2 | `mlanalytics` (line crossing, ROI, overcrowding), message output (JSON/HTTP/MQTT), AV1 decode, CI | next |
-| v0.3 | secondary classifier, demux, more parsers, runtime source add/remove, Swift API | |
+| v0.3 | demux, more parsers, runtime source add/remove, Swift API | |
 
 ## mldec notes
 
@@ -166,31 +167,93 @@ async command buffers, mip/box prefilter.
 
 ## mlinfer design (model-agnostic)
 
+`mlinfer` (GstBaseTransform) only orchestrates. What is model-specific is
+in objects created by name from the model config file:
+
 ```
-frame --preprocess--> model input --backend--> MLTensor[]
-      --parser--> MLDetection[] (model coords)
-      --MLNetworkInfo (letterbox/ROI)--> frame coords --> MLObjectMeta
+                  mlinfer: inputs, preprocess, batching, cache
+                    |
+      +-------------+---------------------+
+      v                                   v
+ MLInferBackend (abstract)          MLInferTask (abstract)
+ [model] backend=                   [inference] network-type=
+  +- coreml (plugin)                 +- detector -- [parser] name=yolo | custom
+  +- (subclasses: other runtimes)    +- classifier
+                                     +- (subclasses: segmentation, pose, ...)
+
+ process-mode=primary:   one input per frame (roi = frame)
+ process-mode=secondary: one input per selected object (roi = its box)
+
+ roi --preprocess (Metal letterbox/stretch of the roi)--> model input
+     --backend.predict (batch)--> MLTensor[]
+     --task.process (MLInferTaskInput: frame, object, MLNetworkInfo, labels)
+     --> MLObjectMeta (detector; children of the object when secondary)
+       | MLClassification (classifier; on the object, or the frame)
 ```
 
+- **Why classes and factories.** The first version hard-wired Core ML,
+  "detector", primary-only and `MLDetection` -> `MLObjectMeta`: a classifier,
+  a second runtime or a model on crops each needed changes in the element.
+  Now each axis is an abstract GObject class (`G_DECLARE_DERIVABLE_TYPE`,
+  virtual methods in the class struct) with a name -> GType registry:
+  `ml_infer_backend_register()`, `ml_infer_task_register()`. GObject
+  because GStreamer already uses it (type system, refcounts, chaining up),
+  and because a subclass can live in an application or a separate library
+  without touching MLStream. The input selection (frame vs objects) stayed
+  a mode in the element: it is two fixed cases with shared batching and
+  caching, a class would not remove code.
 - **Config file** per model (INI via `GKeyFile`, like nvinfer's
-  `config_infer_*.txt`): `[model] [preprocess] [inference] [parser]
-  [detector]`; paths relative to the file. Example: `configs/yolov8n.ini`.
-- **Backend** behind a C interface (`mlinferbackend.h`): Core ML today
-  (`.mlpackage`/`.mlmodel` compiled on load, image input size/format read
-  from the model, all frames of a batch in one `predictionsFromBatch`,
-  outputs exposed as `MLTensor` views without copies).
-- **Parsers** in `libmlstreaminfer` (stable C ABI, `mlstream/mlinfer.h`):
-  `MLTensor`, `MLNetworkInfo`, `MLDetectionList`, NMS, registry by name.
-  Built-in `yolo` = Ultralytics v8/v11 raw head `[1, 4+C, N]` (either axis
-  order; `num-classes` disambiguates tiny heads). Parsers work in model
-  coordinates only; mapping back to the frame is shared code.
+  `config_infer_*.txt`); paths relative to the file. mlinfer reads
+  `[model] [preprocess] [inference]`; the backend and the task get the whole
+  `GKeyFile` and read their own keys (`compute-units`, `[parser]`,
+  `[detector]`, `[classifier]`), so a new class brings its own options.
+- **Backend `coreml`**: `.mlpackage`/`.mlmodel` compiled on load, image
+  input size/format read from the model, all inputs of a call in one
+  `predictionsFromBatch`, multi-array outputs exposed as `MLTensor` views
+  without copies. Classifier models output a class -> probability
+  dictionary: turned into a float32 `[C]` tensor in `classLabels` order,
+  which are then the labels; string outputs are skipped.
+- **Tasks** (`libmlstreaminfer`, `mlstream/mlinfertask.h`). `detector`:
+  parser by name (built-in `yolo` = Ultralytics v8/v11 raw head
+  `[1, 4+C, N]`, either axis order), `filter-classes`, mapping to the frame
+  with `MLNetworkInfo`; when secondary, boxes become child objects. Scratch
+  detection lists come from a small locked pool (process() runs on several
+  workers). `classifier`: finds the score tensor (`output-name` or the
+  first with more than one element, any `[1, C, 1, 1]` layout), optional
+  softmax/sigmoid, top-k above threshold.
+- **Secondary inputs**: objects with `unique_component_id ==
+  operate-on-gie-id`, class in `operate-on-class-ids`, at least
+  `input-object-min-width/height`, clipped to the frame; the objects present
+  when the frame starts (a secondary detector adds children while it
+  goes). Crops go to the backend 8 per call; the Metal preprocessor already
+  took an ROI (`MLNetworkInfo.roi`). VTPixelTransfer cannot crop without
+  attaching a clean aperture to the shared source buffer, so secondary
+  needs `scaler=metal`.
+- **Per-track cache** (secondary classifiers, `secondary-reinfer-interval`
+  N > 0): (source, object_id) -> classifications and the frame they were
+  computed on. A tracked object reuses them for N frames, also on batches
+  skipped by `interval`; untracked objects are always inferred. Entries
+  not seen for 1024 batches are dropped. 8 streams with tracker and
+  YOLOv8n-cls on vehicles: 631 frames/s with N=15, 260 with N=0, 738
+  without the classifier.
+- **Classification meta**: `MLClassification` (component, class, confidence,
+  label) arrays on `MLObjectMeta` and `MLFrameMeta`, stored in a
+  `_reserved` slot (struct sizes and the Python mirror unchanged), kept
+  with the struct in the pool and emptied on reuse, deep copied with the
+  buffer. A re-inferred object has its old results from that component
+  replaced, not appended.
 - **Preprocess**: Metal by default (`[preprocess] scaler=metal`,
-  `pad-value=114`), or `scaler=vt` (VTPixelTransfer, black padding).
+  `pad-value=114`), or `scaler=vt` (VTPixelTransfer, black padding,
+  primary only).
 - Meta: one `MLObjectMeta` per detection (`unique_component_id`, class,
-  label, confidence, rect = detector_rect), `infer_done` on the frame.
-  `interval=N` infers one batch then skips N.
+  label, confidence, rect = detector_rect), `infer_done` on the frame for
+  primary inference. `interval=N` infers one batch then skips N.
+- Tests without a model: `tests/test_mlinfer_tasks.c` registers a fake
+  backend (subclass), a parser and a classifier subclass, and runs
+  secondary classifier, cache, primary classifier and secondary detector
+  pipelines through the factories.
 - `tools/mlstream-app` runs a pipeline described by an INI config
-  (`deepstream-app -c`).
+  (`deepstream-app -c`), `[secondary-gieN]` after the tracker.
 - `tools/mlstream-dump` prints a pipeline's meta as JSON lines.
 
 Validation (YOLOv8n, `sample_720p.mp4` frame 0, vs Ultralytics' own

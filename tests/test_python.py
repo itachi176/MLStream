@@ -135,6 +135,46 @@ class Bindings(unittest.TestCase):
         # ids are per object, far fewer than tracked detections
         self.assertLess(len(ids), tracked / 5)
 
+    def test_secondary_classifier(self):
+        cls = CONFIG.parent / "yolov8n_cls.ini"
+        if not (CONFIG.parent.parent / "models" / "yolov8n-cls.mlpackage").exists():
+            self.skipTest("needs tools/export_yolo.sh yolov8n-cls")
+        p = mlstream.Pipeline([str(SAMPLE)], config=str(CONFIG), tracker=True,
+                              secondary=[str(cls)])
+        self.assertIn("yolov8n_cls.ini", p.describe())
+        classified = 0
+
+        @p.on_frame
+        def count(f):
+            nonlocal classified
+            for o in f["objects"]:
+                for c in o["classifications"]:
+                    self.assertEqual(c["component_id"], 2)
+                    self.assertIn(o["label"], ("car", "motorcycle", "bus", "truck"))
+                    self.assertTrue(c["label"])
+                    classified += 1
+            if f["frame_num"] >= 59:
+                p.stop()
+
+        p.run()
+        self.assertGreater(classified, 0)
+
+    def test_add_classification(self):
+        p = mlstream.Pipeline([str(SAMPLE)])
+        seen = []
+
+        @p.on_batch
+        def add(batch, buf):
+            for f in batch.frames:
+                o = f.add_object("thing", (1, 2, 30, 40))
+                o.add_classification("red", 0.75, class_id=3, component_id=9)
+                seen.append(o.to_dict()["classifications"])
+            p.stop()
+
+        p.run()
+        self.assertEqual(seen[0], [{"component_id": 9, "class_id": 3,
+                                    "label": "red", "confidence": 0.75}])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

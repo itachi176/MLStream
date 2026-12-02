@@ -6,12 +6,24 @@
  * One line per frame:
  *   {"batch":0,"source":0,"frame":0,"pts":0.000,"infer":true,"w":1280,"h":720,
  *    "objects":[{"class":2,"label":"car","conf":0.91,"box":[x,y,w,h],
- *                "id":7}, ...]}       (id: with mltracker, once tracked)
+ *                "id":7,"cls":[{"gie":2,"label":"minivan","conf":0.72}]},
+ *               ...],
+ *    "cls":[...]}
+ * (id: with mltracker, once tracked; cls: classifier results, on objects
+ * for secondary classifiers, on the frame for primary ones)
  * Summary (objects per label, timing) goes to stderr.
  */
 #include <gst/app/gstappsink.h>
 #include <gst/gst.h>
 #include <mlstream/mlbatchmeta.h>
+
+static void
+append_cls (GString *line, const MLClassification *c, gboolean first)
+{
+  g_string_append_printf (line, "%s{\"gie\":%d,\"class\":%d,\"label\":\"%s\","
+      "\"conf\":%.3f}", first ? "" : ",", c->unique_component_id, c->class_id,
+      c->label, c->confidence);
+}
 
 int
 main (int argc, char **argv)
@@ -71,13 +83,26 @@ main (int argc, char **argv)
         if (o->object_id != ML_UNTRACKED_OBJECT_ID)     /* mltracker */
           g_string_append_printf (line, ",\"id\":%" G_GUINT64_FORMAT,
               o->object_id);
+        if (ml_object_meta_get_num_classifications (o)) {
+          g_string_append (line, ",\"cls\":[");
+          for (guint c = 0; c < ml_object_meta_get_num_classifications (o); c++)
+            append_cls (line, ml_object_meta_get_classification (o, c), !c);
+          g_string_append_c (line, ']');
+        }
         g_string_append_c (line, '}');
         cnt = GPOINTER_TO_SIZE (g_hash_table_lookup (per_label, o->label));
         g_hash_table_replace (per_label, g_strdup (o->label),
             GSIZE_TO_POINTER (cnt + 1));
         objects++;
       }
-      g_string_append (line, "]}");
+      g_string_append_c (line, ']');
+      if (ml_frame_meta_get_num_classifications (f)) {
+        g_string_append (line, ",\"cls\":[");
+        for (guint c = 0; c < ml_frame_meta_get_num_classifications (f); c++)
+          append_cls (line, ml_frame_meta_get_classification (f, c), !c);
+        g_string_append_c (line, ']');
+      }
+      g_string_append_c (line, '}');
       g_print ("%s\n", line->str);
       g_string_free (line, TRUE);
       frames++;

@@ -20,6 +20,8 @@ foreach t : [
     ['test_mlosd', [mlstreammemory_dep, mlstreammeta_dep, gst_app_dep],
                     [gstmlstream]],
     ['test_mltracker', [mlstreammeta_dep, gst_app_dep], [gstmlstream]],
+    ['test_mlinfer_tasks', [mlstreaminfer_dep, mlstreammeta_dep, gst_app_dep],
+                    [gstmlstream]],
     ['test_mlurisrcbin', [mlstreammeta_dep, gst_app_dep],
                     [gstmlstream, rtsp_test_server]],
   ]
