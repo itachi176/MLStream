@@ -68,12 +68,15 @@ class Pipeline:
     sync         play sources at their own speed (default: True with
                  display, False otherwise, i.e. as fast as possible)
     interval     run the model on 1 batch out of interval+1
+    tracker      give objects a persistent id (object_id): True, or a dict
+                 of mltracker properties, e.g. {"max-age": 60}
     reconnect    seconds between RTSP reconnects (0 = never)
     """
 
     def __init__(self, sources, config=None, *, width=1280, height=720,
                  display=False, tiler=None, display_size=(1280, 720),
-                 sink="osxvideosink", sync=None, interval=None, reconnect=5):
+                 sink="osxvideosink", sync=None, interval=None, reconnect=5,
+                 tracker=False):
         if not sources:
             raise ValueError("no sources")
         if len(sources) > 16:
@@ -90,6 +93,9 @@ class Pipeline:
         self.sync = display if sync is None else sync
         self.interval = interval
         self.reconnect = reconnect
+        # True -> default settings; a dict (even empty) -> these properties
+        self.tracker = ({} if tracker is True else
+                        dict(tracker) if tracker not in (None, False) else None)
 
         self._frame_cbs = []
         self._batch_cbs = []
@@ -127,10 +133,14 @@ class Pipeline:
                  f"height={self.height} ! queue max-size-buffers=4"]
         if self.config:
             iv = f" interval={self.interval}" if self.interval is not None else ""
-            parts.append(f"mlinfer name=infer config-file=\"{self.config}\"{iv} "
-                         "! queue max-size-buffers=4")
+            infer = f"mlinfer config-file=\"{self.config}\"{iv}"
         else:
-            parts.append("identity name=infer")
+            infer = "identity"
+        if self.tracker is not None:
+            props = "".join(f" {k}={v}" for k, v in self.tracker.items())
+            infer += f" ! mltracker{props}"
+        # callbacks see the batch here: after inference and tracking
+        parts.append(f"{infer} ! identity name=infer ! queue max-size-buffers=4")
         if self.display:
             rows, cols = self.tiler or (0, 0)
             w, h = self.display_size

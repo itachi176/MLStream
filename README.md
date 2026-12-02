@@ -129,6 +129,7 @@ build/tools/mlstream-app -c configs/app_samples.ini
 
 ```sh
 /opt/homebrew/bin/python3 examples/python/detect.py samples/deepstream/sample_720p.mp4 --display
+/opt/homebrew/bin/python3 examples/python/detect.py samples/deepstream/sample_720p.mp4 --track   # + object ids
 ```
 
 See [Python](#python) for writing your own scripts.
@@ -267,6 +268,7 @@ output-file=cameras.mp4
 | `[sourceN]` | `uri`, `num-sources`, `reconnect-interval`, `reconnect-attempts`, `data-timeout`, `latency`, `rtsp-protocols` | one group per source (`num-sources=8` repeats it); `uri` is any URI or a file path |
 | `[streammux]` | `width`, `height`, `batched-push-timeout`, `enable-padding`, `sync-inputs` | batch size is the number of sources (at most 16) |
 | `[primary-gie]` | `config-file`, `interval` | the model config ([Models and config files](#models-and-config-files)) |
+| `[tracker]` | `max-age`, `min-hits`, `match-iou`, `track-high-thresh`, `track-low-thresh`, `new-track-thresh`, `class-agnostic` | persistent object ids ([mltracker](#elements)) |
 | `[tiled-display]` | `rows`, `columns`, `width`, `height` | on by default; rows and columns are automatic |
 | `[osd]` | `display-fps`, `display-bbox`, `display-text`, `border-width`, `text-size` | |
 | `[sinkN]` | `type`, `sync`, `output-file`, `bitrate`, `codec`, `rtsp-port`, `rtsp-path`, `udp-port` | `type`: `fakesink` (1), `display` (2), `file` (3), `rtsp` (4); several sinks are fed through a `tee` |
@@ -371,7 +373,9 @@ Main `Pipeline` options: `width`, `height` (mux output), `display`,
 `tiler=(rows, columns)`, `display_size`, `sink` (`"glimagesink"` for a
 resizable window), `sync` (play at the sources' pace; default on with
 display), `interval` (run the model on 1 batch out of `interval + 1`),
-`reconnect` (seconds between RTSP reconnects, 0 = never).
+`reconnect` (seconds between RTSP reconnects, 0 = never), `tracker`
+(`True`, or a dict of `mltracker` properties such as `{"max-age": 60}`:
+objects get an `object_id`).
 `p.describe()` returns the equivalent `gst-launch-1.0` description.
 
 On macOS a video window needs the Cocoa event loop on the main thread;
@@ -438,6 +442,7 @@ gst-launch-1.0 mlstreammux name=m width=1280 height=720 ! fakesink \
 | `mldec` | `nvv4l2decoder` | H.264/HEVC hardware decode (VideoToolbox) to zero-copy frames |
 | `mlstreammux` | `nvstreammux` | N streams to batches with `MLBatchMeta`; hardware scaling |
 | `mlinfer` | `nvinfer` | Core ML model on every frame of a batch; results as `MLObjectMeta` |
+| `mltracker` | `nvtracker` | Persistent object ids across frames (ByteTrack-style); fills the frames `interval` skips |
 | `mltiler` | `nvmultistreamtiler` | Batch to one grid frame (Metal); object boxes mapped to tiles |
 | `mlosd` | `nvdsosd` | Draws boxes, labels and per-stream FPS |
 | `mlupload` | `nvvideoconvert` | System-memory video into MLStream frames (copies) |
@@ -460,6 +465,11 @@ Main properties (`gst-inspect-1.0 <element>` lists all of them):
 | | `sync-inputs` | true | keep each source's frame rate when they differ |
 | `mlinfer` | `config-file` | | model config, see below |
 | | `interval` | -1 | batches to skip between inferences, -1 = from config |
+| `mltracker` | `max-age` | 30 | frames an object may be missing and keep its id |
+| | `min-hits` | 2 | detections in a row before an object gets its id |
+| | `track-high-thresh`, `track-low-thresh`, `new-track-thresh` | 0.25, 0.1, 0.25 | ByteTrack score thresholds |
+| | `match-iou` | 0.2 | minimum overlap between a track and a detection |
+| | `class-agnostic` | false | match across classes (helps when the model hesitates between car and truck) |
 | `mltiler` | `rows`, `columns` | 0 | grid, 0 = automatic |
 | | `width`, `height` | 1920x1080 | output size |
 | | `show-source` | -1 | show only this source, full frame |
@@ -468,6 +478,21 @@ Main properties (`gst-inspect-1.0 <element>` lists all of them):
 
 Sources keep their tile: source `k` is always tile `k`, and a stream that
 ends leaves a black tile.
+
+`mltracker` goes right after `mlinfer`. Tracked objects get
+`object_id` (counting from 1 per source), a smoothed `rect` (the detector's
+box stays in `detector_rect`), and `mlosd` labels them `person #12 0.91`.
+Objects seen only once so far keep `object_id` unset; nothing is removed.
+On frames `mlinfer` skips (`interval`), the tracker adds the objects at
+their predicted position, so ids and boxes stay on every frame:
+`interval=2` runs the model on a third of the frames. Tracking costs no
+measurable throughput (745 vs 743 frames/s with 8 streams).
+
+```sh
+gst-launch-1.0 mlurisrcbin uri=file://$PWD/samples/deepstream/sample_walk.mov ! m.sink_0 \
+  mlstreammux name=m width=1280 height=720 ! mlinfer config-file=configs/yolov8n.ini interval=2 \
+  ! mltracker ! mltiler ! mlosd ! mldownload ! videoconvert ! osxvideosink
+```
 
 ## Models and config files
 

@@ -5,7 +5,8 @@
  *
  * One line per frame:
  *   {"batch":0,"source":0,"frame":0,"pts":0.000,"infer":true,"w":1280,"h":720,
- *    "objects":[{"class":2,"label":"car","conf":0.91,"box":[x,y,w,h]}, ...]}
+ *    "objects":[{"class":2,"label":"car","conf":0.91,"box":[x,y,w,h],
+ *                "id":7}, ...]}       (id: with mltracker, once tracked)
  * Summary (objects per label, timing) goes to stderr.
  */
 #include <gst/app/gstappsink.h>
@@ -64,9 +65,13 @@ main (int argc, char **argv)
         MLObjectMeta *o = ml_frame_meta_get_object (f, k);
         guint64 cnt;
         g_string_append_printf (line, "%s{\"class\":%d,\"label\":\"%s\","
-            "\"conf\":%.3f,\"box\":[%.1f,%.1f,%.1f,%.1f]}", k ? "," : "",
+            "\"conf\":%.3f,\"box\":[%.1f,%.1f,%.1f,%.1f]", k ? "," : "",
             o->class_id, o->label, o->confidence, o->rect.left, o->rect.top,
             o->rect.width, o->rect.height);
+        if (o->object_id != ML_UNTRACKED_OBJECT_ID)     /* mltracker */
+          g_string_append_printf (line, ",\"id\":%" G_GUINT64_FORMAT,
+              o->object_id);
+        g_string_append_c (line, '}');
         cnt = GPOINTER_TO_SIZE (g_hash_table_lookup (per_label, o->label));
         g_hash_table_replace (per_label, g_strdup (o->label),
             GSIZE_TO_POINTER (cnt + 1));

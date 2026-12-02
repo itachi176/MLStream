@@ -3,6 +3,18 @@
 All notable changes to MLStream. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0 the API and ABI may change between minor versions.
 
+## [Unreleased]
+
+### Added
+
+- `mltracker` (like nvtracker): persistent object ids across frames,
+  ByteTrack-style (two-round IoU matching, Kalman filter), per source;
+  smoothed boxes with the detector's box kept; objects predicted on frames
+  skipped by `mlinfer interval`; no measurable throughput cost
+- `mlosd` labels tracked objects `class #id confidence`
+- `mlstream-app` `[tracker]` group; Python `Pipeline(tracker=True)`,
+  `detect.py --track`; `mlstream-dump` prints `id`
+
 ## [0.1.0] - 2026-11-30
 
 First public version.

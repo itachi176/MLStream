@@ -59,9 +59,10 @@ src_7 → mldec ─┘
 | 8 | performance: concurrency, SIMD parser, Metal preprocess, queues | done (first pass) |
 | S2 | sources: `mlurisrcbin` (file/RTSP, reconnect), mux `sync-inputs` | done |
 | B | Python bindings (`mlstream.meta`, `mlstream.Pipeline`), install script | done |
-| next | `mltracker`; outputs (JSON/MQTT, recording); SGIE/classifier; Swift API | |
-| 9 | `mltracker`, `interval` | |
-| 10 | demux, RTSP, SGIE, msgbroker, Swift API | |
+| A | `mlstream-app -c config.ini` (sources, sinks: display/file/RTSP) | done |
+| 9 | `mltracker` (ByteTrack-style, fills `interval` frames) | done |
+| v0.2 | `mlanalytics` (line crossing, ROI, overcrowding), message output (JSON/HTTP/MQTT), AV1 decode, CI | next |
+| v0.3 | secondary classifier, demux, more parsers, runtime source add/remove, Swift API | |
 
 ## mldec notes
 
@@ -314,3 +315,22 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
 - Max 16 frames per batch (GstBuffer memory limit). Hidden behind
   `ml_buffer_peek_pixel_buffer()`; can move to a single batch memory later.
 - `gst_memory_map()` fails on planar formats (NV12/I420/P010) by design.
+
+## mltracker notes
+
+- Core in `mltrackercore.c`, independent of GStreamer buffers (tested on
+  synthetic scenes in `tests/test_tracker_core.c`); `gstmltracker.c` maps
+  `MLObjectMeta` to it and back.
+- ByteTrack association: high-score detections vs confirmed tracks (active
+  and lost), then low-score detections vs the remaining active tracks, then
+  high-score detections vs tentative tracks; leftovers start tracks. Greedy
+  matching by IoU against the Kalman-predicted box, per class unless
+  `class-agnostic`.
+- Kalman filter on (cx, cy, w, h) with constant velocity; with the diagonal
+  noise of SORT/ByteTrack the 8x8 filter is four independent 2x2 filters.
+- The tracker never removes detections. Ids are assigned at confirmation
+  (`min-hits`), count from 1 per source, and survive `max-age` frames
+  without a match. Frames without inference (`infer_done` false and no
+  objects) get the active tracks at their predicted position.
+- State per `source_id`; reset when a source's `frame_num` goes back and on
+  flush.

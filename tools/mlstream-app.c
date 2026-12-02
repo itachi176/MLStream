@@ -8,7 +8,8 @@
  * The config describes the sources and the stages; the app builds
  *
  *   [sourceN] mlurisrcbin ! queue -> mlstreammux -> [primary-gie] mlinfer
- *     -> [tiled-display] mltiler -> [osd] mlosd -> [sinkN] (tee if several)
+ *     -> [tracker] mltracker -> [tiled-display] mltiler
+ *     -> [osd] mlosd -> [sinkN] (tee if several)
  *
  * Groups and keys (names follow deepstream-app where they exist):
  *
@@ -18,7 +19,9 @@
  *   [streammux]     width  height  batched-push-timeout  enable-padding
  *                   sync-inputs
  *   [primary-gie]   enable  config-file  interval
- *   [tiled-display] enable  rows  columns  width  height
+ *   [tracker]       enable  track-high-thresh  track-low-thresh
+ *                   new-track-thresh  match-iou  max-age  min-hits
+ *                   class-agnostic *   [tiled-display] enable  rows  columns  width  height
  *   [osd]           enable  display-fps  display-bbox  display-text
  *                   border-width  text-size
  *   [sinkN]         enable  type=fakesink|display|file|rtsp (or 1|2|3|4)
@@ -114,6 +117,17 @@ static const Key mux_keys[] = {
 };
 static const Key gie_keys[] = {
   {"enable", NULL}, {"config-file", NULL}, {"interval", "interval"},
+  {NULL, NULL}
+};
+static const Key tracker_keys[] = {
+  {"enable", NULL},
+  {"track-high-thresh", "track-high-thresh"},
+  {"track-low-thresh", "track-low-thresh"},
+  {"new-track-thresh", "new-track-thresh"},
+  {"match-iou", "match-iou"},
+  {"max-age", "max-age"},
+  {"min-hits", "min-hits"},
+  {"class-agnostic", "class-agnostic"},
   {NULL, NULL}
 };
 static const Key tiler_keys[] = {
@@ -407,7 +421,7 @@ build_description (App *app, GError **err)
   /* known groups */
   {
     static const gchar *known[] = { "application", "streammux",
-      "primary-gie", "tiled-display", "osd", NULL
+      "primary-gie", "tracker", "tiled-display", "osd", NULL
     };
     gchar **groups = g_key_file_get_groups (app->kf, NULL);
     for (gchar **g = groups; *g; g++) {
@@ -509,11 +523,25 @@ build_description (App *app, GError **err)
         "name=pgie config-file=");
     append_quoted (app->desc, path);
     append_props (app, "primary-gie", gie_keys);
-    g_string_append (app->desc, " ! queue max-size-buffers=4");
     g_free (path);
     g_free (last);
     last = g_strdup ("pgie");
   }
+
+  /* tracker: right after inference, in its thread (metadata only) */
+  if (g_key_file_has_group (app->kf, "tracker"))
+    check_keys (app, "tracker", tracker_keys);
+  if (group_enabled (app, "tracker")) {
+    if (!group_enabled (app, "primary-gie"))
+      g_printerr ("warning: [tracker] without [primary-gie]: nothing to "
+          "track unless objects are added another way\n");
+    g_string_append (app->desc, " ! mltracker name=tracker");
+    append_props (app, "tracker", tracker_keys);
+    g_free (last);
+    last = g_strdup ("tracker");
+  }
+  if (group_enabled (app, "primary-gie") || group_enabled (app, "tracker"))
+    g_string_append (app->desc, " ! queue max-size-buffers=4");
 
   /* perf counting point: the batch as it leaves inference (or the mux) */
   app->perf_element = g_strdup (last);

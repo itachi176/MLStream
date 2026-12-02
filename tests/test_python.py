@@ -108,6 +108,33 @@ class Bindings(unittest.TestCase):
         self.assertGreater(labels.get("car", 0), 60)
         self.assertGreater(labels.get("person", 0), 60)
 
+    @unittest.skipUnless(MODEL.exists() and SAMPLE.exists(),
+                         "needs models/ and samples/ (see README)")
+    def test_tracker(self):
+        self.assertIn("mltracker", mlstream.Pipeline(
+            [str(SAMPLE)], config=str(CONFIG), tracker=True).describe())
+        self.assertNotIn("mltracker", mlstream.Pipeline(
+            [str(SAMPLE)], config=str(CONFIG)).describe())
+        p = mlstream.Pipeline([str(SAMPLE)], config=str(CONFIG),
+                              tracker={"max-age": 60})
+        tracked = 0
+        ids = set()
+
+        @p.on_frame
+        def count(f):
+            nonlocal tracked
+            for o in f["objects"]:
+                if o["object_id"] is not None:
+                    tracked += 1
+                    ids.add(o["object_id"])
+            if f["frame_num"] >= 59:
+                p.stop()
+
+        p.run()
+        self.assertGreater(tracked, 100)
+        # ids are per object, far fewer than tracked detections
+        self.assertLess(len(ids), tracked / 5)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

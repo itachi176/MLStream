@@ -1,6 +1,9 @@
 """Print detections per frame (DeepStream test1 style).
 
-    /opt/homebrew/bin/python3 examples/python/detect.py SOURCE... [--display]
+    /opt/homebrew/bin/python3 examples/python/detect.py SOURCE... [--display] [--track]
+
+--track gives each object a persistent id (mltracker) and also prints how
+many distinct objects of each class were seen.
 
 SOURCE: video files or URIs (rtsp://...), up to 16.
 Uses configs/yolov8n.ini of this repository (override: MLSTREAM_CONFIG).
@@ -23,17 +26,25 @@ srcs = [a for a in sys.argv[1:] if not a.startswith("--")]
 if not srcs:
     sys.exit(__doc__)
 config = os.environ.get("MLSTREAM_CONFIG", ROOT / "configs" / "yolov8n.ini")
-p = mlstream.Pipeline(srcs, config=config, display="--display" in sys.argv)
+track = "--track" in sys.argv
+p = mlstream.Pipeline(srcs, config=config, display="--display" in sys.argv,
+                      tracker=track)
 totals = Counter()
+seen = {}                       # (source, object id) -> label
 
 
 @p.on_frame
 def on_frame(f):
     c = Counter(o["label"] for o in f["objects"])
     totals.update(c)
+    for o in f["objects"]:
+        if o["object_id"] is not None:
+            seen[(f["source_id"], o["object_id"])] = o["label"]
     if f["frame_num"] % 30 == 0:
         print(f"src {f['source_id']} frame {f['frame_num']}: {dict(c)}")
 
 
 p.run()
-print(f"{p.frames} frames, totals: {dict(totals.most_common(5))}")
+print(f"{p.frames} frames, detections: {dict(totals.most_common(5))}")
+if track:
+    print(f"distinct objects: {dict(Counter(seen.values()).most_common(5))}")

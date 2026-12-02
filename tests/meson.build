@@ -19,6 +19,7 @@ foreach t : [
     ['test_mlinfer', [mlstreammeta_dep, gst_app_dep], [gstmlstream]],
     ['test_mlosd', [mlstreammemory_dep, mlstreammeta_dep, gst_app_dep],
                     [gstmlstream]],
+    ['test_mltracker', [mlstreammeta_dep, gst_app_dep], [gstmlstream]],
     ['test_mlurisrcbin', [mlstreammeta_dep, gst_app_dep],
                     [gstmlstream, rtsp_test_server]],
   ]
@@ -34,6 +35,13 @@ test('test_preprocess', executable('test_preprocess',
                     dependency('appleframeworks',
                       modules : ['Metal', 'Foundation', 'CoreVideo'])]),
   env : test_env, timeout : 60)
+
+# Tracker core: pure C inside the plugin, built in directly.
+test('test_tracker_core', executable('test_tracker_core',
+    'test_tracker_core.c', '../plugins/mlstream/mltrackercore.c',
+    include_directories : include_directories('../plugins/mlstream'),
+    dependencies : [mlstreammeta_dep]),
+  env : test_env, timeout : 30)
 
 # Python bindings (skipped, exit 77, when that Python has no PyGObject).
 python_for_tests = find_program(get_option('python'), 'python3', required : false)

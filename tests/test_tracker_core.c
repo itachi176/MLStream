@@ -1,0 +1,295 @@
+/*
+ * Unit tests for the tracker core (mltrackercore.c) on synthetic scenes with
+ * known ground truth: id stability, crossing objects, occlusion, interval
+ * prediction, low-score round, classes and sources kept apart.
+ */
+#include <glib.h>
+
+#include "mltrackercore.h"
+
+static MLTrackerDet
+det (gfloat x, gfloat y, gfloat w, gfloat h, gfloat score, gint cls)
+{
+  MLTrackerDet d = { {x, y, w, h}, score, cls, cls ? "car" : "person", 1 };
+  return d;
+}
+
+static guint64
+id_of (GArray *out, guint i)
+{
+  return g_array_index (out, MLTrackerOut, i).id;
+}
+
+/* One object moving right: untracked on the first frame (min-hits 2), then
+ * a single id for the whole run, filtered box close to the truth. */
+static void
+test_single_object (void)
+{
+  MLTrackerCore *c = ml_tracker_core_new (NULL);
+  GArray *out = g_array_new (FALSE, FALSE, sizeof (MLTrackerOut));
+  guint64 id = 0;
+
+  for (gint f = 0; f < 100; f++) {
+    MLTrackerDet d = det (10 + 4 * f, 100, 50, 100, 0.9f, 0);
+    ml_tracker_core_update (c, 0, &d, 1, TRUE, out);
+    g_assert_cmpuint (out->len, ==, 1);
+    if (f == 0) {
+      g_assert_cmpuint (id_of (out, 0), ==, ML_UNTRACKED_OBJECT_ID);
+      continue;
+    }
+    if (f == 1)
+      id = id_of (out, 0);
+    g_assert_cmpuint (id_of (out, 0), ==, id);
+    MLRect r = g_array_index (out, MLTrackerOut, 0).rect;
+    if (f > 10)
+      g_assert_cmpfloat (ABS (r.left - d.rect.left), <, 3.0f);
+  }
+  g_assert_cmpuint (id, ==, 1);
+  g_array_unref (out);
+  ml_tracker_core_free (c);
+}
+
+/* Two people walking towards each other and crossing (boxes overlap for a
+ * few frames): the Kalman velocity keeps each id on its own object. */
+static void
+test_crossing (void)
+{
+  MLTrackerCore *c = ml_tracker_core_new (NULL);
+  GArray *out = g_array_new (FALSE, FALSE, sizeof (MLTrackerOut));
+  guint64 id_a = 0, id_b = 0;
+
+  for (gint f = 0; f < 60; f++) {
+    MLTrackerDet d[2] = {
+      det (0 + 8 * f, 100, 40, 100, 0.9f, 0),   /* A: left -> right */
+      det (472 - 8 * f, 110, 40, 100, 0.8f, 0), /* B: right -> left */
+    };
+    ml_tracker_core_update (c, 0, d, 2, TRUE, out);
+    if (f == 2) {
+      id_a = id_of (out, 0);
+      id_b = id_of (out, 1);
+      g_assert_cmpuint (id_a, !=, id_b);
+    } else if (f > 2) {
+      g_assert_cmpuint (id_of (out, 0), ==, id_a);
+      g_assert_cmpuint (id_of (out, 1), ==, id_b);
+    }
+  }
+  g_array_unref (out);
+  ml_tracker_core_free (c);
+}
+
+/* Missing for a few frames (occluded): the same id comes back. Missing
+ * longer than max-age: a new id. */
+static void
+test_occlusion (void)
+{
+  MLTrackerParams p;
+  MLTrackerCore *c;
+  GArray *out = g_array_new (FALSE, FALSE, sizeof (MLTrackerOut));
+  guint64 id = 0;
+  gint f;
+
+  ml_tracker_params_init (&p);
+  p.max_age = 10;
+  c = ml_tracker_core_new (&p);
+  for (f = 0; f < 20; f++) {
+    MLTrackerDet d = det (100 + 3 * f, 100, 60, 120, 0.9f, 0);
+    ml_tracker_core_update (c, 0, &d, 1, TRUE, out);
+  }
+  id = id_of (out, 0);
+  for (; f < 28; f++)           /* 8 frames hidden */
+    ml_tracker_core_update (c, 0, NULL, 0, TRUE, out);
+  {
+    MLTrackerDet d = det (100 + 3 * f, 100, 60, 120, 0.9f, 0);
+    ml_tracker_core_update (c, 0, &d, 1, TRUE, out);
+    g_assert_cmpuint (id_of (out, 0), ==, id);
+  }
+  for (f++; f < 45; f++)        /* 16 frames hidden > max-age */
+    ml_tracker_core_update (c, 0, NULL, 0, TRUE, out);
+  g_assert_cmpuint (ml_tracker_core_num_tracks (c, 0), ==, 0);
+  for (gint k = 0; k < 2; k++) {
+    MLTrackerDet d = det (100 + 3 * f, 100, 60, 120, 0.9f, 0);
+    ml_tracker_core_update (c, 0, &d, 1, TRUE, out);
+    f++;
+  }
+  g_assert_cmpuint (id_of (out, 0), ==, id + 1);
+  g_array_unref (out);
+  ml_tracker_core_free (c);
+}
+
+/* Detections on 1 frame out of 3 (mlinfer interval=2): frames in between
+ * report the track at its predicted position, with the same id. */
+static void
+test_interval_prediction (void)
+{
+  MLTrackerCore *c = ml_tracker_core_new (NULL);
+  GArray *out = g_array_new (FALSE, FALSE, sizeof (MLTrackerOut));
+  guint64 id = ML_UNTRACKED_OBJECT_ID;
+
+  for (gint f = 0; f < 60; f++) {
+    gfloat x = 50 + 5 * f;
+    if (f % 3 == 0) {
+      MLTrackerDet d = det (x, 200, 40, 80, 0.9f, 0);
+      ml_tracker_core_update (c, 0, &d, 1, TRUE, out);
+      g_assert_cmpuint (out->len, ==, 1);
+      if (f >= 3) {
+        if (id == ML_UNTRACKED_OBJECT_ID)
+          id = id_of (out, 0);
+        g_assert_cmpuint (id_of (out, 0), ==, id);
+      }
+    } else {
+      ml_tracker_core_update (c, 0, NULL, 0, FALSE, out);
+      if (id == ML_UNTRACKED_OBJECT_ID) {
+        g_assert_cmpuint (out->len, ==, 0);     /* not confirmed yet */
+        continue;
+      }
+      g_assert_cmpuint (out->len, ==, 1);
+      const MLTrackerOut *o = &g_array_index (out, MLTrackerOut, 0);
+      g_assert_cmpint (o->det_index, ==, -1);
+      g_assert_cmpuint (o->id, ==, id);
+      g_assert_cmpstr (o->label, ==, "person");
+      if (f > 20)               /* velocity learnt: follows the object */
+        g_assert_cmpfloat (ABS (o->rect.left - x), <, 6.0f);
+    }
+  }
+  g_array_unref (out);
+  ml_tracker_core_free (c);
+}
+
+/* Confidence drops (partial occlusion): low-score detections keep the
+ * track (second round) but never start one. */
+static void
+test_low_score_round (void)
+{
+  MLTrackerCore *c = ml_tracker_core_new (NULL);
+  GArray *out = g_array_new (FALSE, FALSE, sizeof (MLTrackerOut));
+  guint64 id;
+
+  for (gint f = 0; f < 10; f++) {
+    MLTrackerDet d = det (100 + 2 * f, 100, 50, 100, 0.8f, 0);
+    ml_tracker_core_update (c, 0, &d, 1, TRUE, out);
+  }
+  id = id_of (out, 0);
+  for (gint f = 10; f < 20; f++) {
+    MLTrackerDet d[2] = {
+      det (100 + 2 * f, 100, 50, 100, 0.15f, 0),        /* weak, same object */
+      det (400, 300, 50, 100, 0.15f, 0),                /* weak, new place */
+    };
+    ml_tracker_core_update (c, 0, d, 2, TRUE, out);
+    g_assert_cmpuint (id_of (out, 0), ==, id);
+    g_assert_cmpuint (id_of (out, 1), ==, ML_UNTRACKED_OBJECT_ID);
+  }
+  g_assert_cmpuint (ml_tracker_core_num_tracks (c, 0), ==, 1);
+  g_array_unref (out);
+  ml_tracker_core_free (c);
+}
+
+/* A car and a person on the same spot are separate tracks; another source
+ * has its own tracks and ids. */
+static void
+test_classes_and_sources (void)
+{
+  MLTrackerCore *c = ml_tracker_core_new (NULL);
+  GArray *out = g_array_new (FALSE, FALSE, sizeof (MLTrackerOut));
+
+  for (gint f = 0; f < 5; f++) {
+    MLTrackerDet d[2] = {
+      det (100, 100, 80, 80, 0.9f, 0),
+      det (102, 101, 80, 80, 0.9f, 2),
+    };
+    ml_tracker_core_update (c, 0, d, 2, TRUE, out);
+    ml_tracker_core_update (c, 1, d, 1, TRUE, out);
+  }
+  g_assert_cmpuint (ml_tracker_core_num_tracks (c, 0), ==, 2);
+  g_assert_cmpuint (ml_tracker_core_num_tracks (c, 1), ==, 1);
+  g_assert_cmpuint (id_of (out, 0), ==, 1);     /* source 1 counts from 1 */
+  ml_tracker_core_update (c, 0, (MLTrackerDet[]) {
+      det (100, 100, 80, 80, 0.9f, 0), det (102, 101, 80, 80, 0.9f, 2)}, 2,
+      TRUE, out);
+  g_assert_cmpuint (id_of (out, 0), !=, id_of (out, 1));
+
+  ml_tracker_core_reset_source (c, 0);
+  g_assert_cmpuint (ml_tracker_core_num_tracks (c, 0), ==, 0);
+  g_assert_cmpuint (ml_tracker_core_num_tracks (c, 1), ==, 1);
+  g_array_unref (out);
+  ml_tracker_core_free (c);
+}
+
+/* Many objects at random, some dropped out: no id is ever given to two
+ * objects in one frame, and ids per object stay constant. */
+static void
+test_many_objects (void)
+{
+  MLTrackerCore *c = ml_tracker_core_new (NULL);
+  GArray *out = g_array_new (FALSE, FALSE, sizeof (MLTrackerOut));
+  GRand *rnd = g_rand_new_with_seed (7);
+  enum { N = 25 };
+  gfloat x[N], y[N], vx[N], vy[N];
+  guint64 ids[N];
+  guint switches = 0;
+
+  for (gint i = 0; i < N; i++) {
+    x[i] = (i % 5) * 300 + 20;
+    y[i] = (i / 5) * 200 + 20;
+    vx[i] = g_rand_double_range (rnd, -3, 3);
+    vy[i] = g_rand_double_range (rnd, -2, 2);
+    ids[i] = ML_UNTRACKED_OBJECT_ID;
+  }
+  for (gint f = 0; f < 200; f++) {
+    MLTrackerDet d[N];
+    gint map[N], n = 0;
+    for (gint i = 0; i < N; i++) {
+      x[i] += vx[i];
+      y[i] += vy[i];
+      if (g_rand_double (rnd) < 0.05)   /* missed detection */
+        continue;
+      d[n] = det (x[i] + g_rand_double_range (rnd, -1, 1),
+          y[i] + g_rand_double_range (rnd, -1, 1), 60, 120,
+          g_rand_double_range (rnd, 0.3, 0.95), 0);
+      map[n++] = i;
+    }
+    ml_tracker_core_update (c, 0, d, n, TRUE, out);
+    GHashTable *seen = g_hash_table_new (g_int64_hash, g_int64_equal);
+    for (gint k = 0; k < n; k++) {
+      MLTrackerOut *o = &g_array_index (out, MLTrackerOut, k);
+      if (o->id == ML_UNTRACKED_OBJECT_ID)
+        continue;
+      g_assert_false (g_hash_table_contains (seen, &o->id));
+      g_hash_table_add (seen, &o->id);
+      if (ids[map[k]] == ML_UNTRACKED_OBJECT_ID)
+        ids[map[k]] = o->id;
+      else if (ids[map[k]] != o->id) {
+        switches++;
+        ids[map[k]] = o->id;
+      }
+    }
+    g_hash_table_destroy (seen);
+  }
+  g_assert_cmpuint (switches, ==, 0);
+  g_rand_free (rnd);
+  g_array_unref (out);
+  ml_tracker_core_free (c);
+}
+
+static void
+test_iou (void)
+{
+  MLRect a = { 0, 0, 10, 10 }, b = { 5, 0, 10, 10 }, c = { 20, 20, 5, 5 };
+  g_assert_cmpfloat_with_epsilon (ml_rect_iou (&a, &a), 1.0f, 1e-6);
+  g_assert_cmpfloat_with_epsilon (ml_rect_iou (&a, &b), 50.0f / 150.0f, 1e-6);
+  g_assert_cmpfloat (ml_rect_iou (&a, &c), ==, 0.0f);
+}
+
+int
+main (int argc, char **argv)
+{
+  g_test_init (&argc, &argv, NULL);
+  g_test_add_func ("/tracker/iou", test_iou);
+  g_test_add_func ("/tracker/single-object", test_single_object);
+  g_test_add_func ("/tracker/crossing", test_crossing);
+  g_test_add_func ("/tracker/occlusion", test_occlusion);
+  g_test_add_func ("/tracker/interval-prediction", test_interval_prediction);
+  g_test_add_func ("/tracker/low-score-round", test_low_score_round);
+  g_test_add_func ("/tracker/classes-and-sources", test_classes_and_sources);
+  g_test_add_func ("/tracker/many-objects", test_many_objects);
+  return g_test_run ();
+}

@@ -88,6 +88,22 @@ if grep -q "batch-size=3" <<< "$out" &&
    ! grep -q nowhere <<< "$out"; then ok "dry run"
 else fail "dry run: $out"; fi
 
+# ---- [tracker] goes after inference, keys become properties --------------
+cat > "$TMP/trk.ini" <<EOF
+[source0]
+uri=clip.mp4
+[tracker]
+max-age=45
+class-agnostic=1
+[sink0]
+type=fakesink
+EOF
+out=$("$APP" -c "$TMP/trk.ini" --dry-run 2>&1)
+if grep -q 'mltracker name=tracker max-age="45" class-agnostic="1"' <<< "$out" &&
+   grep -q "warning: \[tracker\] without \[primary-gie\]" <<< "$out"; then
+  ok "tracker group"
+else fail "tracker group: $out"; fi
+
 # ---- run to EOS: 2 sources, fakesink + file through a tee -------------------
 cat > "$TMP/run.ini" <<EOF
 [application]

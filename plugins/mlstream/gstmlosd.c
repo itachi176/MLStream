@@ -10,7 +10,8 @@
  *
  * Drawing: CoreGraphics bitmap context over the locked IOSurface (no copy;
  * the CPU only touches the pixels it draws) + CoreText for labels.
- * One colour per class id.
+ * One colour per class id; tracked objects (mltracker) are labelled
+ * "class #id confidence".
  *
  * display-fps: per-source frame rate (frames of that source reaching mlosd,
  * measured over 1 s windows) in the top-left corner of the frame's area
@@ -99,10 +100,17 @@ draw_label (GstMLOsd *self, CGContextRef ctx, const MLObjectMeta *o,
   CGFloat ascent, descent, leading, tw;
   CGFloat pad = 2.0, x, y, h;
 
+  gchar name[ML_MAX_LABEL_SIZE];
+
   if (o->label[0])
-    g_snprintf (text, sizeof (text), "%s %.2f", o->label, o->confidence);
+    g_strlcpy (name, o->label, sizeof (name));
   else
-    g_snprintf (text, sizeof (text), "%d %.2f", o->class_id, o->confidence);
+    g_snprintf (name, sizeof (name), "%d", o->class_id);
+  if (o->object_id != ML_UNTRACKED_OBJECT_ID)    /* mltracker */
+    g_snprintf (text, sizeof (text), "%s #%" G_GUINT64_FORMAT " %.2f", name,
+        o->object_id, o->confidence);
+  else
+    g_snprintf (text, sizeof (text), "%s %.2f", name, o->confidence);
 
   str = CFStringCreateWithCString (kCFAllocatorDefault, text,
       kCFStringEncodingUTF8);
