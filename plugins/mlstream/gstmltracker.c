@@ -5,7 +5,8 @@
  *   ... ! mlinfer ! mltracker ! mltiler ! mlosd ! ...
  *
  * In place on batches, metadata only (any caps, pixels untouched). For each
- * frame of the batch, per source (see mltrackercore.h for the algorithm):
+ * frame of the batch, per source (algorithm=bytetrack|sort|iou, see
+ * mltrackercore.h):
  *   - objects that belong to a confirmed track get MLObjectMeta.object_id
  *     (counting from 1 per source), rect = the filtered box and
  *     tracker_confidence; detector_rect keeps the detector's box;
@@ -27,6 +28,7 @@ GST_DEBUG_CATEGORY_STATIC (gst_ml_tracker_debug);
 
 enum {
   PROP_0,
+  PROP_ALGORITHM,
   PROP_HIGH_THRESH,
   PROP_LOW_THRESH,
   PROP_NEW_TRACK_THRESH,
@@ -42,6 +44,27 @@ static GstStaticPadTemplate src_template = GST_STATIC_PAD_TEMPLATE ("src",
     GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS_ANY);
 
 G_DEFINE_TYPE (GstMLTracker, gst_ml_tracker, GST_TYPE_BASE_TRANSFORM);
+
+#define GST_TYPE_ML_TRACKER_ALGORITHM (gst_ml_tracker_algorithm_get_type ())
+static GType
+gst_ml_tracker_algorithm_get_type (void)
+{
+  static GType type = 0;
+  static const GEnumValue values[] = {
+    {ML_TRACKER_BYTETRACK, "ByteTrack: Kalman filter, high then low score "
+          "matching (best through occlusion)", "bytetrack"},
+    {ML_TRACKER_SORT, "SORT: Kalman filter, one IoU matching round", "sort"},
+    {ML_TRACKER_IOU, "IOU: no motion model, IoU with the last detection "
+          "(cheapest, needs high fps)", "iou"},
+    {0, NULL, NULL}
+  };
+
+  if (g_once_init_enter (&type)) {
+    GType t = g_enum_register_static ("GstMLTrackerAlgorithm", values);
+    g_once_init_leave (&type, t);
+  }
+  return type;
+}
 
 static void
 track_frame (GstMLTracker *self, MLFrameMeta *f)
@@ -168,6 +191,9 @@ gst_ml_tracker_set_property (GObject *object, guint prop_id,
 
   GST_OBJECT_LOCK (self);
   switch (prop_id) {
+    case PROP_ALGORITHM:
+      self->params.algorithm = g_value_get_enum (value);
+      break;
     case PROP_HIGH_THRESH:
       self->params.high_thresh = g_value_get_float (value);
       break;
@@ -203,6 +229,9 @@ gst_ml_tracker_get_property (GObject *object, guint prop_id, GValue *value,
 
   GST_OBJECT_LOCK (self);
   switch (prop_id) {
+    case PROP_ALGORITHM:
+      g_value_set_enum (value, self->params.algorithm);
+      break;
     case PROP_HIGH_THRESH:
       g_value_set_float (value, self->params.high_thresh);
       break;
@@ -261,6 +290,9 @@ gst_ml_tracker_class_init (GstMLTrackerClass *klass)
   gobject_class->get_property = gst_ml_tracker_get_property;
   gobject_class->finalize = gst_ml_tracker_finalize;
 
+  g_object_class_install_property (gobject_class, PROP_ALGORITHM,
+      g_param_spec_enum ("algorithm", "Algorithm", "Tracking algorithm",
+          GST_TYPE_ML_TRACKER_ALGORITHM, d.algorithm, flags));
   g_object_class_install_property (gobject_class, PROP_HIGH_THRESH,
       g_param_spec_float ("track-high-thresh", "High threshold",
           "Detections with at least this score are matched first and can "
@@ -268,8 +300,8 @@ gst_ml_tracker_class_init (GstMLTrackerClass *klass)
   g_object_class_install_property (gobject_class, PROP_LOW_THRESH,
       g_param_spec_float ("track-low-thresh", "Low threshold",
           "Detections between this and track-high-thresh only extend "
-          "existing tracks (needs a detector threshold below "
-          "track-high-thresh)", 0.0f, 1.0f, d.low_thresh, flags));
+          "existing tracks (bytetrack only; needs a detector threshold "
+          "below track-high-thresh)", 0.0f, 1.0f, d.low_thresh, flags));
   g_object_class_install_property (gobject_class, PROP_NEW_TRACK_THRESH,
       g_param_spec_float ("new-track-thresh", "New track threshold",
           "Minimum score of an unmatched detection to start a track",
@@ -295,7 +327,7 @@ gst_ml_tracker_class_init (GstMLTrackerClass *klass)
   gst_element_class_add_static_pad_template (element_class, &src_template);
   gst_element_class_set_static_metadata (element_class,
       "MLStream tracker", "Filter/Analyzer/Video",
-      "Multi-object tracker (ByteTrack-style): persistent object ids in "
+      "Multi-object tracker (ByteTrack, SORT, IOU): persistent object ids in "
       "MLBatchMeta (like nvtracker)", "MLStream");
 
   trans_class->passthrough_on_same_caps = FALSE;

@@ -8,7 +8,9 @@ before 1.0 the API and ABI may change between minor versions.
 ### Added
 
 - `mltracker` (like nvtracker): persistent object ids across frames,
-  ByteTrack-style (two-round IoU matching, Kalman filter), per source;
+  per source; `algorithm=bytetrack` (default: two-round IoU matching,
+  Kalman filter), `sort` (Kalman filter, one round) or `iou` (no motion
+  model);
   smoothed boxes with the detector's box kept; objects predicted on frames
   skipped by `mlinfer interval`; no measurable throughput cost
 - `mlosd` labels tracked objects `class #id confidence`

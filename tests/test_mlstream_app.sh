@@ -93,16 +93,23 @@ cat > "$TMP/trk.ini" <<EOF
 [source0]
 uri=clip.mp4
 [tracker]
+algorithm=sort
 max-age=45
 class-agnostic=1
 [sink0]
 type=fakesink
 EOF
 out=$("$APP" -c "$TMP/trk.ini" --dry-run 2>&1)
-if grep -q 'mltracker name=tracker max-age="45" class-agnostic="1"' <<< "$out" &&
+if grep -q 'mltracker name=tracker algorithm="sort" max-age="45" class-agnostic="1"' <<< "$out" &&
    grep -q "warning: \[tracker\] without \[primary-gie\]" <<< "$out"; then
   ok "tracker group"
 else fail "tracker group: $out"; fi
+sed -i '' 's/algorithm=sort/algorithm=deepsort/' "$TMP/trk.ini"
+if out=$("$APP" -c "$TMP/trk.ini" --dry-run 2>&1); then
+  fail "bad tracker algorithm accepted"
+elif grep -q "algorithm=deepsort: expected bytetrack, sort or iou" <<< "$out"; then
+  ok "bad tracker algorithm"
+else fail "bad tracker algorithm: $out"; fi
 
 # ---- run to EOS: 2 sources, fakesink + file through a tee -------------------
 cat > "$TMP/run.ini" <<EOF

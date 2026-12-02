@@ -1,8 +1,15 @@
 /*
- * Multi-object tracker core (ByteTrack-style), independent of GStreamer
- * buffers so it can be tested on its own. Used by mltracker.
+ * Multi-object tracker core, independent of GStreamer buffers so it can be
+ * tested on its own. Used by mltracker. Three algorithms:
  *
- * Per source, each call is one frame:
+ *   ML_TRACKER_BYTETRACK (default), described below;
+ *   ML_TRACKER_SORT: same Kalman filter, but one matching round: detections
+ *     with score >= high_thresh against every track (no low-score round);
+ *   ML_TRACKER_IOU: no motion model: a track's box is its last detection,
+ *     matched by IoU (one round as SORT); on frames without detections the
+ *     tracks are reported where they were last seen.
+ *
+ * ByteTrack, per source, each call is one frame:
  *   - every track is predicted one frame ahead (constant-velocity Kalman
  *     filter on centre x/y, width, height);
  *   - with detections: high-score detections are matched to the tracks
@@ -25,9 +32,16 @@
 
 G_BEGIN_DECLS
 
+typedef enum {
+  ML_TRACKER_BYTETRACK,
+  ML_TRACKER_SORT,
+  ML_TRACKER_IOU,
+} MLTrackerAlgorithm;
+
 typedef struct {
+  MLTrackerAlgorithm algorithm;
   gfloat high_thresh;           /* first matching round, >= this score */
-  gfloat low_thresh;            /* second round: [low_thresh, high_thresh) */
+  gfloat low_thresh;            /* ByteTrack's second round: [low, high) */
   gfloat new_track_thresh;      /* unmatched detection starts a track */
   gfloat match_iou;             /* min IoU, first round */
   gfloat low_match_iou;         /* min IoU, second round */

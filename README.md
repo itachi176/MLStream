@@ -268,7 +268,7 @@ output-file=cameras.mp4
 | `[sourceN]` | `uri`, `num-sources`, `reconnect-interval`, `reconnect-attempts`, `data-timeout`, `latency`, `rtsp-protocols` | one group per source (`num-sources=8` repeats it); `uri` is any URI or a file path |
 | `[streammux]` | `width`, `height`, `batched-push-timeout`, `enable-padding`, `sync-inputs` | batch size is the number of sources (at most 16) |
 | `[primary-gie]` | `config-file`, `interval` | the model config ([Models and config files](#models-and-config-files)) |
-| `[tracker]` | `max-age`, `min-hits`, `match-iou`, `track-high-thresh`, `track-low-thresh`, `new-track-thresh`, `class-agnostic` | persistent object ids ([mltracker](#elements)) |
+| `[tracker]` | `algorithm` (`bytetrack`, `sort`, `iou`), `max-age`, `min-hits`, `match-iou`, `track-high-thresh`, `track-low-thresh`, `new-track-thresh`, `class-agnostic` | persistent object ids ([mltracker](#elements)) |
 | `[tiled-display]` | `rows`, `columns`, `width`, `height` | on by default; rows and columns are automatic |
 | `[osd]` | `display-fps`, `display-bbox`, `display-text`, `border-width`, `text-size` | |
 | `[sinkN]` | `type`, `sync`, `output-file`, `bitrate`, `codec`, `rtsp-port`, `rtsp-path`, `udp-port` | `type`: `fakesink` (1), `display` (2), `file` (3), `rtsp` (4); several sinks are fed through a `tee` |
@@ -442,7 +442,7 @@ gst-launch-1.0 mlstreammux name=m width=1280 height=720 ! fakesink \
 | `mldec` | `nvv4l2decoder` | H.264/HEVC hardware decode (VideoToolbox) to zero-copy frames |
 | `mlstreammux` | `nvstreammux` | N streams to batches with `MLBatchMeta`; hardware scaling |
 | `mlinfer` | `nvinfer` | Core ML model on every frame of a batch; results as `MLObjectMeta` |
-| `mltracker` | `nvtracker` | Persistent object ids across frames (ByteTrack-style); fills the frames `interval` skips |
+| `mltracker` | `nvtracker` | Persistent object ids across frames (ByteTrack, SORT or IOU); fills the frames `interval` skips |
 | `mltiler` | `nvmultistreamtiler` | Batch to one grid frame (Metal); object boxes mapped to tiles |
 | `mlosd` | `nvdsosd` | Draws boxes, labels and per-stream FPS |
 | `mlupload` | `nvvideoconvert` | System-memory video into MLStream frames (copies) |
@@ -465,9 +465,10 @@ Main properties (`gst-inspect-1.0 <element>` lists all of them):
 | | `sync-inputs` | true | keep each source's frame rate when they differ |
 | `mlinfer` | `config-file` | | model config, see below |
 | | `interval` | -1 | batches to skip between inferences, -1 = from config |
-| `mltracker` | `max-age` | 30 | frames an object may be missing and keep its id |
+| `mltracker` | `algorithm` | bytetrack | `bytetrack`, `sort` or `iou`, see below |
+| | `max-age` | 30 | frames an object may be missing and keep its id |
 | | `min-hits` | 2 | detections in a row before an object gets its id |
-| | `track-high-thresh`, `track-low-thresh`, `new-track-thresh` | 0.25, 0.1, 0.25 | ByteTrack score thresholds |
+| | `track-high-thresh`, `track-low-thresh`, `new-track-thresh` | 0.25, 0.1, 0.25 | score thresholds (`sort` and `iou` use only the high one) |
 | | `match-iou` | 0.2 | minimum overlap between a track and a detection |
 | | `class-agnostic` | false | match across classes (helps when the model hesitates between car and truck) |
 | `mltiler` | `rows`, `columns` | 0 | grid, 0 = automatic |
@@ -487,6 +488,16 @@ On frames `mlinfer` skips (`interval`), the tracker adds the objects at
 their predicted position, so ids and boxes stay on every frame:
 `interval=2` runs the model on a third of the frames. Tracking costs no
 measurable throughput (745 vs 743 frames/s with 8 streams).
+
+| `algorithm` | Like DeepStream | How it works | Use when |
+|---|---|---|---|
+| `bytetrack` (default) | (none) | Kalman filter; high-score detections first, then low-score ones extend tracks the detector is unsure about | general use, partial occlusion |
+| `sort` | NvSORT | Kalman filter, one IoU matching round | comparing with SORT results |
+| `iou` | IOU tracker | no motion model: IoU with the last detection; skipped frames repeat the last box | high fps, slow objects, `interval=0` |
+
+On `sample_1080p_h264.mp4` (YOLOv8n) bytetrack, iou and sort
+create 326, 336 and 346 ids. None of them uses appearance (no ReID), so two
+similar objects that cross while hidden can swap ids.
 
 ```sh
 gst-launch-1.0 mlurisrcbin uri=file://$PWD/samples/deepstream/sample_walk.mov ! m.sink_0 \

@@ -1,5 +1,5 @@
 /*
- * ByteTrack-style multi-object tracker, see mltrackercore.h.
+ * Multi-object tracker (ByteTrack, SORT, IOU), see mltrackercore.h.
  *
  * Kalman filter: the state is (position, velocity) for each of centre x,
  * centre y, width and height. With a diagonal process/measurement noise (as
@@ -63,6 +63,7 @@ ml_tracker_params_init (MLTrackerParams *p)
 {
   /* Ultralytics' ByteTrack defaults (bytetrack.yaml); the low round needs
    * the detector threshold below high_thresh to have anything to work on */
+  p->algorithm = ML_TRACKER_BYTETRACK;
   p->high_thresh = 0.25f;
   p->low_thresh = 0.1f;
   p->new_track_thresh = 0.25f;
@@ -161,14 +162,22 @@ track_take_det (Track *t, const MLTrackerDet *d)
 }
 
 static void
-track_update (Track *t, const MLTrackerDet *d)
+track_update (Track *t, const MLTrackerDet *d, gboolean filter)
 {
   gfloat w = MAX (d->rect.width, 1.0f), h = MAX (d->rect.height, 1.0f);
 
+  if (!filter) {                /* IOU tracker: the box is the detection */
+    t->kf[0].x = d->rect.left + d->rect.width / 2.0f;
+    t->kf[1].x = d->rect.top + d->rect.height / 2.0f;
+    t->kf[2].x = d->rect.width;
+    t->kf[3].x = d->rect.height;
+    goto done;
+  }
   kf_update (&t->kf[0], d->rect.left + d->rect.width / 2.0f, w);
   kf_update (&t->kf[1], d->rect.top + d->rect.height / 2.0f, h);
   kf_update (&t->kf[2], d->rect.width, w);
   kf_update (&t->kf[3], d->rect.height, h);
+done:
   track_take_det (t, d);
   t->since_update = 0;
   t->hits++;
@@ -289,6 +298,13 @@ is_tentative (const Track *t)
   return t->state == TRACK_TENTATIVE;
 }
 
+static gboolean
+is_any (const Track *t)
+{
+  (void) t;
+  return TRUE;
+}
+
 /* Greedy IoU matching of unmatched tracks (passing `filter`) with unmatched
  * detections whose score is in [min_score, max_score). */
 static void
@@ -326,7 +342,7 @@ match_round (MLTrackerCore *core, Source *src, const MLTrackerDet *dets,
     Track *t = g_ptr_array_index (src->tracks, p->t);
     if (t->matched || det_track[p->d] >= 0)
       continue;
-    track_update (t, &dets[p->d]);
+    track_update (t, &dets[p->d], core->p.algorithm != ML_TRACKER_IOU);
     det_track[p->d] = (gint) p->t;
   }
 }
@@ -343,13 +359,15 @@ ml_tracker_core_update (MLTrackerCore *core, guint source_id,
 
   for (guint i = 0; i < src->tracks->len; i++) {
     Track *t = g_ptr_array_index (src->tracks, i);
-    track_predict (t);
+    if (P->algorithm != ML_TRACKER_IOU)
+      track_predict (t);
     t->since_update++;
     t->matched = FALSE;
   }
 
   if (!has_detections) {
-    /* report the active tracks where they are expected to be */
+    /* report the active tracks where they are expected to be (IOU: where
+     * they were last seen) */
     for (guint i = 0; i < src->tracks->len; i++) {
       Track *t = g_ptr_array_index (src->tracks, i);
       MLTrackerOut o;
@@ -371,15 +389,21 @@ ml_tracker_core_update (MLTrackerCore *core, guint source_id,
   for (guint i = 0; i < n; i++)
     det_track[i] = -1;
 
-  /* 1: high-score detections with confirmed tracks (active or lost) */
-  match_round (core, src, dets, n, det_track, is_confirmed, P->high_thresh,
-      G_MAXFLOAT, P->match_iou);
-  /* 2: low-score detections with the active tracks left */
-  match_round (core, src, dets, n, det_track, is_active, P->low_thresh,
-      P->high_thresh, P->low_match_iou);
-  /* 3: high-score detections with unconfirmed tracks */
-  match_round (core, src, dets, n, det_track, is_tentative, P->high_thresh,
-      G_MAXFLOAT, P->tentative_match_iou);
+  if (P->algorithm == ML_TRACKER_BYTETRACK) {
+    /* 1: high-score detections with confirmed tracks (active or lost) */
+    match_round (core, src, dets, n, det_track, is_confirmed, P->high_thresh,
+        G_MAXFLOAT, P->match_iou);
+    /* 2: low-score detections with the active tracks left */
+    match_round (core, src, dets, n, det_track, is_active, P->low_thresh,
+        P->high_thresh, P->low_match_iou);
+    /* 3: high-score detections with unconfirmed tracks */
+    match_round (core, src, dets, n, det_track, is_tentative, P->high_thresh,
+        G_MAXFLOAT, P->tentative_match_iou);
+  } else {
+    /* SORT, IOU: one round, every track */
+    match_round (core, src, dets, n, det_track, is_any, P->high_thresh,
+        G_MAXFLOAT, P->match_iou);
+  }
 
   /* states after matching; unmatched tentative tracks die */
   for (guint i = src->tracks->len; i-- > 0;) {

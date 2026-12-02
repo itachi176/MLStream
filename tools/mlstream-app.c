@@ -19,9 +19,10 @@
  *   [streammux]     width  height  batched-push-timeout  enable-padding
  *                   sync-inputs
  *   [primary-gie]   enable  config-file  interval
- *   [tracker]       enable  track-high-thresh  track-low-thresh
- *                   new-track-thresh  match-iou  max-age  min-hits
- *                   class-agnostic *   [tiled-display] enable  rows  columns  width  height
+ *   [tracker]       enable  algorithm (bytetrack|sort|iou)
+ *                   track-high-thresh  track-low-thresh  new-track-thresh
+ *                   match-iou  max-age  min-hits  class-agnostic
+ *   [tiled-display] enable  rows  columns  width  height
  *   [osd]           enable  display-fps  display-bbox  display-text
  *                   border-width  text-size
  *   [sinkN]         enable  type=fakesink|display|file|rtsp (or 1|2|3|4)
@@ -121,6 +122,7 @@ static const Key gie_keys[] = {
 };
 static const Key tracker_keys[] = {
   {"enable", NULL},
+  {"algorithm", "algorithm"},
   {"track-high-thresh", "track-high-thresh"},
   {"track-low-thresh", "track-low-thresh"},
   {"new-track-thresh", "new-track-thresh"},
@@ -532,6 +534,15 @@ build_description (App *app, GError **err)
   if (g_key_file_has_group (app->kf, "tracker"))
     check_keys (app, "tracker", tracker_keys);
   if (group_enabled (app, "tracker")) {
+    gchar *algo = get_str (app, "tracker", "algorithm");
+    if (algo && !g_strv_contains ((const gchar *[]) { "bytetrack", "sort",
+                "iou", "0", "1", "2", NULL }, algo)) {
+      g_set_error (err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
+          "[tracker] algorithm=%s: expected bytetrack, sort or iou", algo);
+      g_free (algo);
+      goto out;
+    }
+    g_free (algo);
     if (!group_enabled (app, "primary-gie"))
       g_printerr ("warning: [tracker] without [primary-gie]: nothing to "
           "track unless objects are added another way\n");

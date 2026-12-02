@@ -1,7 +1,8 @@
 /*
  * Unit tests for the tracker core (mltrackercore.c) on synthetic scenes with
  * known ground truth: id stability, crossing objects, occlusion, interval
- * prediction, low-score round, classes and sources kept apart.
+ * prediction, low-score round, classes and sources kept apart; SORT and
+ * IOU algorithms.
  */
 #include <glib.h>
 
@@ -270,6 +271,83 @@ test_many_objects (void)
   ml_tracker_core_free (c);
 }
 
+static MLTrackerCore *
+core_with (MLTrackerAlgorithm algo)
+{
+  MLTrackerParams p;
+  ml_tracker_params_init (&p);
+  p.algorithm = algo;
+  return ml_tracker_core_new (&p);
+}
+
+/* SORT and IOU: stable id on a moving object, crossing objects keep their
+ * ids with SORT (velocity), low-score detections never extend a track (no
+ * ByteTrack second round), frames without detections report the predicted
+ * box (SORT) or the last one (IOU). */
+static void
+test_sort_and_iou (void)
+{
+  const MLTrackerAlgorithm algos[] = { ML_TRACKER_SORT, ML_TRACKER_IOU };
+
+  for (guint a = 0; a < G_N_ELEMENTS (algos); a++) {
+    MLTrackerCore *c = core_with (algos[a]);
+    GArray *out = g_array_new (FALSE, FALSE, sizeof (MLTrackerOut));
+    MLTrackerDet d;
+    MLRect r;
+
+    for (gint f = 0; f < 30; f++) {
+      d = det (10 + 4 * f, 100, 50, 100, 0.9f, 0);
+      ml_tracker_core_update (c, 0, &d, 1, TRUE, out);
+      if (f > 0)
+        g_assert_cmpuint (id_of (out, 0), ==, 1);
+    }
+    /* IOU: the box is the detection itself */
+    r = g_array_index (out, MLTrackerOut, 0).rect;
+    if (algos[a] == ML_TRACKER_IOU)
+      g_assert_cmpfloat (r.left, ==, d.rect.left);
+
+    /* frame skipped by interval */
+    ml_tracker_core_update (c, 0, NULL, 0, FALSE, out);
+    g_assert_cmpuint (out->len, ==, 1);
+    g_assert_cmpuint (id_of (out, 0), ==, 1);
+    r = g_array_index (out, MLTrackerOut, 0).rect;
+    if (algos[a] == ML_TRACKER_IOU)
+      g_assert_cmpfloat (r.left, ==, d.rect.left);
+    else
+      g_assert_cmpfloat (ABS (r.left - (d.rect.left + 4)), <, 1.0f);
+
+    /* low score: not matched (ByteTrack would keep the id) */
+    d = det (10 + 4 * 31, 100, 50, 100, 0.15f, 0);
+    ml_tracker_core_update (c, 0, &d, 1, TRUE, out);
+    g_assert_cmpuint (id_of (out, 0), ==, ML_UNTRACKED_OBJECT_ID);
+    g_array_unref (out);
+    ml_tracker_core_free (c);
+  }
+
+  {
+    MLTrackerCore *c = core_with (ML_TRACKER_SORT);
+    GArray *out = g_array_new (FALSE, FALSE, sizeof (MLTrackerOut));
+    guint64 id_a = 0, id_b = 0;
+
+    for (gint f = 0; f < 60; f++) {
+      MLTrackerDet dd[2] = {
+        det (0 + 8 * f, 100, 40, 100, 0.9f, 0),
+        det (472 - 8 * f, 110, 40, 100, 0.8f, 0),
+      };
+      ml_tracker_core_update (c, 0, dd, 2, TRUE, out);
+      if (f == 2) {
+        id_a = id_of (out, 0);
+        id_b = id_of (out, 1);
+      } else if (f > 2) {
+        g_assert_cmpuint (id_of (out, 0), ==, id_a);
+        g_assert_cmpuint (id_of (out, 1), ==, id_b);
+      }
+    }
+    g_array_unref (out);
+    ml_tracker_core_free (c);
+  }
+}
+
 static void
 test_iou (void)
 {
@@ -291,5 +369,6 @@ main (int argc, char **argv)
   g_test_add_func ("/tracker/low-score-round", test_low_score_round);
   g_test_add_func ("/tracker/classes-and-sources", test_classes_and_sources);
   g_test_add_func ("/tracker/many-objects", test_many_objects);
+  g_test_add_func ("/tracker/sort-and-iou", test_sort_and_iou);
   return g_test_run ();
 }

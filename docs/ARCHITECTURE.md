@@ -60,7 +60,7 @@ src_7 → mldec ─┘
 | S2 | sources: `mlurisrcbin` (file/RTSP, reconnect), mux `sync-inputs` | done |
 | B | Python bindings (`mlstream.meta`, `mlstream.Pipeline`), install script | done |
 | A | `mlstream-app -c config.ini` (sources, sinks: display/file/RTSP) | done |
-| 9 | `mltracker` (ByteTrack-style, fills `interval` frames) | done |
+| 9 | `mltracker` (ByteTrack, SORT, IOU; fills `interval` frames) | done |
 | v0.2 | `mlanalytics` (line crossing, ROI, overcrowding), message output (JSON/HTTP/MQTT), AV1 decode, CI | next |
 | v0.3 | secondary classifier, demux, more parsers, runtime source add/remove, Swift API | |
 
@@ -326,6 +326,11 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
   high-score detections vs tentative tracks; leftovers start tracks. Greedy
   matching by IoU against the Kalman-predicted box, per class unless
   `class-agnostic`.
+- `algorithm=sort`: one round, high-score detections vs every track
+  (confirmed or tentative) with `match-iou`. `algorithm=iou`: the same
+  round without Kalman filter, the track's box is its last detection and
+  frames without inference repeat it. The track life cycle (min-hits,
+  max-age, ids) is the same for the three.
 - Kalman filter on (cx, cy, w, h) with constant velocity; with the diagonal
   noise of SORT/ByteTrack the 8x8 filter is four independent 2x2 filters.
 - The tracker never removes detections. Ids are assigned at confirmation
