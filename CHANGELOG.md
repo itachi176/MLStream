@@ -56,7 +56,12 @@ before 1.0 the API and ABI may change between minor versions.
 - One file per parser / task / backend (`libs/mlstreaminfer/parsers/`,
   `tasks/`, `plugins/mlstream/backends/`)
 - `ml_batch_meta_copy_frame()`: deep copy of a frame into another batch
-- `rtsp-test-server test-audio`: a fake camera with sound
+- `rtsp-test-server`: `test-audio`, a fake camera with sound; `--clock`,
+  `--clock-set`, `--no-udp` and `--login` for cameras with a wrong clock,
+  behind a firewall or with a password
+- CI: every pull request is built and tested on a GitHub Mac
+- `ml_hide_passwords()` (`mlstream/mlutil.h`), Python
+  `mlstream.hide_passwords()`: text with camera addresses, fit to be shown
 
 ### Changed
 
@@ -69,9 +74,16 @@ before 1.0 the API and ABI may change between minor versions.
   config files work unchanged; detector throughput unchanged.
 - `process-mode=secondary` needs `scaler=metal` (the default)
 - `tools/export_yolo.sh` writes `coco.txt` only for detectors
-- A value in a model config file that cannot be read is an error at start.
-  It silently became the default: `threshold=0.3 ; note` ran with 0.25, since
-  comments need a line of their own (the examples in the README were wrong)
+- A value in a config file, of a model or of `mlstream-app`, that cannot be
+  read is an error at start. It silently became the default, or 0:
+  `threshold=0.3 ; note` ran with 0.25, since comments need a line of their
+  own (the examples in the README were wrong), and `bitrate=4M` recorded with
+  1 kbit/s
+- Camera passwords are no longer printed: logs and bus messages have
+  `rtsp://user:***@...`, and so do the addresses given to Python callbacks
+  (`frame["uri"]`; `Pipeline.uris` has the complete ones)
+- Python: an exception in a callback stops the pipeline and is raised by
+  `Pipeline.run()`. It was printed for every frame and the pipeline went on
 - After `mltiler`, the metadata can hold the same frame again (same
   `frame_num` and `pts`) while its source has no newer one
 
@@ -89,8 +101,16 @@ before 1.0 the API and ABI may change between minor versions.
     by up to 16 frames, and dropped as late by displays; the delay of streams
     with B-frames is now part of the latency
   - while downstream is blocked: no reconnect, no hang or crash when stopping
+  - a camera that refuses the connection while the pipeline is started or
+    stopped: its source was sometimes destroyed while it still ran, which left
+    a thread behind and could crash the program
   - one error after `reconnect-attempts`, not an endless flood
   - an application EOS ends pipelines with cameras that also send sound
+  - timestamps follow the Mac's clock when the camera's runs too fast or too
+    slow, or is set while streaming. On a display, cameras with a slow clock
+    disappeared for good once they were about 0.4 s behind (1 % slow: after
+    50 s; with a good clock after hours), without any error; one whose clock
+    was set by more than 3 s showed 0.5 fps from then on
 - `mldec`: a VideoToolbox session dropped by the system is replaced; the
   stream stayed frozen until a restart
 - `mlstreammux`: no CPU use when all live sources are silent (it was a full
@@ -100,6 +120,13 @@ before 1.0 the API and ABI may change between minor versions.
 - `mlosd`: no crash on labels that are not valid UTF-8; boxes are no longer
   drawn on the frames of other branches of a `tee` (e.g. a recording without
   boxes next to the display)
+- `mltracker`: objects of different models are tracked separately, also when
+  their class numbers are the same; one could take over the id of another
+- Core ML: a model instance is only used by one thread at a time, as Apple
+  asks for (up to 4 instances per model, throughput unchanged)
+- Python: Ctrl+C works again once `Pipeline.run()` has returned (it did
+  nothing for the rest of the program); the `duration` of a run that ended
+  earlier no longer stops the next run of the same `Pipeline`
 - Labels longer than 127 bytes are cut between characters, not inside one
 - `mlstream-dump`: valid JSON for labels with quotes, backslashes or control
   characters

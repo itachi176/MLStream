@@ -10,6 +10,7 @@
 #include <mlstream/mlpixelbuffermemory.h>
 
 #define N_FRAMES 60
+#define KEYFRAME_INTERVAL 15
 #define WIDTH 640
 #define HEIGHT 360              /* not a multiple of 16: exercises cropping */
 
@@ -86,9 +87,9 @@ get_clip (const gchar *codec)
     c->path = g_strdup_printf ("%s/clip_%s.mp4", tmp_dir, codec);
     gchar *desc = g_strdup_printf ("videotestsrc num-buffers=%d "
         "pattern=white ! video/x-raw,width=%d,height=%d,framerate=30/1 ! "
-        "vtenc_%s allow-frame-reordering=true realtime=false ! %sparse ! "
-        "mp4mux ! filesink location=%s", N_FRAMES, WIDTH, HEIGHT, codec,
-        codec, c->path);
+        "vtenc_%s allow-frame-reordering=true realtime=false "
+        "max-keyframe-interval=%d ! %sparse ! mp4mux ! filesink location=%s",
+        N_FRAMES, WIDTH, HEIGHT, codec, KEYFRAME_INTERVAL, codec, c->path);
     run_to_eos (desc);
     g_free (desc);
     c->frames = count_coded_frames (c->path);
@@ -255,6 +256,23 @@ test_download (void)
       ==, c->frames);
 }
 
+void vt_lose_session_after (gint frames);       /* vtlost.c */
+
+/* macOS takes the session away while decoding: a new one goes on from the
+ * next keyframe. The stream used to stay frozen. */
+static void
+test_session_lost (void)
+{
+  const Clip *c = get_clip ("h264");
+  guint n;
+
+  vt_lose_session_after (20);
+  n = decode (c->path, "h264", "identity", check_nv12_zero_copy);
+  g_test_message ("%u of %u frames", n, c->frames);
+  g_assert_cmpuint (n, <, c->frames);   /* it was lost */
+  g_assert_cmpuint (n, >=, c->frames - KEYFRAME_INTERVAL);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -270,6 +288,7 @@ main (int argc, char **argv)
   g_test_add_func ("/mldec/h265", test_h265);
   g_test_add_func ("/mldec/bgra-output", test_bgra_output);
   g_test_add_func ("/mldec/download", test_download);
+  g_test_add_func ("/mldec/session-lost", test_session_lost);
 
   ret = g_test_run ();
 

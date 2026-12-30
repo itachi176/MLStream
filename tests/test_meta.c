@@ -1,5 +1,6 @@
 #include <gst/gst.h>
 #include <mlstream/mlbatchmeta.h>
+#include <mlstream/mlutil.h>
 
 /* Build a buffer carrying a batch of nframes frames with nobj objects each.
  * In every frame, object 1 is a child of object 0. */
@@ -312,12 +313,61 @@ test_threads (void)
   g_assert_cmpuint (fo, <=, 8192);
 }
 
+/* Addresses as cameras have them: the password must go, the rest stay. */
+static void
+test_hide_passwords (void)
+{
+  static const struct
+  {
+    const gchar *text, *shown;
+  } t[] = {
+    {"rtsp://admin:secret@10.0.0.5:554/ch1", "rtsp://admin:***@10.0.0.5:554/ch1"},
+    {"rtsp://admin:12345@10.0.0.5/ch1", "rtsp://admin:***@10.0.0.5/ch1"},
+    {"rtsp://admin:s%40cret@10.0.0.5/ch@1", "rtsp://admin:***@10.0.0.5/ch@1"},
+    {"rtsp://:secret@10.0.0.5/ch1", "rtsp://:***@10.0.0.5/ch1"},
+    {"rtsp://admin:my \"secret@10.0.0.5", "rtsp://admin:***@10.0.0.5"},
+    {"rtsp://admin:\xff\xfe@10.0.0.5/ch1", "rtsp://admin:***@10.0.0.5/ch1"},
+    /* written without the escapes: not valid, but not to be shown either */
+    {"rtsp://admin:s@cret@10.0.0.5/ch1", "rtsp://admin:***@10.0.0.5/ch1"},
+    {"rtsp://admin:sec/ret@10.0.0.5/ch1", "rtsp://admin:***@10.0.0.5/ch1"},
+    {"rtsp://admin:sec?ret@10.0.0.5/ch1", "rtsp://admin:***@10.0.0.5/ch1"},
+    /* in the path or the query */
+    {"rtsp://10.0.0.5:554/user=admin&password=secret&channel=1&stream=0.sdp",
+        "rtsp://10.0.0.5:554/user=admin&password=***&channel=1&stream=0.sdp"},
+    {"rtsp://10.0.0.5/user=admin_password=secret_channel=1_stream=0.sdp?real",
+        "rtsp://10.0.0.5/user=admin_password=***_channel=1_stream=0.sdp?real"},
+    {"rtsp://10.0.0.5/live?channel=1&authbasic=YWRtaW46/2VjcmV0==",
+        "rtsp://10.0.0.5/live?channel=1&authbasic=***"},
+    {"http://10.0.0.5/live.m3u8?Token=secret&x=1",
+        "http://10.0.0.5/live.m3u8?Token=***&x=1"},
+    /* text around it, several of them */
+    {"Connecting to rtsp://admin:secret@10.0.0.5/ch1",
+        "Connecting to rtsp://admin:***@10.0.0.5/ch1"},
+    {"a uri=\"rtsp://a:secret@h/1\" ! b uri=\"rtsp://b:secret@h:554/2\" ! c",
+        "a uri=\"rtsp://a:***@h/1\" ! b uri=\"rtsp://b:***@h:554/2\" ! c"},
+    /* nothing to hide */
+    {"rtsp://10.0.0.5:554/ch1", NULL}, {"rtsp://10.0.0.5:554/ch@1", NULL},
+    {"rtsp://admin@10.0.0.5/ch1", NULL}, {"rtsp://[fe80::1]:554/ch@1", NULL},
+    {"rtsp://10.0.0.5/user=admin&password=&channel=1", NULL},
+    {"file:///videos/a@b:c.mp4", NULL}, {"/videos/pass=1/a.mp4 b:c@d", NULL},
+    {"", NULL},
+  };
+
+  for (guint i = 0; i < G_N_ELEMENTS (t); i++) {
+    gchar *s = ml_hide_passwords (t[i].text);
+    g_assert_cmpstr (s, ==, t[i].shown ? t[i].shown : t[i].text);
+    g_free (s);
+  }
+  g_assert_null (ml_hide_passwords (NULL));
+}
+
 int
 main (int argc, char **argv)
 {
   gst_init (&argc, &argv);
   g_test_init (&argc, &argv, NULL);
 
+  g_test_add_func ("/util/hide-passwords", test_hide_passwords);
   g_test_add_func ("/meta/add-get", test_add_get);
   g_test_add_func ("/meta/batch-full", test_batch_full);
   g_test_add_func ("/meta/remove", test_remove);

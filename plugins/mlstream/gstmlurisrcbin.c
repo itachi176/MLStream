@@ -35,10 +35,19 @@
  *   ml-source-reconnect, uri=(string), attempt=(int)
  * After reconnect-attempts consecutive failures an ERROR is posted.
  * Files (non-live) behave like a normal source: EOS and errors pass through.
+ *
+ * Passwords in the URI do not appear in logs and messages (the message above
+ * has rtsp://user:***@...), including those of the elements in here.
+ *
+ * Timestamps of live sources: rtspsrc gives those of the camera, from 0 with
+ * every connection. They are shifted so that the first frame has the running
+ * time it arrives at, and then kept in step with the pipeline clock, which
+ * the camera's own clock never follows exactly (mlclockdrift.h).
  */
 #include "gstmlurisrcbin.h"
 
 #include <mlstream/mlpixelbuffermemory.h>
+#include <mlstream/mlutil.h>
 
 GST_DEBUG_CATEGORY_STATIC (gst_ml_uri_src_bin_debug);
 #define GST_CAT_DEFAULT gst_ml_uri_src_bin_debug
@@ -162,6 +171,97 @@ link_video (GstMLUriSrcBin *self, GstPad *pad, const gchar *media)
   return ok;
 }
 
+/* Packets are stamped with the time they come in from the network at the
+ * input of the jitterbuffer, which never waits. Its output does, whenever the
+ * decoder or something behind it is busy. */
+static gboolean
+stamp_packet (GstBuffer **buf, guint idx, gpointer data)
+{
+  gpointer *args = data;
+
+  *buf = gst_buffer_make_writable (*buf);
+  gst_buffer_add_reference_timestamp_meta (*buf, args[0],
+      *(GstClockTime *) args[1], GST_CLOCK_TIME_NONE);
+  return TRUE;
+}
+
+static GstPadProbeReturn
+packet_in_probe (GstPad *pad, GstPadProbeInfo *info, gpointer data)
+{
+  GstMLUriSrcBin *self = data;
+  GstClock *clock = gst_element_get_clock (GST_ELEMENT (self));
+  GstClockTime now;
+  gpointer args[2] = { self->arrival_ref, &now };
+
+  if (!clock)
+    return GST_PAD_PROBE_OK;
+  now = gst_clock_get_time (clock);
+  gst_object_unref (clock);
+
+  if (GST_PAD_PROBE_INFO_TYPE (info) & GST_PAD_PROBE_TYPE_BUFFER_LIST) {
+    GstBufferList *list =
+        gst_buffer_list_make_writable (GST_PAD_PROBE_INFO_BUFFER_LIST (info));
+    gst_buffer_list_foreach (list, stamp_packet, args);
+    GST_PAD_PROBE_INFO_DATA (info) = list;
+  } else {
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER (info);
+    stamp_packet (&buf, 0, args);
+    GST_PAD_PROBE_INFO_DATA (info) = buf;
+  }
+  return GST_PAD_PROBE_OK;
+}
+
+static void
+on_deep_element_added (GstBin *bin, GstBin *parent, GstElement *element,
+    gpointer data)
+{
+  GstElementFactory *factory = gst_element_get_factory (element);
+  GstPad *pad;
+
+  if (!factory || !g_str_equal (GST_OBJECT_NAME (factory), "rtpjitterbuffer"))
+    return;
+  pad = gst_element_get_static_pad (element, "sink");
+  gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER |
+      GST_PAD_PROBE_TYPE_BUFFER_LIST, packet_in_probe, bin, NULL);
+  gst_object_unref (pad);
+}
+
+/* Take the stamps off again (a frame would collect one per packet) and keep
+ * the last: the frame that comes out of the depayloader is complete then. */
+static gboolean
+unstamp_packet (GstBuffer **buf, guint idx, gpointer data)
+{
+  GstMLUriSrcBin *self = data;
+  GstReferenceTimestampMeta *m =
+      gst_buffer_get_reference_timestamp_meta (*buf, self->arrival_ref);
+
+  if (!m)
+    return TRUE;
+  g_mutex_lock (&self->lock);
+  self->arrival = m->timestamp;
+  g_mutex_unlock (&self->lock);
+  *buf = gst_buffer_make_writable (*buf);
+  m = gst_buffer_get_reference_timestamp_meta (*buf, self->arrival_ref);
+  gst_buffer_remove_meta (*buf, (GstMeta *) m);
+  return TRUE;
+}
+
+static GstPadProbeReturn
+packet_out_probe (GstPad *pad, GstPadProbeInfo *info, gpointer data)
+{
+  if (GST_PAD_PROBE_INFO_TYPE (info) & GST_PAD_PROBE_TYPE_BUFFER_LIST) {
+    GstBufferList *list =
+        gst_buffer_list_make_writable (GST_PAD_PROBE_INFO_BUFFER_LIST (info));
+    gst_buffer_list_foreach (list, unstamp_packet, data);
+    GST_PAD_PROBE_INFO_DATA (info) = list;
+  } else {
+    GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER (info);
+    unstamp_packet (&buf, 0, data);
+    GST_PAD_PROBE_INFO_DATA (info) = buf;
+  }
+  return GST_PAD_PROBE_OK;
+}
+
 /* rtspsrc pad (application/x-rtp): video H.264/H.265 -> depay -> parse. */
 static void
 on_rtsp_pad (GstElement *src, GstPad *pad, GstMLUriSrcBin *self)
@@ -191,8 +291,11 @@ on_rtsp_pad (GstElement *src, GstPad *pad, GstMLUriSrcBin *self)
       add_extra (self, depay);
       linked = gst_pad_link (pad, dsink) == GST_PAD_LINK_OK &&
           link_video (self, dsrc, h265 ? "video/x-h265" : "video/x-h264");
-      if (linked)
+      if (linked) {
+        gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER |
+            GST_PAD_PROBE_TYPE_BUFFER_LIST, packet_out_probe, self, NULL);
         gst_element_sync_state_with_parent (depay);
+      }
       gst_object_unref (dsink);
       gst_object_unref (dsrc);
     }
@@ -290,6 +393,18 @@ build_source (GstMLUriSrcBin *self)
   return TRUE;
 }
 
+/* Stop an element and take it out of the bin. Locked first: the application
+ * may be starting the pipeline right now (a camera that refuses the
+ * connection fails at once), and the bin would start the element again in
+ * between, to be destroyed while it runs. */
+static void
+remove_element (GstMLUriSrcBin *self, GstElement *e)
+{
+  gst_element_set_locked_state (e, TRUE);
+  gst_element_set_state (e, GST_STATE_NULL);
+  gst_bin_remove (GST_BIN (self), e);
+}
+
 /* Remove the source and the elements added for it (parser, fakesinks). */
 static void
 teardown_source (GstMLUriSrcBin *self)
@@ -305,14 +420,11 @@ teardown_source (GstMLUriSrcBin *self)
   g_mutex_unlock (&self->lock);
 
   if (src) {
-    gst_element_set_state (src, GST_STATE_NULL);
-    gst_bin_remove (GST_BIN (self), src);
+    remove_element (self, src);
     gst_object_unref (src);
   }
-  for (GList *l = extras; l; l = l->next) {
-    gst_element_set_state (l->data, GST_STATE_NULL);
-    gst_bin_remove (GST_BIN (self), l->data);
-  }
+  for (GList *l = extras; l; l = l->next)
+    remove_element (self, l->data);
   g_list_free_full (extras, gst_object_unref);
 
   /* GstBin drops the SOURCE flag when its last source child goes; the
@@ -333,7 +445,7 @@ request_reconnect (GstMLUriSrcBin *self, const gchar *why)
   g_mutex_lock (&self->lock);
   if (!self->reconnect_requested && !self->stopping && !self->eos_sent &&
       !self->gave_up) {
-    GST_WARNING_OBJECT (self, "%s: reconnecting %s", why, self->uri);
+    GST_WARNING_OBJECT (self, "%s: reconnecting %s", why, self->shown_uri);
     self->reconnect_requested = TRUE;
     g_cond_signal (&self->cond);
   }
@@ -371,7 +483,7 @@ do_reconnect (GstMLUriSrcBin *self)
     self->gave_up = TRUE;       /* one ERROR, then the watchdog rests */
     g_mutex_unlock (&self->lock);
     GST_ELEMENT_ERROR (self, RESOURCE, READ,
-        ("%s: giving up after %d reconnect attempts", self->uri,
+        ("%s: giving up after %d reconnect attempts", self->shown_uri,
             self->reconnect_attempts), (NULL));
     return;
   }
@@ -379,7 +491,7 @@ do_reconnect (GstMLUriSrcBin *self)
   gst_element_post_message (GST_ELEMENT (self),
       gst_message_new_element (GST_OBJECT (self),
           gst_structure_new ("ml-source-reconnect", "uri", G_TYPE_STRING,
-              self->uri, "attempt", G_TYPE_INT, attempt, NULL)));
+              self->shown_uri, "attempt", G_TYPE_INT, attempt, NULL)));
 
   /* Stopping the source waits for its streaming thread: not while that is
    * blocked pushing downstream (with the application stopping meanwhile,
@@ -410,7 +522,8 @@ do_reconnect (GstMLUriSrcBin *self)
   self->last_activity = g_get_monotonic_time ();
   g_mutex_unlock (&self->lock);
 
-  GST_INFO_OBJECT (self, "reconnect attempt %d: %s", attempt, self->uri);
+  GST_INFO_OBJECT (self, "reconnect attempt %d: %s", attempt,
+      self->shown_uri);
   if (!build_source (self))
     return;
 
@@ -418,8 +531,8 @@ do_reconnect (GstMLUriSrcBin *self)
    * the pipeline has been running for a while. Give the source its own
    * time base starting now, so its jitterbuffer behaves as in a fresh
    * pipeline (otherwise it hits the NPT stop of finite streams at once and
-   * sends EOS). dec_sink_probe shifts what leaves the bin to the running
-   * time of the first frame, so downstream (mux, sync'ed sinks) sees
+   * sends EOS). adjust_timestamp () shifts what leaves the bin to the
+   * running time of the first frame, so downstream (mux, sync'ed sinks) sees
    * continuous timestamps instead of "late" frames. */
   GstClock *clock = gst_element_get_clock (GST_ELEMENT (self));
   if (clock) {
@@ -462,7 +575,7 @@ watchdog_thread (gpointer data)
         continue;
       }
       GST_WARNING_OBJECT (self, "no data for %u s: reconnecting %s",
-          self->data_timeout, self->uri);
+          self->data_timeout, self->shown_uri);
       self->reconnect_requested = TRUE;
       continue;
     }
@@ -476,36 +589,73 @@ watchdog_thread (gpointer data)
 /* Timestamps start at 0 with every connection (buffer-mode=none), however
  * long it took: shift them so the first frame gets the current running time.
  * Otherwise cameras that connect at different times never share a batch and
- * sync'ed sinks take every frame for late. Called with the lock. */
-static void
-align_first_frame (GstMLUriSrcBin *self, GstPad *pad, GstBuffer *buf)
+ * sync'ed sinks take every frame for late. `rt`: the frame's own running
+ * time. Called with the lock. */
+static gboolean
+align_first_frame (GstMLUriSrcBin *self, GstClockTime rt)
 {
   GstClock *clock = gst_element_get_clock (GST_ELEMENT (self));
+  GstClockTime now, base = gst_element_get_base_time (GST_ELEMENT (self));
+  GstPad *srcpad;
+
+  if (!clock)
+    return FALSE;
+  now = gst_clock_get_time (clock);
+  gst_object_unref (clock);
+
+  self->offset = now > base + rt ? (gint64) (now - base - rt) : 0;
+  srcpad = gst_element_get_static_pad (GST_ELEMENT (self), "src");
+  gst_pad_set_offset (srcpad, self->offset);
+  gst_object_unref (srcpad);
+  GST_INFO_OBJECT (self, "first frame, offset %" GST_TIME_FORMAT,
+      GST_TIME_ARGS (self->offset));
+  ml_clock_drift_reset (&self->drift);
+  self->need_offset = FALSE;
+  return TRUE;
+}
+
+/* Live frames going into the decoder: from the camera's time to ours. Called
+ * with the lock. */
+static void
+adjust_timestamp (GstMLUriSrcBin *self, GstPad *pad, GstPadProbeInfo *info)
+{
+  GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER (info);
   GstEvent *ev = gst_pad_get_sticky_event (pad, GST_EVENT_SEGMENT, 0);
   const GstSegment *seg = NULL;
-  GstClockTime rt = GST_CLOCK_TIME_NONE;
+  GstClockTime rt = GST_CLOCK_TIME_NONE, base;
+  gint64 pts, arrival = -1, before, moved;
 
   if (ev)
     gst_event_parse_segment (ev, &seg);
   if (seg && seg->format == GST_FORMAT_TIME && GST_BUFFER_PTS_IS_VALID (buf))
     rt = gst_segment_to_running_time (seg, GST_FORMAT_TIME,
         GST_BUFFER_PTS (buf));
-  if (clock && GST_CLOCK_TIME_IS_VALID (rt)) {
-    GstClockTime now = gst_clock_get_time (clock);
-    GstClockTime base = gst_element_get_base_time (GST_ELEMENT (self));
-    GstPad *srcpad = gst_element_get_static_pad (GST_ELEMENT (self), "src");
-    gint64 offset = now > base + rt ? (gint64) (now - base - rt) : 0;
-
-    gst_pad_set_offset (srcpad, offset);
-    GST_INFO_OBJECT (self, "first frame, offset %" GST_TIME_FORMAT,
-        GST_TIME_ARGS (offset));
-    gst_object_unref (srcpad);
-    self->need_offset = FALSE;
-  }
   if (ev)
     gst_event_unref (ev);
-  if (clock)
-    gst_object_unref (clock);
+  if (!GST_CLOCK_TIME_IS_VALID (rt))
+    return;
+  if (self->need_offset && !align_first_frame (self, rt))
+    return;
+
+  base = gst_element_get_base_time (GST_ELEMENT (self));
+  if (GST_CLOCK_TIME_IS_VALID (self->arrival) && self->arrival >= base)
+    arrival = (gint64) (self->arrival - base);
+  /* The jitterbuffer lets timestamps wrap below 0: signed they are right */
+  pts = (gint64) rt + self->offset;
+  before = self->drift.correction;
+  moved = ml_clock_drift_correct (&self->drift, pts, arrival) - pts;
+  if (ABS (self->drift.correction - before) >= 10 * (gint64) GST_MSECOND)
+    GST_INFO_OBJECT (self, "camera clock: timestamps moved by %+.0f ms, "
+        "%+.0f ms since the connection", (self->drift.correction - before) /
+        1e6, self->drift.correction / 1e6);
+  if (moved == 0)
+    return;
+
+  buf = gst_buffer_make_writable (buf);
+  GST_BUFFER_PTS (buf) = MAX ((gint64) GST_BUFFER_PTS (buf) + moved, 0);
+  if (GST_BUFFER_DTS_IS_VALID (buf))
+    GST_BUFFER_DTS (buf) = MAX ((gint64) GST_BUFFER_DTS (buf) + moved, 0);
+  GST_PAD_PROBE_INFO_DATA (info) = buf;
 }
 
 /* Frames reset the watchdog. */
@@ -517,8 +667,8 @@ dec_sink_probe (GstPad *pad, GstPadProbeInfo *info, gpointer data)
   g_mutex_lock (&self->lock);
   self->last_activity = g_get_monotonic_time ();
   self->attempts = 0;
-  if (self->live && self->need_offset)
-    align_first_frame (self, pad, GST_PAD_PROBE_INFO_BUFFER (info));
+  if (self->live)
+    adjust_timestamp (self, pad, info);
   g_mutex_unlock (&self->lock);
   return GST_PAD_PROBE_OK;
 }
@@ -584,11 +734,105 @@ from_source_part (GstMLUriSrcBin *self, GstObject *obj)
   return gst_object_has_as_ancestor (obj, GST_OBJECT (self));
 }
 
+/* The elements in here put the address in their messages as it is ("Connecting
+ * to rtsp://user:password@..."), and applications print them. */
+static GstMessage *
+without_passwords (GstMessage *msg)
+{
+  GstObject *src = GST_MESSAGE_SRC (msg);
+  GstMessage *out = NULL;
+  gchar *text = NULL, *shown = NULL, *debug = NULL, *shown_debug = NULL;
+
+  switch (GST_MESSAGE_TYPE (msg)) {
+    case GST_MESSAGE_PROGRESS:{
+      GstProgressType type;
+      gchar *code = NULL;
+
+      gst_message_parse_progress (msg, &type, &code, &text);
+      shown = ml_hide_passwords (text);
+      if (g_strcmp0 (text, shown) != 0)
+        out = gst_message_new_progress (src, type, code, shown);
+      g_free (code);
+      break;
+    }
+    case GST_MESSAGE_ERROR:
+    case GST_MESSAGE_WARNING:
+    case GST_MESSAGE_INFO:{
+      static const struct
+      {
+        void (*parse) (GstMessage *, GError **, gchar **);
+        void (*details) (GstMessage *, const GstStructure **);
+        GstMessage *(*make) (GstObject *, GError *, const gchar *,
+            GstStructure *);
+      } f[] = {
+        {gst_message_parse_error, gst_message_parse_error_details,
+            gst_message_new_error_with_details},
+        {gst_message_parse_warning, gst_message_parse_warning_details,
+            gst_message_new_warning_with_details},
+        {gst_message_parse_info, gst_message_parse_info_details,
+            gst_message_new_info_with_details},
+      };
+      guint k = GST_MESSAGE_TYPE (msg) == GST_MESSAGE_ERROR ? 0 :
+          GST_MESSAGE_TYPE (msg) == GST_MESSAGE_WARNING ? 1 : 2;
+      const GstStructure *details = NULL;
+      GError *err = NULL;
+
+      f[k].parse (msg, &err, &debug);
+      f[k].details (msg, &details);
+      shown = ml_hide_passwords (err->message);
+      shown_debug = ml_hide_passwords (debug);
+      if (g_strcmp0 (err->message, shown) != 0 ||
+          g_strcmp0 (debug, shown_debug) != 0) {
+        g_free (err->message);
+        err->message = g_steal_pointer (&shown);
+        out = f[k].make (src, err, shown_debug,
+            details ? gst_structure_copy (details) : NULL);
+      }
+      g_clear_error (&err);
+      break;
+    }
+    case GST_MESSAGE_ELEMENT:{
+      /* souphttpsrc: the address, and the login again in the headers */
+      GstStructure *s, *headers = NULL;
+
+      if (!gst_message_has_name (msg, "http-headers"))
+        break;
+      s = gst_structure_copy (gst_message_get_structure (msg));
+      text = g_strdup (gst_structure_get_string (s, "uri"));
+      shown = ml_hide_passwords (text);
+      gst_structure_set (s, "uri", G_TYPE_STRING, shown, NULL);
+      if (gst_structure_get (s, "request-headers", GST_TYPE_STRUCTURE,
+              &headers, NULL)) {
+        if (gst_structure_has_field (headers, "Authorization"))
+          gst_structure_set (headers, "Authorization", G_TYPE_STRING, "***",
+              NULL);
+        gst_structure_set (s, "request-headers", GST_TYPE_STRUCTURE, headers,
+            NULL);
+        gst_structure_free (headers);
+      }
+      out = gst_message_new_element (src, s);
+      break;
+    }
+    default:
+      break;
+  }
+  g_free (text);
+  g_free (shown);
+  g_free (debug);
+  g_free (shown_debug);
+  if (!out)
+    return msg;
+  gst_message_set_seqnum (out, gst_message_get_seqnum (msg));
+  gst_message_unref (msg);
+  return out;
+}
+
 static void
 gst_ml_uri_src_bin_handle_message (GstBin *bin, GstMessage *msg)
 {
   GstMLUriSrcBin *self = GST_ML_URI_SRC_BIN (bin);
 
+  msg = without_passwords (msg);
   if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_ERROR && reconnect_enabled (self)
       && from_source_part (self, GST_MESSAGE_SRC (msg))) {
     GError *err = NULL;
@@ -620,7 +864,7 @@ gst_ml_uri_src_bin_send_event (GstElement *element, GstEvent *event)
     g_mutex_unlock (&self->lock);
 
     GST_INFO_OBJECT (self, "EOS from the application: finishing %s",
-        self->uri);
+        self->shown_uri);
     /* Under the decoder's stream lock, so the connection cannot end (or
      * start) in between. Normally the EOS goes into the decoder, which
      * drains its reorder queue and lets it out. If the current connection
@@ -664,6 +908,7 @@ gst_ml_uri_src_bin_change_state (GstElement *element, GstStateChange t)
     self->reconnect_requested = FALSE;
     self->gave_up = FALSE;
     self->need_offset = self->live;
+    self->arrival = GST_CLOCK_TIME_NONE;
     self->last_activity = g_get_monotonic_time ();
     if (!build_source (self))
       return GST_STATE_CHANGE_FAILURE;
@@ -703,7 +948,9 @@ gst_ml_uri_src_bin_set_property (GObject *object, guint prop_id,
   switch (prop_id) {
     case PROP_URI:
       g_free (self->uri);
+      g_free (self->shown_uri);
       self->uri = g_value_dup_string (value);
+      self->shown_uri = ml_hide_passwords (self->uri);
       break;
     case PROP_RECONNECT_INTERVAL:
       self->reconnect_interval = g_value_get_uint (value);
@@ -762,7 +1009,9 @@ gst_ml_uri_src_bin_finalize (GObject *object)
   GstMLUriSrcBin *self = GST_ML_URI_SRC_BIN (object);
 
   g_free (self->uri);
+  g_free (self->shown_uri);
   g_free (self->rtsp_protocols);
+  gst_caps_unref (self->arrival_ref);
   g_mutex_clear (&self->lock);
   g_cond_clear (&self->cond);
   G_OBJECT_CLASS (gst_ml_uri_src_bin_parent_class)->finalize (object);
@@ -836,6 +1085,10 @@ gst_ml_uri_src_bin_init (GstMLUriSrcBin *self)
   self->data_timeout = DEFAULT_DATA_TIMEOUT;
   self->latency = DEFAULT_LATENCY;
   self->rtsp_protocols = g_strdup (DEFAULT_RTSP_PROTOCOLS);
+  self->arrival_ref = gst_caps_new_empty_simple ("timestamp/x-ml-arrival");
+  self->arrival = GST_CLOCK_TIME_NONE;
+  g_signal_connect (self, "deep-element-added",
+      G_CALLBACK (on_deep_element_added), NULL);
 
   /* Live sources produce no preroll: let the bin report NO_PREROLL. */
   GST_OBJECT_FLAG_SET (self, GST_ELEMENT_FLAG_SOURCE);

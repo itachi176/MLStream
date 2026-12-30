@@ -50,6 +50,7 @@ classifiers and result outputs (MQTT, recording) are not there yet; see
 - [Elements](#elements)
 - [Models and config files](#models-and-config-files)
 - [Tools](#tools)
+- [Camera passwords](#camera-passwords)
 - [Performance](#performance)
 - [Troubleshooting](#troubleshooting)
 - [Project layout](#project-layout)
@@ -86,7 +87,8 @@ meson test -C build --print-errorlogs
 ```
 
 Tests that need the model or the sample videos skip themselves until steps
-2 and 3 are done.
+2 and 3 are done. `--suite core` runs only those that neither decode video
+nor use the GPU, in a second.
 
 **2. Get the sample videos** (DeepStream's own clips, about 600 MB, into
 `samples/deepstream/`)
@@ -294,7 +296,12 @@ Every group but `[application]` and `[streammux]` takes `enable=0` to switch
 it off. Input paths (`uri` without a scheme, `config-file`) are relative to
 the config file; `output-file` is relative to the current directory. Keys
 MLStream does not know (`gpu-id`, `cudadec-memtype`...) are reported and
-ignored. Without `[tiled-display]` only `fakesink` can take the batches.
+ignored. A value that cannot be read is an error at start: `bitrate=4M`,
+`sync=ture`, and also `num-sources=2 ; two`, as comments need a line of their
+own. Without `[tiled-display]` only `fakesink` can take the batches.
+
+Passwords in `uri` are not printed (see [Camera passwords](#camera-passwords)),
+except by `--dry-run`: its output is a command to run.
 
 ## Python
 
@@ -352,7 +359,7 @@ def on_frame(frame):                # one call per frame, from a streaming threa
     print(frame["source_id"], frame["frame_num"], labels)
 
 @p.on_reconnect
-def on_reconnect(uri, attempt):
+def on_reconnect(uri, attempt):     # rtsp://user:***@... if it has a password
     print("reconnecting", uri, attempt)
 
 p.run()                             # until EOS, error, Ctrl+C; run(duration=10) to stop earlier
@@ -368,7 +375,11 @@ A frame passed to `on_frame` is a plain dict, safe to keep:
 ```
 
 `box` is `[left, top, width, height]` in pixels of the mux output
-(`width` x `height`, 1280x720 by default).
+(`width` x `height`, 1280x720 by default). `uri` is without its password,
+so that frames can be printed or sent; `p.uris[frame["source_id"]]` is the
+complete one.
+
+An exception in a callback stops the pipeline, and `p.run()` raises it.
 
 Main `Pipeline` options: `width`, `height` (mux output), `display`,
 `tiler=(rows, columns)`, `display_size`, `sink` (`"glimagesink"` for a
@@ -472,7 +483,7 @@ Main properties (`gst-inspect-1.0 <element>` lists all of them):
 | | `min-hits` | 2 | detections in a row before an object gets its id |
 | | `track-high-thresh`, `track-low-thresh`, `new-track-thresh` | 0.25, 0.1, 0.25 | score thresholds (`sort` and `iou` use only the high one) |
 | | `match-iou` | 0.2 | minimum overlap between a track and a detection |
-| | `class-agnostic` | false | match across classes (helps when the model hesitates between car and truck) |
+| | `class-agnostic` | false | match across the classes of a model (helps when it hesitates between car and truck) |
 | `mltiler` | `rows`, `columns` | 0 | grid, 0 = automatic |
 | | `width`, `height` | 1920x1080 | output size |
 | | `show-source` | -1 | show only this source, full frame |
@@ -484,6 +495,12 @@ the others keeps its last frame, boxes included, until its next one. A stream
 that ends, or a camera that is lost, leaves a black tile after half a second
 (three frame intervals for sources below 6 fps).
 
+`mlurisrcbin` keeps RTSP cameras in step with the Mac's clock. No camera's
+clock runs at exactly the same speed, and some are set while streaming; left
+alone, a camera would fall behind until the display drops all of its frames.
+Timestamps are corrected once they are more than 20 ms off. Frames never
+change their order, and there is nothing to configure.
+
 `mltracker` goes right after `mlinfer`. Tracked objects get
 `object_id` (counting from 1 per source), a smoothed `rect` (the detector's
 box stays in `detector_rect`), and `mlosd` labels them `person #12 0.91`.
@@ -491,7 +508,9 @@ Objects seen only once so far keep `object_id` unset; nothing is removed.
 On frames `mlinfer` skips (`interval`), the tracker adds the objects at
 their predicted position, so ids and boxes stay on every frame:
 `interval=2` runs the model on a third of the frames. Tracking costs no
-measurable throughput (745 vs 743 frames/s with 8 streams).
+measurable throughput (745 vs 743 frames/s with 8 streams). Objects of
+different models (`unique-id` in the model config) are tracked separately:
+with two detectors before the tracker, give each its own `unique-id`.
 
 | `algorithm` | Like DeepStream | How it works | Use when |
 |---|---|---|---|
@@ -702,11 +721,27 @@ runs them in a pipeline.
 | `tools/export_yolo.sh` | export an Ultralytics YOLO model to Core ML |
 | `build/tools/mlstream-app` | run a pipeline from an INI config, like `deepstream-app -c` ([details](#config-files-mlstream-app)) |
 | `build/tools/mlstream-dump` | run a pipeline, print its metadata as JSON lines |
-| `build/tools/rtsp-test-server` | fake RTSP cameras: `rtsp-test-server test video.mp4` serves `rtsp://127.0.0.1:8554/cam0`, `/cam1` |
+| `build/tools/rtsp-test-server` | fake RTSP cameras: `rtsp-test-server test video.mp4` serves `rtsp://127.0.0.1:8554/cam0`, `/cam1`; also with a wrong clock, a password or UDP blocked (`--help`) |
 | `tools/bench_pipeline.sh` | end-to-end throughput, N streams |
 | `tools/bench_mux.sh`, `tools/bench_decode.sh` | decode and batching throughput |
 | `scripts/install.sh` | release build and install from source |
 | `scripts/package.sh` | build release artifacts into `dist/` (binary package, wheel) |
+
+## Camera passwords
+
+`rtsp://user:password@camera/...` works everywhere a URI does. MLStream does
+not print the password: logs, bus messages (GStreamer's own "Connecting to
+..." too) and the Python callbacks have `rtsp://user:***@camera/...`, and
+parameters such as `?password=` are hidden in the same way. In your own code
+use `ml_hide_passwords()` (`mlstream/mlutil.h`) or Python
+`mlstream.hide_passwords(text)`.
+
+It is still visible in `mlstream-app --dry-run`, `Pipeline.describe()` and
+`Pipeline.uris`; in GStreamer's own debug logs (`GST_DEBUG` at 4 or higher,
+for HTTP sources from 2) and pipeline graphs (`GST_DEBUG_DUMP_DOT_DIR`); and
+in the process list when it is on a command line (`gst-launch-1.0`,
+`detect.py`). For cameras that matter use a config file that only you can
+read (`chmod 600`).
 
 ## Performance
 
@@ -767,6 +802,15 @@ The camera is unreachable and `mlurisrcbin` is retrying; the
 attempt. Try `rtsp-protocols=tcp` for cameras behind NAT or firewalls:
 otherwise each connection first waits half of `data-timeout` for UDP.
 
+**The picture of live cameras is more and more behind, or nearly stands
+still**
+
+The pipeline is slower than all the cameras together: 8 cameras at 30 fps are
+240 frames/s, RT-DETR-L does 91 (see the
+[table of models](#exporting-models)). MLStream does not skip frames on its
+own yet. Use a faster model, `interval=2` with the tracker (the model runs on
+every third frame), or a lower frame rate in the cameras.
+
 **Messages like `Failed to load shared library ... referenced by the typelib`
 or `Class ... is implemented in both ... gtk`**
 
@@ -792,6 +836,7 @@ configs/                 model config files for mlinfer
 scripts/                 install
 tools/                   demos, benchmarks, model export, sample download, dev tools
 tests/                   C and Python tests (meson test)
+.github/workflows/       CI: build and tests on GitHub
 docs/ARCHITECTURE.md     design, decisions, measurements, roadmap
 models/, samples/        exported models and test videos (git-ignored)
 DeepStream/              NVIDIA DeepStream sources, reference only (git-ignored)

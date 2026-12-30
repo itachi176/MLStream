@@ -12,6 +12,8 @@ rtsp_test_server = executable('rtsp-test-server', 'rtsp-test-server.c',
   install : true)
 
 mlstream_app = executable('mlstream-app', 'mlstream-app.c',
+  # mlconfig-private.h
+  include_directories : include_directories('../libs/mlstreaminfer'),
   dependencies : [mlstreammeta_dep, gst_dep,
                   dependency('gstreamer-rtsp-server-1.0', version : gst_req)],
   install : true,

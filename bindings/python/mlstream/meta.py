@@ -132,6 +132,22 @@ _frame_get_cls = _fn("ml_frame_meta_get_classification",
                      C.c_uint)
 _abi_sizes = _fn("ml_meta_abi_sizes", None, C.POINTER(C.c_size_t),
                  C.POINTER(C.c_size_t), C.POINTER(C.c_size_t))
+_hide_passwords = _fn("ml_hide_passwords", C.c_void_p, C.c_char_p)
+_g_free = _fn("g_free", None, C.c_void_p)
+
+
+def hide_passwords(text):
+    """Copy of a URI, or of a text with URIs, to show or log: each password
+    becomes ***.
+
+    >>> hide_passwords("rtsp://admin:secret@10.0.0.5/ch1")
+    'rtsp://admin:***@10.0.0.5/ch1'
+    """
+    p = _hide_passwords(text.encode("utf-8", "surrogateescape"))
+    try:
+        return C.string_at(p).decode("utf-8", "surrogateescape")
+    finally:
+        _g_free(p)
 
 
 def _check_abi():

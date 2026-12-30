@@ -7,7 +7,8 @@
  * filter is four 2x2 filters. Noise scales with the box size (x and width
  * with the width, y and height with the height).
  *
- * Matching is greedy by IoU (highest first) above a threshold, per class.
+ * Matching is greedy by IoU (highest first) above a threshold, per model
+ * (component id) and class.
  * With the few dozen objects per frame of a camera this is close to the
  * optimal assignment and far simpler.
  */
@@ -325,6 +326,9 @@ match_round (MLTrackerCore *core, Source *src, const MLTrackerDet *dets,
       Pair p;
       if (det_track[di] >= 0 || dets[di].score < min_score ||
           dets[di].score >= max_score)
+        continue;
+      /* each model numbers its classes on its own: never across models */
+      if (dets[di].component_id != t->component_id)
         continue;
       if (!core->p.class_agnostic && dets[di].class_id != t->class_id)
         continue;

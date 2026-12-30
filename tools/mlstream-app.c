@@ -33,7 +33,11 @@
  *
  * Input paths (uri without scheme, config-file) are relative to the config
  * file; output-file is relative to the current directory. Unknown keys are
- * reported and ignored, so deepstream-app configs need little editing.
+ * reported and ignored, so deepstream-app configs need little editing. A
+ * value that cannot be read is an error.
+ *
+ * Passwords in the URIs are not printed, except by --dry-run: its output is
+ * a command to run.
  *
  * type=rtsp serves the result (grid with boxes) at
  * rtsp://<this Mac>:<rtsp-port>/<rtsp-path> (default 8554, /mlstream), as
@@ -50,6 +54,9 @@
 #include <net/if.h>
 #include <mach-o/dyld.h>
 #include <mlstream/mlbatchmeta.h>
+#include <mlstream/mlutil.h>
+
+#include "mlconfig-private.h"
 
 #define MAX_SOURCES 16          /* frames per batch, see mlstreammux */
 
@@ -73,6 +80,7 @@ typedef struct {
   gchar *config_path;
   gchar *config_dir;
   gboolean dry_run;
+  GError *bad_value;            /* first one that could not be read */
 
   /* built */
   GString *desc;
@@ -186,21 +194,29 @@ get_str (App *app, const gchar *group, const gchar *key)
 static gint
 get_int (App *app, const gchar *group, const gchar *key, gint def)
 {
-  GError *err = NULL;
-  gint v;
+  return cfg_int (app->kf, group, key, def, &app->bad_value);
+}
 
-  if (!g_key_file_has_key (app->kf, group, key, NULL))
+/* 0, 1 (deepstream-app has a 2 as well), true, false, yes, no. */
+static gboolean
+get_flag (App *app, const gchar *group, const gchar *key, gboolean def)
+{
+  gchar *v = cfg_string (app->kf, group, key, NULL);
+  gboolean on = def;
+  gint64 n;
+
+  if (!v)
     return def;
-  v = g_key_file_get_integer (app->kf, group, key, &err);
-  if (err) {
-    /* accept true/false/yes/no for flags */
-    gchar *s = get_str (app, group, key);
-    g_clear_error (&err);
-    v = s && (!g_ascii_strcasecmp (s, "true") || !g_ascii_strcasecmp (s,
-            "yes")) ? 1 : 0;
-    g_free (s);
-  }
-  return v;
+  if (g_ascii_string_to_signed (v, 10, G_MININT, G_MAXINT, &n, NULL))
+    on = n != 0;
+  else if (!g_ascii_strcasecmp (v, "true") || !g_ascii_strcasecmp (v, "yes"))
+    on = TRUE;
+  else if (!g_ascii_strcasecmp (v, "false") || !g_ascii_strcasecmp (v, "no"))
+    on = FALSE;
+  else
+    cfg_bad_value (group, key, v, "0 or 1", &app->bad_value);
+  g_free (v);
+  return on;
 }
 
 /* Group enabled: present and enable != 0 (enable defaults to 1). */
@@ -208,7 +224,7 @@ static gboolean
 group_enabled (App *app, const gchar *group)
 {
   return g_key_file_has_group (app->kf, group) &&
-      get_int (app, group, "enable", 1) != 0;
+      get_flag (app, group, "enable", TRUE);
 }
 
 /* Quote a value for gst_parse_launch (and the shell, for --dry-run). */
@@ -379,10 +395,10 @@ append_sink (App *app, const gchar *group, GError **err)
   check_keys (app, group, sink_keys);
   if (g_str_equal (t, "1") || g_str_equal (t, "fakesink")) {
     g_string_append_printf (app->desc, "fakesink sync=%s async=false",
-        get_int (app, group, "sync", 0) ? "true" : "false");
+        get_flag (app, group, "sync", FALSE) ? "true" : "false");
   } else if (g_str_equal (t, "2") || g_str_equal (t, "display")) {
     g_string_append_printf (app->desc, "mldownload ! videoconvert ! "
-        "osxvideosink sync=%s", get_int (app, group, "sync", 1) ?
+        "osxvideosink sync=%s", get_flag (app, group, "sync", TRUE) ?
         "true" : "false");
     app->has_display = TRUE;
   } else if (g_str_equal (t, "3") || g_str_equal (t, "file")) {
@@ -394,7 +410,7 @@ append_sink (App *app, const gchar *group, GError **err)
     } else if ((ok = append_encoder (app, group, FALSE, &codec, err))) {
       const gchar *mux = g_str_has_suffix (out, ".mov") ? "qtmux" : "mp4mux";
       g_string_append_printf (app->desc, " ! %s ! filesink sync=%s "
-          "location=", mux, get_int (app, group, "sync", 0) ?
+          "location=", mux, get_flag (app, group, "sync", FALSE) ?
           "true" : "false");
       append_quoted (app->desc, out);
     }
@@ -426,7 +442,7 @@ append_sink (App *app, const gchar *group, GError **err)
       o->codec = codec;
       g_string_append_printf (app->desc, " ! rtp%spay config-interval=-1 "
           "pt=96 ! udpsink host=127.0.0.1 port=%d async=false sync=%s",
-          codec, o->udp_port, get_int (app, group, "sync", 1) ?
+          codec, o->udp_port, get_flag (app, group, "sync", TRUE) ?
           "true" : "false");
     }
   } else {
@@ -475,6 +491,9 @@ build_description (App *app, GError **err)
   }
   if (g_key_file_has_group (app->kf, "application"))
     check_keys (app, "application", app_keys);
+  if (get_flag (app, "application", "enable-perf-measurement", TRUE))
+    app->perf_interval = (guint) MAX (get_int (app, "application",
+            "perf-measurement-interval-sec", 5), 0);
 
   /* sources */
   for (guint i = 0; i < sources->len; i++) {
@@ -670,6 +689,11 @@ build_description (App *app, GError **err)
   ok = TRUE;
 
 out:
+  if (app->bad_value) {         /* rather than what may follow from it */
+    g_clear_error (err);
+    g_propagate_error (err, g_steal_pointer (&app->bad_value));
+    ok = FALSE;
+  }
   g_ptr_array_set_free_func (uris, g_free);
   g_ptr_array_unref (uris);
   g_ptr_array_unref (src_frag);
@@ -1038,7 +1062,9 @@ real_main (int argc, char **argv, gpointer data)
 
   app.kf = g_key_file_new ();
   if (!g_key_file_load_from_file (app.kf, config, G_KEY_FILE_NONE, &err)) {
-    g_printerr ("%s: %s\n", config, err->message);
+    gchar *text = ml_hide_passwords (err->message);     /* quotes the line */
+    g_printerr ("%s: %s\n", config, text);
+    g_free (text);
     goto done;
   }
   {
@@ -1053,6 +1079,10 @@ real_main (int argc, char **argv, gpointer data)
   }
 
   if (dry_run) {
+    gchar *shown = ml_hide_passwords (app.desc->str);
+    if (!g_str_equal (shown, app.desc->str))
+      g_printerr ("note: this command contains passwords\n");
+    g_free (shown);
     g_print ("gst-launch-1.0 -e %s\n", app.desc->str);
     ret = 0;
     goto done;
@@ -1064,13 +1094,12 @@ real_main (int argc, char **argv, gpointer data)
     goto done;
   }
 
-  app.perf_interval = get_int (&app, "application", "enable-perf-measurement",
-      1) ? (guint) MAX (get_int (&app, "application",
-          "perf-measurement-interval-sec", 5), 0) : 0;
-
   g_print ("%u source%s:\n", app.num_sources, app.num_sources > 1 ? "s" : "");
-  for (guint i = 0; i < app.num_sources; i++)
-    g_print ("  src%-2u %s\n", i, app.uris[i]);
+  for (guint i = 0; i < app.num_sources; i++) {
+    gchar *uri = ml_hide_passwords (app.uris[i]);
+    g_print ("  src%-2u %s\n", i, uri);
+    g_free (uri);
+  }
   if (app.perf_interval > 0)
     g_print ("**PERF: FPS per source (average since start), every %u s\n",
         app.perf_interval);

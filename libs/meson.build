@@ -6,11 +6,13 @@ install_headers(
   'include/mlstream/mlinfer.h',
   'include/mlstream/mlinferbackend.h',
   'include/mlstream/mlinfertask.h',
+  'include/mlstream/mlutil.h',
   subdir : 'mlstream')
 
 # --- libmlstreammeta: batch/frame/object metadata -------------------------
 mlstreammeta_lib = shared_library('mlstreammeta',
   'mlstreammeta/mlbatchmeta.c',
+  'mlstreammeta/mlutil.c',
   include_directories : mlstream_inc,
   dependencies : [gst_dep],
   version : meson.project_version(),

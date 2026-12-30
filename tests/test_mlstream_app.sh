@@ -7,6 +7,7 @@ set -euo pipefail
 
 APP=$1
 ROOT=${MLSTREAM_ROOT:?}
+: "${RTSP_TEST_SERVER:?}"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fails=0
@@ -63,6 +64,53 @@ uri=clip.mp4
 config-file=nope.ini
 [sink0]
 type=fakesink"
+
+# ---- values that cannot be read: an error, not 0 or the default --------------
+bad_value() {   # name, expected message, group, key=value
+  local app="[application]" src="[source0]" sink="[sink0]"
+  case $3 in
+    application) app+=$'\n'$4 ;;
+    source0) src+=$'\n'$4 ;;
+    sink0) sink+=$'\n'$4 ;;
+  esac
+  expect_fail "$1" "$2" "$app
+$src
+uri=clip.mp4
+$sink
+type=file
+output-file=$TMP/never.mp4"
+}
+bad_value "bad number" "\[sink0\] bitrate=4M: expected a whole number" \
+  sink0 "bitrate=4M"
+bad_value "comment after a number" \
+  "num-sources=2 ; two: expected a whole number (a comment needs a line" \
+  source0 "num-sources=2 ; two"
+bad_value "spaces in a number" "bitrate=4 000 000: expected a whole number" \
+  sink0 "bitrate=4 000 000"
+bad_value "bad flag" "\[sink0\] sync=ture: expected 0 or 1" sink0 "sync=ture"
+bad_value "bad enable" "\[source0\] enable=on: expected 0 or 1" \
+  source0 "enable=on"
+bad_value "bad application value" \
+  "perf-measurement-interval-sec=5s: expected a whole number" \
+  application "perf-measurement-interval-sec=5s"
+
+# flags: 0, 1, deepstream-app's 2, true, false, yes, no
+for v in 0:0 1:1 2:1 true:1 FALSE:0 yes:1 no:0; do
+  printf '%s\n' "[source0]" uri=clip.mp4 "[sink0]" type=fakesink \
+    "sync=${v%:*}" > "$TMP/flag.ini"
+  want=$([[ ${v#*:} == 1 ]] && echo true || echo false)
+  out=$("$APP" -c "$TMP/flag.ini" --dry-run 2>&1) || true
+  grep -q "fakesink sync=$want " <<< "$out" || fail "sync=${v%:*}: $out"
+done
+ok "flags"
+
+# ones that go straight to an element: it refuses them
+printf '%s\n' "[source0]" uri=clip.mp4 "latency=200 ; ms" "[sink0]" \
+  type=fakesink > "$TMP/prop.ini"
+if out=$("$APP" -c "$TMP/prop.ini" 2>&1); then fail "latency=200 ; ms accepted"
+elif grep -q 'could not set property "latency"' <<< "$out"; then
+  ok "bad element property"
+else fail "bad element property: $out"; fi
 
 # ---- dry run: paths, num-sources, defaults, disabled groups, warnings -------
 cat > "$TMP/dry.ini" <<EOF
@@ -180,6 +228,50 @@ if wait "$pid" && info=$(gst-discoverer-1.0 "$TMP/live.mp4" 2>/dev/null) &&
    grep -q Duration <<< "$info"; then
   ok "Ctrl+C finalises the file"
 else fail "Ctrl+C: $(cat "$TMP/live.log")"; fi
+
+# ---- passwords in the addresses are not printed ------------------------------
+PORT=$((20000 + RANDOM % 20000))
+"$RTSP_TEST_SERVER" --port $PORT --login admin:S3cr3tPw test \
+  > "$TMP/srv.log" 2>&1 &
+srv=$!
+for _ in $(seq 100); do grep -q ready "$TMP/srv.log" && break; sleep 0.1; done
+cat > "$TMP/pw.ini" <<EOF
+[source0]
+uri=rtsp://admin:S3cr3tPw@127.0.0.1:$PORT/cam0
+reconnect-interval=1
+reconnect-attempts=1
+data-timeout=2
+[application]
+perf-measurement-interval-sec=1
+[sink0]
+type=fakesink
+EOF
+GST_DEBUG=3 "$APP" -c "$TMP/pw.ini" > "$TMP/pw.log" 2>&1 &
+pid=$!
+for _ in $(seq 100); do
+  grep -q "PERF:.*[1-9].* fps" "$TMP/pw.log" && break; sleep 0.1
+done
+kill -KILL $srv
+wait $srv 2>/dev/null || true
+if wait "$pid"; then fail "the camera is gone for good, but no error"; fi
+shown="rtsp://admin:\*\*\*@127.0.0.1:$PORT/cam0"
+if grep -q "src0  $shown" "$TMP/pw.log" &&
+   grep -q "reconnecting (attempt 1): $shown" "$TMP/pw.log" &&
+   grep -q "$shown: giving up" "$TMP/pw.log" &&
+   ! grep -q S3cr3tPw "$TMP/pw.log"; then
+  ok "passwords hidden"
+else fail "passwords hidden: $(cat "$TMP/pw.log")"; fi
+# --dry-run prints a command to run: complete, with a note
+if "$APP" -c "$TMP/pw.ini" --dry-run > "$TMP/dry.out" 2> "$TMP/dry.err" &&
+   grep -q S3cr3tPw "$TMP/dry.out" &&
+   grep -q "contains passwords" "$TMP/dry.err"; then
+  ok "dry run with a password"
+else fail "dry run with a password: $(cat "$TMP/dry.out" "$TMP/dry.err")"; fi
+# a line that is no key=value is quoted in the error
+echo "rtsp://admin:S3cr3tPw@10.0.0.5/ch1" > "$TMP/line.ini"
+if out=$("$APP" -c "$TMP/line.ini" 2>&1); then fail "bad line accepted"
+elif grep -q S3cr3tPw <<< "$out"; then fail "password in: $out"
+else ok "password in a bad line"; fi
 
 # ---- type=rtsp: a client receives the encoded result ------------------------
 PORT=$((20000 + RANDOM % 20000))
