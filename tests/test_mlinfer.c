@@ -35,6 +35,8 @@ typedef struct {
   guint cars, persons;
   guint bad_boxes;
   guint bad_component;
+  guint classified;             /* objects with a gie 2 classification */
+  guint bad_classified;         /* ... of a class not operated on */
   /* per batch: object count of each source (to compare sources) */
   gboolean sources_agree;
 } Stats;
@@ -87,6 +89,18 @@ run (guint n_src, guint frames, const gchar *infer_props, Stats *st,
       for (guint k = 0; k < n; k++) {
         MLObjectMeta *o = ml_frame_meta_get_object (f, k);
         st->objects++;
+        for (guint c = 0; c < ml_object_meta_get_num_classifications (o);
+            c++) {
+          const MLClassification *cl = ml_object_meta_get_classification (o,
+              c);
+          if (cl->unique_component_id != 2 || !cl->label[0] ||
+              cl->confidence < 0.3f)
+            continue;
+          st->classified++;
+          if (o->class_id != 2 && o->class_id != 3 && o->class_id != 5 &&
+              o->class_id != 7)
+            st->bad_classified++;
+        }
         if (g_str_equal (o->label, "car"))
           st->cars++;
         if (g_str_equal (o->label, "person"))
@@ -205,6 +219,165 @@ test_filter_classes (void)
   g_free (text);
 }
 
+/* Detector -> tracker -> secondary classifier (configs/yolov8n_cls.ini):
+ * vehicles get an ImageNet label from the classifier, nothing else does. */
+static void
+test_secondary_classifier (void)
+{
+  Stats st;
+  gchar *cls_cfg = g_build_filename (root, "configs", "yolov8n_cls.ini",
+      NULL);
+  gchar *cls_model = g_build_filename (root, "models",
+      "yolov8n-cls.mlpackage", NULL);
+  gchar *props;
+
+  if (!have_assets ())
+    goto out;
+  if (!g_file_test (cls_model, G_FILE_TEST_IS_DIR)) {
+    g_test_skip ("needs models/yolov8n-cls.mlpackage "
+        "(tools/export_yolo.sh yolov8n-cls)");
+    goto out;
+  }
+  props = g_strdup_printf ("config-file=%s ! mltracker ! mlinfer "
+      "config-file=%s", config, cls_cfg);
+  run (1, 60, props, &st, FALSE);
+  g_free (props);
+  g_assert_cmpuint (st.cars, >, 0);
+  g_assert_cmpuint (st.classified, >, st.cars / 4);
+  g_assert_cmpuint (st.bad_classified, ==, 0);
+out:
+  g_free (cls_cfg);
+  g_free (cls_model);
+}
+
+/* DETR-style detectors through the same element (parser rtdetr, no NMS,
+ * stretch): RT-DETR-L and DEIM-N, skipped when not exported. */
+static void
+run_detr (const gchar *ini, const gchar *model_dir, const gchar *export)
+{
+  Stats st;
+  gchar *cfg = g_build_filename (root, "configs", ini, NULL);
+  gchar *model = g_build_filename (root, "models", model_dir, NULL);
+  gchar *props;
+
+  if (!have_assets ())
+    goto out;
+  if (!g_file_test (model, G_FILE_TEST_IS_DIR)) {
+    gchar *why = g_strdup_printf ("needs models/%s (%s)", model_dir, export);
+    g_test_skip (why);
+    g_free (why);
+    goto out;
+  }
+  props = g_strdup_printf ("config-file=%s", cfg);
+  run (1, 10, props, &st, FALSE);
+  g_free (props);
+  g_assert_cmpuint (st.inferred, ==, st.frames);
+  g_assert_cmpuint (st.cars, >=, 10);           /* several per frame */
+  g_assert_cmpuint (st.persons, >=, 10);
+  g_assert_cmpuint (st.bad_boxes, ==, 0);
+  g_assert_cmpuint (st.bad_component, ==, 0);
+out:
+  g_free (cfg);
+  g_free (model);
+}
+
+static void
+test_rtdetr (void)
+{
+  run_detr ("rtdetr_l.ini", "rtdetr-l.mlpackage",
+      "tools/export_yolo.sh rtdetr-l");
+}
+
+static void
+test_deim (void)
+{
+  run_detr ("deim_n.ini", "deim-n.mlpackage", "tools/export_deim.sh n");
+}
+
+static gint
+by_left (gconstpointer a, gconstpointer b)
+{
+  const MLObjectMeta *x = *(MLObjectMeta * const *) a;
+  const MLObjectMeta *y = *(MLObjectMeta * const *) b;
+  return x->rect.left < y->rect.left ? -1 : x->rect.left > y->rect.left;
+}
+
+/* PP-OCRv5 det (primary) + rec (secondary, ctc): text rendered by
+ * textoverlay is found and read. */
+static void
+test_ocr (void)
+{
+  gchar *det = g_build_filename (root, "configs", "ppocrv5_det.ini", NULL);
+  gchar *rec = g_build_filename (root, "configs", "ppocrv5_rec_en.ini", NULL);
+  gchar *m1 = g_build_filename (root, "models", "ppocrv5_det.mlpackage", NULL);
+  gchar *m2 = g_build_filename (root, "models", "ppocrv5_rec_en.mlpackage",
+      NULL);
+  gchar *desc;
+  GError *err = NULL;
+  GstElement *pipe, *sink;
+  GstSample *s;
+  guint frames = 0, read_ok = 0, texts = 0;
+
+  if (!g_file_test (m1, G_FILE_TEST_IS_DIR) ||
+      !g_file_test (m2, G_FILE_TEST_IS_DIR)) {
+    g_test_skip ("needs models/ppocrv5_det.mlpackage and "
+        "ppocrv5_rec_en.mlpackage (tools/export_ppocr.sh)");
+    goto out;
+  }
+  desc = g_strdup_printf ("videotestsrc num-buffers=10 pattern=white ! "
+      "video/x-raw,width=1280,height=720,framerate=30/1 ! textoverlay "
+      "text=\"MLStream 2026\" font-desc=\"Sans Bold 64\" color=0xff000000 "
+      "shaded-background=false ! videoconvert ! video/x-raw,format=NV12 ! "
+      "mlupload ! m.sink_0 mlstreammux name=m width=1280 height=720 ! "
+      "mlinfer config-file=%s ! mlinfer config-file=%s ! appsink name=sink "
+      "sync=false", det, rec);
+  pipe = gst_parse_launch (desc, &err);
+  g_free (desc);
+  g_assert_no_error (err);
+  sink = gst_bin_get_by_name (GST_BIN (pipe), "sink");
+  gst_element_set_state (pipe, GST_STATE_PLAYING);
+  while ((s = gst_app_sink_try_pull_sample (GST_APP_SINK (sink),
+              30 * GST_SECOND))) {
+    MLFrameMeta *f = ml_batch_meta_get_frame (ml_buffer_get_batch_meta
+        (gst_sample_get_buffer (s)), 0);
+    GPtrArray *objs = g_ptr_array_new ();
+    GString *line = g_string_new (NULL);
+
+    frames++;
+    for (guint i = 0; i < ml_frame_meta_get_num_objects (f); i++) {
+      MLObjectMeta *o = ml_frame_meta_get_object (f, i);
+      g_assert_cmpstr (o->label, ==, "text");
+      g_assert_cmpint (o->unique_component_id, ==, 3);
+      g_ptr_array_add (objs, o);
+      texts++;
+    }
+    /* a wide word gap may split the line in two boxes: read left to right */
+    g_ptr_array_sort (objs, by_left);
+    for (guint i = 0; i < objs->len; i++) {
+      MLObjectMeta *o = g_ptr_array_index (objs, i);
+      if (ml_object_meta_get_num_classifications (o))
+        g_string_append_printf (line, "%s%s", i ? " " : "",
+            ml_object_meta_get_classification (o, 0)->label);
+    }
+    if (g_str_equal (line->str, "MLStream 2026"))
+      read_ok++;
+    g_string_free (line, TRUE);
+    g_ptr_array_unref (objs);
+    gst_sample_unref (s);
+  }
+  gst_element_set_state (pipe, GST_STATE_NULL);
+  gst_object_unref (sink);
+  gst_object_unref (pipe);
+  g_assert_cmpuint (frames, ==, 10);
+  g_assert_cmpuint (texts, >=, 10);
+  g_assert_cmpuint (read_ok, ==, 10);
+out:
+  g_free (det);
+  g_free (rec);
+  g_free (m1);
+  g_free (m2);
+}
+
 static void
 test_bad_config (void)
 {
@@ -233,6 +406,11 @@ main (int argc, char **argv)
   g_test_add_func ("/mlinfer/batch8-consistent", test_batch8_consistent);
   g_test_add_func ("/mlinfer/interval", test_interval);
   g_test_add_func ("/mlinfer/filter-classes", test_filter_classes);
+  g_test_add_func ("/mlinfer/secondary-classifier",
+      test_secondary_classifier);
+  g_test_add_func ("/mlinfer/rtdetr", test_rtdetr);
+  g_test_add_func ("/mlinfer/deim", test_deim);
+  g_test_add_func ("/mlinfer/ocr", test_ocr);
   g_test_add_func ("/mlinfer/bad-config", test_bad_config);
   return g_test_run ();
 }

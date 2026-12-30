@@ -3,6 +3,107 @@
 All notable changes to MLStream. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0 the API and ABI may change between minor versions.
 
+## [Unreleased]
+
+### Added
+
+- `mltracker` (like nvtracker): persistent object ids across frames,
+  per source; `algorithm=bytetrack` (default: two-round IoU matching,
+  Kalman filter), `sort` (Kalman filter, one round) or `iou` (no motion
+  model);
+  smoothed boxes with the detector's box kept; objects predicted on frames
+  skipped by `mlinfer interval`; no measurable throughput cost
+- `mlosd` labels tracked objects `class #id confidence`
+- `mlstream-app` `[tracker]` group; Python `Pipeline(tracker=True)`,
+  `detect.py --track`; `mlstream-dump` prints `id`
+- Secondary inference (like a DeepStream SGIE): `process-mode=secondary`
+  runs the model on object crops chosen with `operate-on-gie-id`,
+  `operate-on-class-ids`, `input-object-min-width/height`; crops batched
+  8 per call; `secondary-reinfer-interval` reuses the result (classes,
+  recognised text) per tracked object (8 streams with a classifier: 631
+  frames/s vs 260 re-classifying every frame)
+- Classifier task (`network-type=classifier`): top-k, threshold,
+  `activation=none|softmax|sigmoid`; results as `MLClassification` on the
+  object (secondary) or the frame (primary), new metadata API
+  `ml_object_meta_*_classification(s)` / `ml_frame_meta_*` (in reserved
+  space: struct sizes unchanged); `mlosd` draws them after the label,
+  `mlstream-dump` prints `cls`, Python `obj.classifications`,
+  `obj.add_classification()`, `frame.classifications`
+- A secondary detector makes child objects (`parent` set) in frame
+  coordinates
+- Core ML classifier models (class to probability dictionary output) are
+  supported; `tools/export_yolo.sh yolov8n-cls` and
+  `configs/yolov8n_cls.ini`
+- `mlstream-app` `[secondary-gieN]` groups; Python
+  `Pipeline(secondary=[...])`
+- DETR-style detectors: parser `rtdetr` (`[1, N, 6]` end-to-end or
+  `[1, N, 4 + C]` raw, normalised boxes, no NMS); `configs/rtdetr_l.ini`
+  (`tools/export_yolo.sh rtdetr-l`) and `configs/deim_n.ini`
+  (`tools/export_deim.sh n`: DEIM-D-FINE-N, Apache-2.0; fp16 through
+  PyTorch -> ONNX -> onnxsim -> Core ML, since a direct fp16 export loses
+  the decoder's accuracy on the GPU; the script checks the result against
+  PyTorch). 8 streams: DEIM-N 416 frames/s (fp32: 202), RT-DETR-L 91
+- Text detection and recognition: PaddleOCR PP-OCRv5 mobile through
+  `tools/export_ppocr.sh` (Paddle -> paddle2onnx -> onnxsim -> Core ML,
+  checked against onnxruntime), parser `db` (DBNet probability map ->
+  boxes, PaddleOCR's DBPostProcess, axis-aligned) and task `ctc` (greedy
+  CTC decoding with the labels file as dictionary, the text as an
+  `MLClassification`); `configs/ppocrv5_det.ini`,
+  `configs/ppocrv5_rec_en.ini`. Both models run entirely on the Neural
+  Engine; 8 x 720p with det + tracker + rec: 280 frames/s
+- `MLDetectorParams.config`: the model config file, so parsers can read
+  their own `[parser]` keys
+- One file per parser / task / backend (`libs/mlstreaminfer/parsers/`,
+  `tasks/`, `plugins/mlstream/backends/`)
+- `ml_batch_meta_copy_frame()`: deep copy of a frame into another batch
+- `rtsp-test-server test-audio`: a fake camera with sound
+
+### Changed
+
+- `mlinfer` is split into replaceable parts created by name from the model
+  config (factories): `MLInferBackend` (`[model] backend`, built-in
+  `coreml`) and `MLInferTask` (`[inference] network-type`, built-in
+  `detector`, `classifier`), abstract GObject classes in
+  `libmlstreaminfer` (`mlstream/mlinferbackend.h`, `mlstream/mlinfertask.h`)
+  that applications and libraries can subclass and register. Existing
+  config files work unchanged; detector throughput unchanged.
+- `process-mode=secondary` needs `scaler=metal` (the default)
+- `tools/export_yolo.sh` writes `coco.txt` only for detectors
+- A value in a model config file that cannot be read is an error at start.
+  It silently became the default: `threshold=0.3 ; note` ran with 0.25, since
+  comments need a line of their own (the examples in the README were wrong)
+- After `mltiler`, the metadata can hold the same frame again (same
+  `frame_num` and `pts`) while its source has no newer one
+
+### Fixed
+
+- RTSP cameras (`mlurisrcbin`):
+  - a camera that is offline at start no longer blocks all the others, nor
+    the end of the pipeline
+  - cameras that take longer to connect get the right timestamps: their
+    frames were dropped as late by displays, and never shared a batch with
+    the others
+  - UDP blocked by a firewall: TCP is tried before `data-timeout` restarts
+    the connection (it never was)
+  - cameras without B-frames that do not say so in their SPS were held back
+    by up to 16 frames, and dropped as late by displays; the delay of streams
+    with B-frames is now part of the latency
+  - while downstream is blocked: no reconnect, no hang or crash when stopping
+  - one error after `reconnect-attempts`, not an endless flood
+  - an application EOS ends pipelines with cameras that also send sound
+- `mldec`: a VideoToolbox session dropped by the system is replaced; the
+  stream stayed frozen until a restart
+- `mlstreammux`: no CPU use when all live sources are silent (it was a full
+  core)
+- `mltiler`: the tiles of sources with a lower frame rate than the others, or
+  left out of a batch, no longer flicker black
+- `mlosd`: no crash on labels that are not valid UTF-8; boxes are no longer
+  drawn on the frames of other branches of a `tee` (e.g. a recording without
+  boxes next to the display)
+- Labels longer than 127 bytes are cut between characters, not inside one
+- `mlstream-dump`: valid JSON for labels with quotes, backslashes or control
+  characters
+
 ## [0.1.0] - 2026-11-30
 
 First public version.

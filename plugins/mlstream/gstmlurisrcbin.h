@@ -32,6 +32,8 @@ struct _GstMLUriSrcBin {
   gboolean stopping;
   gboolean eos_sent;             /* app sent EOS: finish, never reconnect */
   gboolean reconnect_requested;
+  gboolean gave_up;             /* reconnect-attempts exhausted */
+  gboolean need_offset;         /* live: no frame yet on this connection */
   gboolean live;
   gint64 last_activity;         /* monotonic us: last frame or (re)connect */
   gint attempts;                /* consecutive, reset on data */

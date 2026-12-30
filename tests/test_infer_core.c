@@ -217,6 +217,153 @@ test_registry (void)
   ml_detection_list_free (l);
 }
 
+/* RT-DETR: end-to-end [1, N, 6] and raw [1, N, 4 + C], normalised boxes,
+ * no NMS by default (overlapping queries both kept), sorted, capped. */
+static void
+test_rtdetr (void)
+{
+  MLNetworkInfo net = { 0 };
+  MLDetectorParams p = { 0.5f, 0.0f, FALSE, 0, 0, NULL };
+  MLDetectionList *l = ml_detection_list_new ();
+  const MLDetection *d;
+  /* cx cy w h score class */
+  const gfloat e2e[4][6] = {
+    {0.5f, 0.5f, 0.25f, 0.5f, 0.6f, 2},
+    {0.5f, 0.5f, 0.25f, 0.5f, 0.9f, 0},       /* same box, other class */
+    {0.1f, 0.1f, 0.1f, 0.1f, 0.3f, 5},        /* under threshold */
+    {0.2f, 0.8f, 0.0f, 0.1f, 0.95f, 1},       /* empty box */
+  };
+  MLTensor t = { "out", ML_TENSOR_FLOAT32, 3, {1, 4, 6}, {24, 6, 1}, e2e };
+  /* raw: cx cy w h, 3 class scores */
+  const gfloat raw[2][7] = {
+    {0.25f, 0.5f, 0.5f, 1.0f, 0.1f, 0.2f, 0.8f},
+    {0.75f, 0.5f, 0.1f, 0.1f, 0.3f, 0.4f, 0.2f},
+  };
+  MLTensor r = { "out", ML_TENSOR_FLOAT32, 3, {1, 2, 7}, {14, 7, 1}, raw };
+
+  net.width = 640;
+  net.height = 480;
+  g_assert_true (ml_infer_get_detector_parser ("rtdetr") == ml_parse_rtdetr);
+
+  g_assert_true (ml_parse_rtdetr (&t, 1, &net, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 2);
+  d = ml_detection_list_get (l, 0);                     /* highest first */
+  g_assert_cmpint (d->class_id, ==, 0);
+  g_assert_cmpfloat_with_epsilon (d->rect.left, 240.0f, 1e-3);
+  g_assert_cmpfloat_with_epsilon (d->rect.top, 120.0f, 1e-3);
+  g_assert_cmpfloat_with_epsilon (d->rect.width, 160.0f, 1e-3);
+  g_assert_cmpfloat_with_epsilon (d->rect.height, 240.0f, 1e-3);
+  g_assert_cmpint (ml_detection_list_get (l, 1)->class_id, ==, 2);
+
+  /* NMS on request (class-agnostic): the duplicate goes */
+  ml_detection_list_clear (l);
+  p.nms_iou = 0.5f;
+  p.class_agnostic_nms = TRUE;
+  g_assert_true (ml_parse_rtdetr (&t, 1, &net, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 1);
+
+  /* raw layout: best class per query */
+  ml_detection_list_clear (l);
+  p.nms_iou = 0.0f;
+  g_assert_true (ml_parse_rtdetr (&r, 1, &net, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 1);
+  d = ml_detection_list_get (l, 0);
+  g_assert_cmpint (d->class_id, ==, 2);
+  g_assert_cmpfloat_with_epsilon (d->confidence, 0.8f, 1e-6);
+  g_assert_cmpfloat_with_epsilon (d->rect.left, 0.0f, 1e-3);
+  g_assert_cmpfloat_with_epsilon (d->rect.width, 320.0f, 1e-3);
+
+  /* not a [1, N, K >= 5] tensor */
+  r.shape[2] = 4;
+  g_assert_false (ml_parse_rtdetr (&r, 1, &net, &p, l));
+  ml_detection_list_free (l);
+}
+
+/* DBNet map: two text regions (one under the box threshold), a speck;
+ * boxes unclipped by area * ratio / perimeter on each side. */
+static void
+test_db (void)
+{
+  enum { H = 40, W = 60 };
+  static gfloat map[H * W];
+  MLNetworkInfo net = { 0 };
+  MLDetectorParams p = { 0.6f, 0.0f, FALSE, 0, 0, NULL };
+  MLTensor t = { "map", ML_TENSOR_FLOAT32, 4, {1, 1, H, W},
+    {H * W, H * W, W, 1}, map
+  };
+  MLDetectionList *l = ml_detection_list_new ();
+  GKeyFile *kf = g_key_file_new ();
+  const MLDetection *d;
+  gfloat dd;
+
+  for (gint y = 0; y < H; y++)
+    for (gint x = 0; x < W; x++) {
+      gfloat v = 0.05f;
+      if (y >= 5 && y < 11 && x >= 10 && x < 40)    /* 30 x 6, strong */
+        v = 0.9f;
+      if (y >= 25 && y < 31 && x >= 10 && x < 30)   /* 20 x 6, weak */
+        v = 0.45f;
+      if (y == 35 && x == 50)                       /* speck */
+        v = 0.99f;
+      map[y * W + x] = v;
+    }
+  net.width = W * 2;            /* model input twice the map */
+  net.height = H * 2;
+  g_assert_true (ml_infer_get_detector_parser ("db") == ml_parse_db);
+  g_assert_true (ml_parse_db (&t, 1, &net, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 1);
+  d = ml_detection_list_get (l, 0);
+  dd = 30.0f * 6.0f * 1.5f / (2.0f * (30.0f + 6.0f));       /* 3.75 */
+  g_assert_cmpint (d->class_id, ==, 0);
+  g_assert_cmpfloat_with_epsilon (d->confidence, 0.9f, 1e-5);
+  g_assert_cmpfloat_with_epsilon (d->rect.left, (10 - dd) * 2, 1e-3);
+  g_assert_cmpfloat_with_epsilon (d->rect.top, (5 - dd) * 2, 1e-3);
+  g_assert_cmpfloat_with_epsilon (d->rect.width, (30 + 2 * dd) * 2, 1e-3);
+  g_assert_cmpfloat_with_epsilon (d->rect.height, (6 + 2 * dd) * 2, 1e-3);
+
+  /* [parser] keys: lower box threshold keeps the weak line; no unclip */
+  ml_detection_list_clear (l);
+  g_key_file_load_from_data (kf, "[parser]\nunclip-ratio=0\n", -1, 0, NULL);
+  p.threshold = 0.4f;
+  p.config = kf;
+  g_assert_true (ml_parse_db (&t, 1, &net, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 2);
+  d = ml_detection_list_get (l, 1);                     /* the weak one */
+  g_assert_cmpfloat_with_epsilon (d->rect.width, 40.0f, 1e-3);
+  g_assert_cmpfloat_with_epsilon (d->rect.height, 12.0f, 1e-3);
+
+  g_key_file_unref (kf);
+  ml_detection_list_free (l);
+}
+
+/* A slanted line fills little of an upright box: it is scored and unclipped
+ * with the rectangle along it. */
+static void
+test_db_slanted (void)
+{
+  enum { N = 64 };
+  static gfloat map[N * N];
+  MLDetectorParams p = { 0.6f, 0.0f, FALSE, 0, 0, NULL };
+  MLTensor t = { "map", ML_TENSOR_FLOAT32, 4, {1, 1, N, N},
+    {N * N, N * N, N, 1}, map
+  };
+  MLDetectionList *l = ml_detection_list_new ();
+  const MLDetection *d;
+
+  for (gint y = 0; y < N; y++)
+    for (gint x = 0; x < N; x++)        /* 45 degrees, 5 px high */
+      map[y * N + x] = x >= 10 && x < 50 && ABS (y - x) <= 2 ? 0.9f : 0.02f;
+  g_assert_true (ml_parse_db (&t, 1, NULL, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 1);
+  d = ml_detection_list_get (l, 0);
+  g_assert_cmpfloat (d->confidence, >, 0.8f);
+  /* about 57 x 4 along the line: d = 2.8, seen from the axes * sqrt (2);
+   * the upright 40 x 44 box would grow by 15.7 */
+  g_assert_cmpfloat_with_epsilon (d->rect.left, 10.0f - 4.0f, 0.6f);
+  g_assert_cmpfloat_with_epsilon (d->rect.width, 40.0f + 8.0f, 1.2f);
+  ml_detection_list_free (l);
+}
+
 static void
 test_iou (void)
 {
@@ -235,5 +382,8 @@ main (int argc, char **argv)
   g_test_add_func ("/infer/network-mapping", test_network_mapping);
   g_test_add_func ("/infer/registry", test_registry);
   g_test_add_func ("/infer/iou", test_iou);
+  g_test_add_func ("/infer/rtdetr", test_rtdetr);
+  g_test_add_func ("/infer/db", test_db);
+  g_test_add_func ("/infer/db-slanted", test_db_slanted);
   return g_test_run ();
 }

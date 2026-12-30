@@ -1,59 +1,13 @@
 #include "mlinferconfig.h"
 
+#include "mlconfig-private.h"
+
+#include <mlstream/mlbatchmeta.h>
+
 #include <string.h>
 
 #define ERR(...) g_set_error (error, G_KEY_FILE_ERROR, \
     G_KEY_FILE_ERROR_INVALID_VALUE, __VA_ARGS__)
-
-static gchar *
-get_string (GKeyFile *kf, const gchar *group, const gchar *key,
-    const gchar *def)
-{
-  gchar *v = g_key_file_get_string (kf, group, key, NULL);
-  if (v) {
-    g_strstrip (v);
-    if (*v)
-      return v;
-    g_free (v);
-  }
-  return g_strdup (def);
-}
-
-static gdouble
-get_double (GKeyFile *kf, const gchar *group, const gchar *key, gdouble def)
-{
-  GError *e = NULL;
-  gdouble v = g_key_file_get_double (kf, group, key, &e);
-  if (e) {
-    g_error_free (e);
-    return def;
-  }
-  return v;
-}
-
-static gint
-get_int (GKeyFile *kf, const gchar *group, const gchar *key, gint def)
-{
-  GError *e = NULL;
-  gint v = g_key_file_get_integer (kf, group, key, &e);
-  if (e) {
-    g_error_free (e);
-    return def;
-  }
-  return v;
-}
-
-static gboolean
-get_bool (GKeyFile *kf, const gchar *group, const gchar *key, gboolean def)
-{
-  GError *e = NULL;
-  gboolean v = g_key_file_get_boolean (kf, group, key, &e);
-  if (e) {
-    g_error_free (e);
-    return def;
-  }
-  return v;
-}
 
 /* Paths in the file are relative to the file's directory. */
 static gchar *
@@ -75,6 +29,7 @@ gboolean
 ml_infer_config_load (MLInferConfig *cfg, const gchar *path, GError **error)
 {
   GKeyFile *kf = g_key_file_new ();
+  GError *err = NULL;           /* first malformed value */
   gchar *s;
   gboolean ok = FALSE;
 
@@ -84,93 +39,65 @@ ml_infer_config_load (MLInferConfig *cfg, const gchar *path, GError **error)
   cfg->path = g_strdup (path);
 
   /* [model] */
-  s = get_string (kf, "model", "model-location", NULL);
+  cfg->backend = cfg_string (kf, "model", "backend", "coreml");
+  s = cfg_string (kf, "model", "model-location", NULL);
   if (!s) {
     ERR ("%s: [model] model-location is required", path);
     goto out;
   }
   cfg->model_location = resolve (path, s);
   g_free (s);
-  s = get_string (kf, "model", "labels-file", NULL);
+  s = cfg_string (kf, "model", "labels-file", NULL);
   cfg->labels_file = resolve (path, s);
   g_free (s);
-  cfg->compute_units = get_string (kf, "model", "compute-units", "all");
-  if (!g_strv_contains ((const gchar *[]) {"all", "ane", "gpu", "cpu", NULL},
-          cfg->compute_units)) {
-    ERR ("%s: compute-units must be all|ane|gpu|cpu", path);
-    goto out;
-  }
 
   /* [preprocess] */
-  s = get_string (kf, "preprocess", "scaling", "letterbox");
-  if (g_str_equal (s, "letterbox"))
-    cfg->letterbox = TRUE;
-  else if (g_str_equal (s, "stretch"))
-    cfg->letterbox = FALSE;
-  else {
-    ERR ("%s: scaling must be letterbox|stretch", path);
-    g_free (s);
-    goto out;
-  }
+  s = cfg_string (kf, "preprocess", "scaling", "letterbox");
+  cfg->letterbox = g_str_equal (s, "letterbox");
+  if (!cfg->letterbox && !g_str_equal (s, "stretch"))
+    cfg_bad_value ("preprocess", "scaling", s, "letterbox or stretch", &err);
   g_free (s);
-  s = get_string (kf, "preprocess", "scaler", "metal");
-  if (g_str_equal (s, "metal"))
-    cfg->metal_scaler = TRUE;
-  else if (g_str_equal (s, "vt"))
-    cfg->metal_scaler = FALSE;
-  else {
-    ERR ("%s: scaler must be metal|vt", path);
-    g_free (s);
-    goto out;
-  }
+  s = cfg_string (kf, "preprocess", "scaler", "metal");
+  cfg->metal_scaler = g_str_equal (s, "metal");
+  if (!cfg->metal_scaler && !g_str_equal (s, "vt"))
+    cfg_bad_value ("preprocess", "scaler", s, "metal or vt", &err);
   g_free (s);
-  cfg->pad_value = (guint8) CLAMP (get_int (kf, "preprocess", "pad-value",
-          114), 0, 255);
+  cfg->pad_value = (guint8) CLAMP (cfg_int (kf, "preprocess", "pad-value",
+          114, &err), 0, 255);
 
   /* [inference] */
-  s = get_string (kf, "inference", "network-type", "detector");
-  if (!g_str_equal (s, "detector")) {
-    ERR ("%s: network-type '%s' not supported yet (detector only)", path, s);
-    g_free (s);
-    goto out;
-  }
+  cfg->network_type = cfg_string (kf, "inference", "network-type",
+      "detector");
+  s = cfg_string (kf, "inference", "process-mode", "primary");
+  cfg->process_mode = g_str_equal (s, "secondary") ? ML_PROCESS_SECONDARY :
+      ML_PROCESS_PRIMARY;
+  if (cfg->process_mode == ML_PROCESS_PRIMARY && !g_str_equal (s, "primary"))
+    cfg_bad_value ("inference", "process-mode", s, "primary or secondary",
+        &err);
   g_free (s);
-  cfg->network_type = ML_NETWORK_DETECTOR;
 
-  s = get_string (kf, "inference", "process-mode", "primary");
-  if (!g_str_equal (s, "primary")) {
-    ERR ("%s: process-mode '%s' not supported yet (primary only)", path, s);
-    g_free (s);
+  cfg->interval = (guint) MAX (0, cfg_int (kf, "inference", "interval", 0,
+          &err));
+  cfg->unique_id = cfg_int (kf, "inference", "unique-id", 1, &err);
+  cfg->operate_on_gie_id = cfg_int (kf, "inference", "operate-on-gie-id", -1,
+      &err);
+  cfg->operate_on_class_ids = cfg_int_list (kf, "inference",
+      "operate-on-class-ids", &cfg->n_operate_on_class_ids, &err);
+  cfg->min_width = (guint) MAX (0, cfg_int (kf, "inference",
+          "input-object-min-width", 0, &err));
+  cfg->min_height = (guint) MAX (0, cfg_int (kf, "inference",
+          "input-object-min-height", 0, &err));
+  cfg->reinfer_interval = (guint) MAX (0, cfg_int (kf, "inference",
+          "secondary-reinfer-interval", 0, &err));
+  if (err) {
+    g_propagate_error (error, err);
     goto out;
   }
-  g_free (s);
-  cfg->process_mode = ML_PROCESS_PRIMARY;
 
-  cfg->interval = (guint) MAX (0, get_int (kf, "inference", "interval", 0));
-  cfg->unique_id = get_int (kf, "inference", "unique-id", 1);
-
-  /* [parser] */
-  cfg->parser = get_string (kf, "parser", "name", "yolo");
-  if (!ml_infer_get_detector_parser (cfg->parser)) {
-    ERR ("%s: unknown parser '%s'", path, cfg->parser);
-    goto out;
-  }
-
-  /* [detector] */
-  cfg->detector.threshold = get_double (kf, "detector", "threshold", 0.25);
-  cfg->detector.nms_iou = get_double (kf, "detector", "nms-iou", 0.45);
-  cfg->detector.class_agnostic_nms =
-      get_bool (kf, "detector", "class-agnostic-nms", FALSE);
-  cfg->detector.max_detections =
-      (guint) MAX (0, get_int (kf, "detector", "max-detections", 300));
-  cfg->detector.num_classes =
-      (guint) MAX (0, get_int (kf, "detector", "num-classes", 0));
-  cfg->filter_classes = g_key_file_get_integer_list (kf, "detector",
-      "filter-classes", &cfg->n_filter_classes, NULL);
-
+  cfg->kf = g_key_file_ref (kf);
   ok = TRUE;
 out:
-  g_key_file_free (kf);
+  g_key_file_unref (kf);
   if (!ok)
     ml_infer_config_clear (cfg);
   return ok;
@@ -180,21 +107,29 @@ void
 ml_infer_config_clear (MLInferConfig *cfg)
 {
   g_free (cfg->path);
+  if (cfg->kf)
+    g_key_file_unref (cfg->kf);
+  g_free (cfg->backend);
   g_free (cfg->model_location);
   g_free (cfg->labels_file);
-  g_free (cfg->compute_units);
-  g_free (cfg->parser);
-  g_free (cfg->filter_classes);
+  g_free (cfg->network_type);
+  g_free (cfg->operate_on_class_ids);
   memset (cfg, 0, sizeof (*cfg));
 }
 
 gboolean
-ml_infer_config_keeps_class (const MLInferConfig *cfg, gint class_id)
+ml_infer_config_wants_object (const MLInferConfig *cfg, const MLObjectMeta *o)
 {
-  if (!cfg->filter_classes)
+  if (cfg->operate_on_gie_id >= 0 &&
+      o->unique_component_id != cfg->operate_on_gie_id)
+    return FALSE;
+  if (o->rect.width < cfg->min_width || o->rect.height < cfg->min_height ||
+      o->rect.width < 1.0f || o->rect.height < 1.0f)
+    return FALSE;
+  if (!cfg->operate_on_class_ids)
     return TRUE;
-  for (gsize i = 0; i < cfg->n_filter_classes; i++)
-    if (cfg->filter_classes[i] == class_id)
+  for (gsize i = 0; i < cfg->n_operate_on_class_ids; i++)
+    if (cfg->operate_on_class_ids[i] == o->class_id)
       return TRUE;
   return FALSE;
 }

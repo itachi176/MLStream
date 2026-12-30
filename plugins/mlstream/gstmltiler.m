@@ -9,11 +9,16 @@
  * Output: one BGRA MLPixelBufferMemory of width x height + MLBatchMeta.
  *
  * Tiles are fixed per source: source_id k always lands in tile k, so a
- * stream that ended (or is missing from a partial batch) leaves a black
- * tile instead of shifting the others. The grid size is sticky (it only
- * grows) for the same reason.
+ * stream that ended leaves a black tile instead of shifting the others. The
+ * grid size is sticky (it only grows) for the same reason.
  *
- * Metadata: every frame of the input batch is kept (like DeepStream), with
+ * A source missing from a batch (lower frame rate than the others, late
+ * frame) is drawn from its last frame, objects included, so its tile does
+ * not flicker. Without a new frame for 3 of its frame intervals (at least
+ * 500 ms) it counts as ended: black.
+ *
+ * Metadata: every frame of the input batch is kept (like DeepStream), plus
+ * the last frames drawn again (frame_num and pts unchanged), with
  * batch_id = 0 (the single output surface), pipeline size = output size,
  * and object rects mapped into tile coordinates, so an OSD placed after the
  * tiler draws in the right place. Frames whose source has no tile (or is
@@ -50,6 +55,12 @@ enum {
 #define DEFAULT_WIDTH 1920
 #define DEFAULT_HEIGHT 1080
 #define DEFAULT_SHOW_SOURCE -1
+
+/* How long a source's last frame stays on screen without a newer one: this
+ * many of its own frame intervals, within the limits. */
+#define HOLD_INTERVALS 3
+#define HOLD_MIN (500 * GST_MSECOND)
+#define HOLD_MAX (10 * GST_SECOND)
 
 static GstStaticPadTemplate sink_template = GST_STATIC_PAD_TEMPLATE ("sink",
     GST_PAD_SINK, GST_PAD_ALWAYS,
@@ -392,6 +403,63 @@ tile_for_source (const Layout *l, guint source_id, MLTileRect *r)
   return TRUE;
 }
 
+/* ---- last frame of each source ------------------------------------------ */
+
+typedef struct {
+  GstBuffer *buf;               /* its surface + an MLBatchMeta with just this
+                                 * frame; NULL once too old to show */
+  GstClockTime time;            /* pts of the batch it came in */
+  GstClockTime interval;        /* recent time between its frames */
+  gboolean in_batch;            /* part of the batch being drawn */
+} MLTilerSource;
+
+static void
+source_free (gpointer p)
+{
+  gst_clear_buffer (&((MLTilerSource *) p)->buf);
+  g_free (p);
+}
+
+/* Remember a frame of the current batch. A buffer of its own (not a plain
+ * reference) tells other branches of the pipeline that the surface is
+ * shared: they must not draw on it. */
+static void
+keep_last_frame (GstMLTiler *self, GstBuffer *inbuf, const MLFrameMeta *f)
+{
+  GstClockTime now = GST_BUFFER_PTS (inbuf);
+  MLTilerSource *s = g_hash_table_lookup (self->sources,
+      GUINT_TO_POINTER (f->source_id));
+
+  if (!s) {
+    s = g_new0 (MLTilerSource, 1);
+    s->time = GST_CLOCK_TIME_NONE;
+    g_hash_table_insert (self->sources, GUINT_TO_POINTER (f->source_id), s);
+  }
+  /* follows a slower rate at once, forgets a one-off gap in a few frames */
+  if (GST_CLOCK_TIME_IS_VALID (now) && GST_CLOCK_TIME_IS_VALID (s->time) &&
+      now >= s->time)
+    s->interval = MAX (now - s->time, s->interval / 2);
+  s->time = now;
+  s->in_batch = TRUE;
+
+  gst_clear_buffer (&s->buf);
+  s->buf = gst_buffer_new ();
+  gst_buffer_append_memory (s->buf, gst_buffer_get_memory (inbuf,
+          f->batch_id));
+  ml_batch_meta_copy_frame (ml_buffer_add_batch_meta (s->buf, 1),
+      f)->batch_id = 0;
+}
+
+static gboolean
+last_frame_expired (const MLTilerSource *s, GstClockTime now)
+{
+  if (!GST_CLOCK_TIME_IS_VALID (now) || !GST_CLOCK_TIME_IS_VALID (s->time) ||
+      now < s->time)            /* flushed: a new timeline */
+    return TRUE;
+  return now - s->time > CLAMP (HOLD_INTERVALS * s->interval, HOLD_MIN,
+      HOLD_MAX);
+}
+
 static void
 map_rect (MLRect *rect, const MLFrameMeta *f, const MLTileRect *t)
 {
@@ -508,10 +576,13 @@ gst_ml_tiler_transform (GstBaseTransform *trans, GstBuffer *inbuf,
   GstMLTiler *self = GST_ML_TILER (trans);
   MLBatchMeta *in_batch = ml_buffer_get_batch_meta (inbuf);
   MLBatchMeta *out_batch = ml_buffer_get_batch_meta (outbuf);
-  CVPixelBufferRef inputs[ML_MAX_BATCH_SIZE];
-  MLTileRect tiles[ML_MAX_BATCH_SIZE];
+  guint max = ML_MAX_BATCH_SIZE + g_hash_table_size (self->sources);
+  CVPixelBufferRef *inputs = g_newa (CVPixelBufferRef, max);
+  MLTileRect *tiles = g_newa (MLTileRect, max);
   NSUInteger n = 0;
   Layout layout;
+  GHashTableIter it;
+  MLTilerSource *s;
   NSString *err = nil;
 
   /* Grid size: as many tiles as the batch can carry, and never fewer than
@@ -531,7 +602,10 @@ gst_ml_tiler_transform (GstBaseTransform *trans, GstBuffer *inbuf,
         n < ML_MAX_BATCH_SIZE; i++) {
       MLFrameMeta *f = ml_batch_meta_get_frame (in_batch, i);
       CVPixelBufferRef pb = ml_buffer_peek_pixel_buffer (inbuf, f->batch_id);
-      if (pb && tile_for_source (&layout, f->source_id, &tiles[n]))
+      if (!pb)
+        continue;
+      keep_last_frame (self, inbuf, f);
+      if (tile_for_source (&layout, f->source_id, &tiles[n]))
         inputs[n++] = pb;
     }
   } else {
@@ -539,6 +613,34 @@ gst_ml_tiler_transform (GstBaseTransform *trans, GstBuffer *inbuf,
     CVPixelBufferRef pb = ml_buffer_peek_pixel_buffer (inbuf, 0);
     if (pb && tile_for_source (&layout, 0, &tiles[0]))
       inputs[n++] = pb;
+  }
+
+  /* Sources missing from this batch: their last frame again. Its metadata
+   * too (mapped with the rest below), so that boxes stay with the picture. */
+  g_hash_table_iter_init (&it, self->sources);
+  while (g_hash_table_iter_next (&it, NULL, (gpointer *) &s)) {
+    MLFrameMeta *f;
+
+    if (s->in_batch) {
+      s->in_batch = FALSE;
+      continue;
+    }
+    if (s->buf && last_frame_expired (s, GST_BUFFER_PTS (inbuf)))
+      gst_clear_buffer (&s->buf);
+    if (!s->buf)
+      continue;
+    f = ml_batch_meta_get_frame (ml_buffer_get_batch_meta (s->buf), 0);
+    if (!tile_for_source (&layout, f->source_id, &tiles[n]))
+      continue;
+    inputs[n++] = ml_buffer_peek_pixel_buffer (s->buf, 0);
+    if (out_batch) {
+      guint n_frames = ml_batch_meta_get_num_frames (out_batch);
+      if (n_frames < ML_MAX_BATCH_SIZE) {
+        /* room for more sources than the batch size */
+        out_batch->max_frames = MAX (out_batch->max_frames, n_frames + 1);
+        ml_batch_meta_copy_frame (out_batch, f);
+      }
+    }
   }
 
   if (![renderer_of (self) renderInputs:inputs tiles:tiles count:n
@@ -576,7 +678,10 @@ gst_ml_tiler_transform (GstBaseTransform *trans, GstBuffer *inbuf,
 static gboolean
 gst_ml_tiler_start (GstBaseTransform *trans)
 {
-  GST_ML_TILER (trans)->n_sources = 0;
+  GstMLTiler *self = GST_ML_TILER (trans);
+
+  self->n_sources = 0;
+  self->sources = g_hash_table_new_full (NULL, NULL, NULL, source_free);
   return TRUE;
 }
 
@@ -585,6 +690,7 @@ gst_ml_tiler_stop (GstBaseTransform *trans)
 {
   GstMLTiler *self = GST_ML_TILER (trans);
 
+  g_clear_pointer (&self->sources, g_hash_table_unref);
   g_clear_pointer (&self->pool, ml_pixel_buffer_pool_unref);
   if (self->renderer) {
     CFBridgingRelease (self->renderer);

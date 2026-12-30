@@ -80,7 +80,8 @@ struct _MLFrameMeta {
   guint pad_index;
   /* Application-level source/camera id. */
   guint source_id;
-  /* Running frame number for this source. */
+  /* Running frame number for this source. After mltiler the same frame can
+   * come again (same frame_num and pts): the source had no newer one. */
   gint64 frame_num;
   GstClockTime pts;
 
@@ -134,6 +135,10 @@ gboolean ml_batch_meta_add_frame (MLBatchMeta *batch, MLFrameMeta *frame);
 void ml_batch_meta_remove_frame (MLBatchMeta *batch, MLFrameMeta *frame);
 /* Return an acquired frame that was never added. */
 void ml_batch_meta_release_frame (MLFrameMeta *frame);
+/* Append a deep copy of a frame (of any batch), with its objects and
+ * classifications. Returns the copy, NULL if the batch is full. */
+MLFrameMeta *ml_batch_meta_copy_frame (MLBatchMeta *batch,
+    const MLFrameMeta *frame);
 
 guint ml_batch_meta_get_num_frames (const MLBatchMeta *batch);
 MLFrameMeta *ml_batch_meta_get_frame (const MLBatchMeta *batch, guint index);
@@ -157,6 +162,35 @@ guint ml_frame_meta_get_num_objects (const MLFrameMeta *frame);
 MLObjectMeta *ml_frame_meta_get_object (const MLFrameMeta *frame, guint index);
 
 void ml_object_meta_set_label (MLObjectMeta *object, const gchar *label);
+
+/* ---- Classifications ---------------------------------------------------- */
+
+/* Result of a classifier (mlinfer network-type=classifier): on an object
+ * (secondary, e.g. vehicle colour) or on a whole frame (primary, e.g.
+ * scene). A classifier may add several (top-k, multi-label). */
+typedef struct {
+  gint unique_component_id;     /* mlinfer unique-id of the classifier */
+  gint class_id;
+  gfloat confidence;
+  gchar label[ML_MAX_LABEL_SIZE];
+} MLClassification;
+
+void ml_object_meta_add_classification (MLObjectMeta *object,
+    const MLClassification *c);
+guint ml_object_meta_get_num_classifications (const MLObjectMeta *object);
+const MLClassification *ml_object_meta_get_classification
+    (const MLObjectMeta *object, guint index);
+/* Remove the classifications of one component (-1: all). */
+void ml_object_meta_clear_classifications (MLObjectMeta *object,
+    gint unique_component_id);
+
+void ml_frame_meta_add_classification (MLFrameMeta *frame,
+    const MLClassification *c);
+guint ml_frame_meta_get_num_classifications (const MLFrameMeta *frame);
+const MLClassification *ml_frame_meta_get_classification
+    (const MLFrameMeta *frame, guint index);
+void ml_frame_meta_clear_classifications (MLFrameMeta *frame,
+    gint unique_component_id);
 
 /* ---- Diagnostics ------------------------------------------------------- */
 

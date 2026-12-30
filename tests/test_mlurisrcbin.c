@@ -1,7 +1,8 @@
 /*
  * Integration tests for mlurisrcbin: file URIs, RTSP, and reconnection
- * (server killed and restarted, stream EOS, server never there), and an
- * application EOS on a live source finishing the pipeline.
+ * (server killed and restarted, stream EOS, server never there), cameras that
+ * are slow, missing or not to blame, and an application EOS on a live source
+ * finishing the pipeline.
  * RTSP cameras are simulated with tools/rtsp-test-server ($RTSP_TEST_SERVER).
  */
 #include <glib/gstdio.h>
@@ -76,7 +77,7 @@ typedef struct {
   GstClockTime last_pts;        /* mux output = running time */
   guint pts_back;               /* batches not after the previous one */
   guint reconnects;
-  gboolean error;
+  guint error;                  /* ERROR messages */
   gboolean eos;
   gchar *error_msg;
 } Run;
@@ -109,7 +110,7 @@ drain_bus (Run *r)
     if (GST_MESSAGE_TYPE (m) == GST_MESSAGE_ERROR) {
       GError *e = NULL;
       gst_message_parse_error (m, &e, NULL);
-      r->error = TRUE;
+      r->error++;
       g_free (r->error_msg);
       r->error_msg = g_strdup_printf ("%s: %s",
           GST_OBJECT_NAME (GST_MESSAGE_SRC (m)), e->message);
@@ -178,6 +179,23 @@ run_wait_bus (Run *r, gdouble secs, guint min_reconnects)
       gst_sample_unref (s);
     drain_bus (r);
   }
+}
+
+/* Minimum latency reported by the source (what the mux and sinks wait). */
+static GstClockTime
+run_latency (Run *r)
+{
+  GstElement *src = gst_bin_get_by_name (GST_BIN (r->pipe), "src");
+  GstPad *pad = gst_element_get_static_pad (src, "src");
+  GstQuery *q = gst_query_new_latency ();
+  GstClockTime min = 0;
+
+  g_assert_true (gst_pad_query (pad, q));
+  gst_query_parse_latency (q, NULL, &min, NULL);
+  gst_query_unref (q);
+  gst_object_unref (pad);
+  gst_object_unref (src);
+  return min;
 }
 
 static void
@@ -301,7 +319,7 @@ test_reconnect_on_eos (void)
   Run r;
   gint port = pick_port ();
   gchar *props = g_strdup_printf ("uri=rtsp://127.0.0.1:%d/cam0 "
-      "reconnect-interval=1", port);
+      "reconnect-interval=1 latency=100", port);
 
   server_start (&s, port, clip);
   run_start (&r, props);
@@ -313,6 +331,8 @@ test_reconnect_on_eos (void)
   /* no frame lost at the end of each connection (held for reordering) and
    * running time keeps increasing across reconnects */
   g_assert_cmpuint (r.pts_back, ==, 0);
+  /* it reports the B-frame delay too, not only the network's */
+  g_assert_cmpuint (run_latency (&r), >=, 130 * GST_MSECOND);
   run_stop (&r);
   server_kill (&s);
   g_free (props);
@@ -326,13 +346,17 @@ test_give_up (void)
 {
   Run r;
   gchar *props = g_strdup_printf ("uri=rtsp://127.0.0.1:%d/cam0 "
-      "reconnect-interval=1 reconnect-attempts=2", pick_port ());
+      "reconnect-interval=1 reconnect-attempts=2 data-timeout=1", pick_port ());
 
   run_start (&r, props);
   run_wait_bus (&r, 20, 1000);
   g_assert_true (r.error);
   g_assert_nonnull (strstr (r.error_msg, "giving up"));
   g_assert_cmpuint (r.reconnects, ==, 2);
+  /* one error: the watchdog does not start over */
+  g_usleep (2 * G_USEC_PER_SEC);
+  drain_bus (&r);
+  g_assert_cmpuint (r.error, ==, 1);
   run_stop (&r);
   g_free (props);
 }
@@ -359,6 +383,7 @@ check_app_eos (Run *r)
   g_assert_cmpuint (r->reconnects, ==, reconnects);
 }
 
+/* With sound: the audio track is not used, but must not be waited for. */
 static void
 test_app_eos (void)
 {
@@ -368,7 +393,7 @@ test_app_eos (void)
   gchar *props = g_strdup_printf ("uri=rtsp://127.0.0.1:%d/cam0 "
       "reconnect-interval=1", port);
 
-  server_start (&s, port, "test");
+  server_start (&s, port, "test-audio");
   run_start (&r, props);
   g_assert_cmpuint (run_pull (&r, 30, 15), ==, 30);
   check_app_eos (&r);
@@ -397,6 +422,77 @@ test_app_eos_while_reconnecting (void)
   g_free (props);
 }
 
+/* A camera that cannot be reached must not hold back the others, nor the end
+ * of the pipeline. */
+static void
+test_offline_camera (void)
+{
+  Server s;
+  Run r;
+  gchar *props;
+
+  server_start (&s, pick_port (), "test");
+  props = g_strdup_printf ("uri=rtsp://127.0.0.1:%d/cam0 ! m.sink_1 "
+      "mlurisrcbin uri=rtsp://127.0.0.1:%d/none reconnect-interval=30",
+      s.port, pick_port ());
+  run_start (&r, props);
+  g_assert_cmpuint (run_pull (&r, 60, 15), ==, 60);
+  check_app_eos (&r);
+  run_stop (&r);
+  server_kill (&s);
+  g_free (props);
+}
+
+/* A camera that takes 2 s to answer: its frames get the running time they
+ * arrive at. Starting from 0 they would be 2 s late in every sink, and never
+ * in the same batch as another camera's. */
+static void
+test_slow_connection (void)
+{
+  Server s;
+  Run r;
+  gchar *props;
+
+  server_start (&s, pick_port (), "test");
+  props = g_strdup_printf ("uri=rtsp://127.0.0.1:%d/cam0", s.port);
+  kill (s.pid, SIGSTOP);
+  run_start (&r, props);
+  g_usleep (2 * G_USEC_PER_SEC);
+  kill (s.pid, SIGCONT);
+  g_assert_cmpuint (run_pull (&r, 10, 15), ==, 10);
+  g_assert_cmpuint (r.reconnects, ==, 0);
+  g_assert_cmpuint (r.last_pts + GST_SECOND, >,
+      gst_element_get_current_running_time (r.pipe));
+  run_stop (&r);
+  server_kill (&s);
+  g_free (props);
+}
+
+/* Downstream takes no frame for longer than data-timeout: not the camera's
+ * fault, no reconnect. Stopping meanwhile must not hang either. */
+static void
+test_blocked_downstream (void)
+{
+  Server s;
+  Run r;
+  gchar *props;
+
+  server_start (&s, pick_port (), "test");
+  props = g_strdup_printf ("uri=rtsp://127.0.0.1:%d/cam0 data-timeout=1 "
+      "reconnect-interval=1", s.port);
+  run_start (&r, props);
+  g_object_set (r.sink, "max-buffers", 1, NULL);
+  g_assert_cmpuint (run_pull (&r, 10, 15), ==, 10);
+  g_usleep (3 * G_USEC_PER_SEC);
+  g_assert_cmpuint (run_pull (&r, 30, 15), ==, 30);
+  g_assert_cmpuint (r.reconnects, ==, 0);
+  g_assert_false (r.error);
+  g_usleep (3 * G_USEC_PER_SEC);
+  run_stop (&r);
+  server_kill (&s);
+  g_free (props);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -418,6 +514,9 @@ main (int argc, char **argv)
   g_test_add_func ("/urisrcbin/app-eos", test_app_eos);
   g_test_add_func ("/urisrcbin/app-eos-while-reconnecting",
       test_app_eos_while_reconnecting);
+  g_test_add_func ("/urisrcbin/offline-camera", test_offline_camera);
+  g_test_add_func ("/urisrcbin/slow-connection", test_slow_connection);
+  g_test_add_func ("/urisrcbin/blocked-downstream", test_blocked_downstream);
   ret = g_test_run ();
 
   GDir *d = g_dir_open (tmp_dir, 0, NULL);

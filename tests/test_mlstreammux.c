@@ -3,9 +3,11 @@
  * Sources are videotestsrc ! mlupload, so no media files are needed.
  */
 #include <gst/app/gstappsink.h>
+#include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
 #include <mlstream/mlbatchmeta.h>
 #include <mlstream/mlpixelbuffermemory.h>
+#include <sys/resource.h>
 
 #define MAX_SRC 16
 
@@ -390,6 +392,53 @@ test_sync_inputs_mixed_rates (void)
   g_assert_cmpuint (c.late, >, 0);
 }
 
+/* ---- live: every camera silent, no EOS --------------------------------- */
+
+static gdouble
+cpu_seconds (void)
+{
+  struct rusage u;
+  getrusage (RUSAGE_SELF, &u);
+  return u.ru_utime.tv_sec + u.ru_stime.tv_sec +
+      (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6;
+}
+
+static void
+test_live_idle (void)
+{
+  GError *err = NULL;
+  GstElement *pipe = gst_parse_launch ("appsrc name=src is-live=true "
+      "do-timestamp=true format=time caps=video/x-raw,format=NV12,width=320,"
+      "height=240,framerate=30/1 ! mlupload ! mlstreammux width=320 "
+      "height=240 ! appsink name=sink sync=false", &err);
+  GstElement *src, *sink;
+  gdouble cpu;
+
+  g_assert_no_error (err);
+  src = gst_bin_get_by_name (GST_BIN (pipe), "src");
+  sink = gst_bin_get_by_name (GST_BIN (pipe), "sink");
+  gst_element_set_state (pipe, GST_STATE_PLAYING);
+  for (guint i = 0; i < 5; i++) {
+    GstSample *s;
+    g_assert_cmpint (gst_app_src_push_buffer (GST_APP_SRC (src),
+            gst_buffer_new_allocate (NULL, 320 * 240 * 3 / 2, NULL)), ==,
+        GST_FLOW_OK);
+    s = gst_app_sink_try_pull_sample (GST_APP_SINK (sink), 5 * GST_SECOND);
+    g_assert_nonnull (s);
+    gst_sample_unref (s);
+  }
+
+  /* nothing to do: the mux must sleep, not spin on an old deadline */
+  cpu = cpu_seconds ();
+  g_usleep (G_USEC_PER_SEC);
+  g_assert_cmpfloat (cpu_seconds () - cpu, <, 0.3);
+
+  gst_element_set_state (pipe, GST_STATE_NULL);
+  gst_object_unref (src);
+  gst_object_unref (sink);
+  gst_object_unref (pipe);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -405,6 +454,7 @@ main (int argc, char **argv)
   g_test_add_func ("/mux/live-timeout", test_live_timeout);
   g_test_add_func ("/mux/sync-inputs-mixed-rates",
       test_sync_inputs_mixed_rates);
+  g_test_add_func ("/mux/live-idle", test_live_idle);
 
   return g_test_run ();
 }

@@ -74,6 +74,9 @@ typedef struct {
   gboolean class_agnostic_nms;
   guint num_classes;            /* 0 = infer from the tensor */
   guint max_detections;         /* 0 = unlimited */
+  /* The whole model config file, for parser-specific keys (by convention
+   * in [parser]); may be NULL (tests, direct calls). Read-only. */
+  GKeyFile *config;
 } MLDetectorParams;
 
 typedef struct _MLDetectionList MLDetectionList;
@@ -108,6 +111,24 @@ MLParseDetectorFunc ml_infer_get_detector_parser (const gchar *name);
  * [1, N, 4 + C]); boxes are cx, cy, w, h in input pixels, then C class
  * scores (already sigmoid). Applies threshold + NMS from params. */
 gboolean ml_parse_yolo (const MLTensor *outputs, guint n_outputs,
+    const MLNetworkInfo *net, const MLDetectorParams *params,
+    MLDetectionList *out);
+
+/* RT-DETR (Ultralytics): one output [1, N, 6] (end-to-end: cx, cy, w, h,
+ * score, class) or [1, N, 4 + C] (raw: cx, cy, w, h, C class scores);
+ * boxes normalised to the model input. One query per object: no NMS
+ * unless params->nms_iou > 0. */
+gboolean ml_parse_rtdetr (const MLTensor *outputs, guint n_outputs,
+    const MLNetworkInfo *net, const MLDetectorParams *params,
+    MLDetectionList *out);
+
+/* DBNet text detection (PaddleOCR PP-OCR det): one output, a text
+ * probability map [1, 1, H, W]; regions above bin-threshold, scored by the
+ * mean probability in the (slanted) rectangle around them (>=
+ * params->threshold), unclipped: class 0 boxes, axis-aligned.
+ * [parser] keys via params->config: bin-threshold=0.3 unclip-ratio=1.5
+ * min-size=3 max-candidates=1000. */
+gboolean ml_parse_db (const MLTensor *outputs, guint n_outputs,
     const MLNetworkInfo *net, const MLDetectorParams *params,
     MLDetectionList *out);
 

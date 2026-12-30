@@ -48,8 +48,10 @@ h264_depth (const guint8 *data, gsize size)
 
     if (gst_h264_parser_parse_sps (p, nalu, &sps) != GST_H264_PARSER_OK)
       continue;
-    if (sps.profile_idc == 66) {
-      depth = 0;                /* baseline: no B-frames */
+    if (sps.profile_idc == 66 || sps.pic_order_cnt_type == 2) {
+      /* baseline: no B-frames; POC type 2: output order is decoding order
+       * (common in IP cameras, whose SPS rarely has bitstream_restriction) */
+      depth = 0;
     } else if (sps.vui_parameters_present_flag &&
         sps.vui_parameters.bitstream_restriction_flag) {
       depth = (gint) sps.vui_parameters.num_reorder_frames;

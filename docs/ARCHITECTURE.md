@@ -53,15 +53,18 @@ src_7 → mldec ─┘
 | 5 | `mltiler` + sink: 8-video grid, no AI (skeleton milestone) | done |
 | 6a | `mlinfer` core: config, backend/parser layers, Core ML, `yolo` parser | done |
 | 6b | Vision backend + `vision-detector` parser | next |
-| 6c | custom parsers from a `.dylib` (+ template) | |
-| 6d | `MLClassifierMeta` + secondary mode (classifier on object crops) | |
+| 6c | custom parsers / tasks / backends from a `.dylib` (`custom-lib-path`, + template) | next |
+| 6d | `MLInferBackend` / `MLInferTask` classes + factories; classifier task, `MLClassification`, secondary mode (object crops, per-track cache) | done |
+| 6e | output tensor meta (`output-tensor-meta=1`, parse in Python); segmentation, pose tasks | |
+| 6f | secondary input selection as a pluggable class (`MLInferInputFilter`: ROI, best-quality crop per track, Python callback); `mlstream-app` free stage order / several primary GIEs | later |
 | 7 | `mlosd` | done |
 | 8 | performance: concurrency, SIMD parser, Metal preprocess, queues | done (first pass) |
 | S2 | sources: `mlurisrcbin` (file/RTSP, reconnect), mux `sync-inputs` | done |
 | B | Python bindings (`mlstream.meta`, `mlstream.Pipeline`), install script | done |
-| next | `mltracker`; outputs (JSON/MQTT, recording); SGIE/classifier; Swift API | |
-| 9 | `mltracker`, `interval` | |
-| 10 | demux, RTSP, SGIE, msgbroker, Swift API | |
+| A | `mlstream-app -c config.ini` (sources, sinks: display/file/RTSP) | done |
+| 9 | `mltracker` (ByteTrack, SORT, IOU; fills `interval` frames) | done |
+| v0.2 | `mlanalytics` (line crossing, ROI, overcrowding), message output (JSON/HTTP/MQTT), AV1 decode, CI | next |
+| v0.3 | demux, more parsers, runtime source add/remove, Swift API | |
 
 ## mldec notes
 
@@ -69,6 +72,9 @@ src_7 → mldec ─┘
   is not honoured). mldec reorders: a decoded frame with PTS P is pushed once
   a frame with DTS >= P has been submitted. Without DTS, decode order.
 - Synchronous decode on the streaming thread; one pipeline/thread per stream.
+- VideoToolbox can drop a session for good (`kVTInvalidSessionErr`,
+  `kVTVideoDecoderMalfunctionErr`, e.g. its decoder service restarted). mldec
+  then opens a new one at the next keyframe, which it asks upstream for.
 - Measured on Apple M5 (MacBook Air), 1080p30, `videotestsrc pattern=ball`,
   `tools/bench_decode.sh`:
 
@@ -98,7 +104,8 @@ src_7 → mldec ─┘
 - `GstAggregator` subclass, request pads `sink_%u` (`source_id` = N).
 - One frame per source per batch. Non-live: waits for every non-EOS source
   (lossless). Live: also pushes a partial batch after
-  `batched-push-timeout` (µs, via `gst_aggregator_set_latency`).
+  `batched-push-timeout` (µs, via `gst_aggregator_set_latency`); with nothing
+  queued it sleeps until a frame comes, without a deadline.
   More sources than `batch-size` → round-robin. `batch-size=0` = #pads.
 - Per-stream EOS: the source stops contributing; EOS downstream when all
   sources are EOS.
@@ -138,7 +145,7 @@ hardware scaler is the limit. Pass-through is decode-bound.
 
 - `GstBaseTransform`, batch (NV12/BGRA) in → one BGRA frame out.
 - Tile k always shows `source_id` k; the grid size is sticky (never
-  shrinks), so an ended/missing stream leaves a black tile. Auto layout:
+  shrinks), so an ended stream leaves a black tile. Auto layout:
   `cols = ceil(sqrt(n))`, `rows = ceil(n / cols)` (8 → 3x3); `rows`/`columns`
   override. `show-source=N` shows one source full frame (changeable while
   playing).
@@ -147,8 +154,16 @@ hardware scaler is the limit. Pass-through is decode-bound.
   `kCVImageBufferYCbCrMatrixKey`, BT.709 default, video/full range from the
   pixel format). Shaders are compiled at runtime from source (no `.metal`
   build step). Synchronous (`waitUntilCompleted`) for now.
+- Sources missing from a batch (25 fps next to 30, more sources than
+  `batch-size`, late frames) are drawn from their last frame, or their tile
+  would flicker black: the tiler keeps one surface and a copy of its meta per
+  source. Dropped after 3 of the source's frame intervals (between 0.5 and
+  10 s): the stream has ended.
 - Meta: all frames kept with `batch_id = 0`, pipeline size = output size,
-  object rects mapped into their tile; frames without a tile are removed.
+  object rects mapped into their tile; frames without a tile are removed. A
+  frame drawn again brings its meta again (same `frame_num` and `pts`), so
+  boxes stay with the picture. What counts or stores results belongs before
+  the tiler (as the Python callbacks are).
 - `mlupload` now tags buffers with the YCbCr matrix from caps colorimetry.
 
 Measured (8 × `sample_1080p_h264.mp4`, `TAIL=... tools/bench_mux.sh`):
@@ -165,31 +180,139 @@ async command buffers, mip/box prefilter.
 
 ## mlinfer design (model-agnostic)
 
+`mlinfer` (GstBaseTransform) only orchestrates. What is model-specific is
+in objects created by name from the model config file:
+
 ```
-frame --preprocess--> model input --backend--> MLTensor[]
-      --parser--> MLDetection[] (model coords)
-      --MLNetworkInfo (letterbox/ROI)--> frame coords --> MLObjectMeta
+                  mlinfer: inputs, preprocess, batching, cache
+                    |
+      +-------------+---------------------+
+      v                                   v
+ MLInferBackend (abstract)          MLInferTask (abstract)
+ [model] backend=                   [inference] network-type=
+  +- coreml (plugin)                 +- detector -- [parser] name=yolo | custom
+  +- (subclasses: other runtimes)    +- classifier
+                                     +- (subclasses: segmentation, pose, ...)
+
+ process-mode=primary:   one input per frame (roi = frame)
+ process-mode=secondary: one input per selected object (roi = its box)
+
+ roi --preprocess (Metal letterbox/stretch of the roi)--> model input
+     --backend.predict (batch)--> MLTensor[]
+     --task.process (MLInferTaskInput: frame, object, MLNetworkInfo, labels)
+     --> MLObjectMeta (detector; children of the object when secondary)
+       | MLClassification (classifier; on the object, or the frame)
 ```
 
+- **Why classes and factories.** The first version hard-wired Core ML,
+  "detector", primary-only and `MLDetection` -> `MLObjectMeta`: a classifier,
+  a second runtime or a model on crops each needed changes in the element.
+  Now each axis is an abstract GObject class (`G_DECLARE_DERIVABLE_TYPE`,
+  virtual methods in the class struct) with a name -> GType registry:
+  `ml_infer_backend_register()`, `ml_infer_task_register()`. GObject
+  because GStreamer already uses it (type system, refcounts, chaining up),
+  and because a subclass can live in an application or a separate library
+  without touching MLStream. The input selection (frame vs objects) stayed
+  a mode in the element: it is two fixed cases with shared batching and
+  caching, a class would not remove code.
+- **One file per class.** `libs/mlstreaminfer/tasks/<name>.c` per task,
+  `parsers/<name>.c` per detector output format,
+  `plugins/mlstream/backends/<name>.m` per runtime; the base classes and
+  registries are in `mlinfertask.c` / `mlinferbackend.c`, helpers shared by
+  the built-in tasks in `mlinfertask-private.h`. Adding a kind of model is
+  adding a file plus one registration line.
 - **Config file** per model (INI via `GKeyFile`, like nvinfer's
-  `config_infer_*.txt`): `[model] [preprocess] [inference] [parser]
-  [detector]`; paths relative to the file. Example: `configs/yolov8n.ini`.
-- **Backend** behind a C interface (`mlinferbackend.h`): Core ML today
-  (`.mlpackage`/`.mlmodel` compiled on load, image input size/format read
-  from the model, all frames of a batch in one `predictionsFromBatch`,
-  outputs exposed as `MLTensor` views without copies).
-- **Parsers** in `libmlstreaminfer` (stable C ABI, `mlstream/mlinfer.h`):
-  `MLTensor`, `MLNetworkInfo`, `MLDetectionList`, NMS, registry by name.
-  Built-in `yolo` = Ultralytics v8/v11 raw head `[1, 4+C, N]` (either axis
-  order; `num-classes` disambiguates tiny heads). Parsers work in model
-  coordinates only; mapping back to the frame is shared code.
+  `config_infer_*.txt`); paths relative to the file. mlinfer reads
+  `[model] [preprocess] [inference]`; the backend and the task get the whole
+  `GKeyFile` and read their own keys (`compute-units`, `[parser]`,
+  `[detector]`, `[classifier]`), so a new class brings its own options.
+- **Backend `coreml`**: `.mlpackage`/`.mlmodel` compiled on load, image
+  input size/format read from the model, all inputs of a call in one
+  `predictionsFromBatch`, multi-array outputs exposed as `MLTensor` views
+  without copies. Classifier models output a class -> probability
+  dictionary: turned into a float32 `[C]` tensor in `classLabels` order,
+  which are then the labels; string outputs are skipped.
+- **Tasks** (`libmlstreaminfer`, `mlstream/mlinfertask.h`). `detector`:
+  parser by name (built-in `yolo` = Ultralytics v8/v11 raw head
+  `[1, 4+C, N]`, either axis order), `filter-classes`, mapping to the frame
+  with `MLNetworkInfo`; when secondary, boxes become child objects. Scratch
+  detection lists come from a small locked pool (process() runs on several
+  workers). `classifier`: finds the score tensor (`output-name` or the
+  first with more than one element, any `[1, C, 1, 1]` layout), optional
+  softmax/sigmoid, top-k above threshold.
+- **DETR parser** (`parsers/rtdetr.c`): one query per object, boxes
+  normalised cx cy w h, no NMS (sorted and capped only). Layouts
+  `[1, N, 6]` (Ultralytics end-to-end RT-DETR) and `[1, N, 4 + C]` (raw;
+  `tools/export_deim.sh` concatenates D-FINE's `pred_boxes` and
+  `sigmoid(pred_logits)` into it, so no new parser was needed). Both are
+  trained on stretched images: `scaling=stretch`.
+- **DEIM / D-FINE on Core ML**: D-FINE's `Integral` uses `F.linear` with a
+  1-D weight, which coremltools rejects; the export script replaces it by
+  the same matmul. Converted directly, fp32 matches PyTorch exactly; fp16
+  is exact on CPU and ANE but not on the GPU (DEIM-N top score 0.95 ->
+  0.69, duplicates), and the ANE cannot compile the whole model (37 ms per
+  image). Keeping the decoder in fp32 with coremltools' op selector did not
+  help. Going through ONNX does: PyTorch -> ONNX -> onnxsim (constant
+  folding, 1595 -> 757 nodes) -> onnx2torch (plus a GridSample converter,
+  and empty optional inputs removed) -> Core ML fp16 is exact on the GPU:
+  416 frames/s for 8 streams, vs 202 in fp32. (coremltools has no ONNX
+  frontend since 6.0, hence the trip back to PyTorch.) The export script
+  checks Core ML against PyTorch on a real image, matching detections by
+  class and IoU: DETR selects its queries by top-k, so fp16 may reorder
+  them and query-by-query comparison is meaningless.
+- **OCR** (PP-OCRv5): the detector is a DBNet probability map, decoded by
+  parser `db` (binarise, 8-connected regions by flood fill, mean
+  probability in the rectangle around the region, unclip by area * ratio /
+  perimeter per side: PaddleOCR's DBPostProcess for rectangles). The
+  rectangle follows the region's principal axis when that is tighter than
+  the upright box, where slanted text scores too low within a few degrees
+  (0.9 at 0, 0.72 at 3, under 0.6 at 7); the result is axis-aligned all the
+  same. `MLDetectorParams.config`
+  lets a parser read its own `[parser]` keys. Recognition is task `ctc`
+  (argmax per step with vDSP, repeats merged, blanks dropped; class k ->
+  line k - 1 of the labels file, the class after the dictionary is the
+  space; text cut at a UTF-8 boundary to fit the label). Export: Paddle ->
+  paddle2onnx -> onnxsim with fixed shapes -> onnx2torch (paddle2onnx's
+  Constant weights turned into initializers) -> Core ML, the BGR
+  normalisation inside the model. Unlike DEIM, both models are convolution
+  and plain attention only: 100% Neural Engine.
+- **Secondary inputs**: objects with `unique_component_id ==
+  operate-on-gie-id`, class in `operate-on-class-ids`, at least
+  `input-object-min-width/height`, clipped to the frame; the objects present
+  when the frame starts (a secondary detector adds children while it
+  goes). Crops go to the backend 8 per call; the Metal preprocessor already
+  took an ROI (`MLNetworkInfo.roi`). VTPixelTransfer cannot crop without
+  attaching a clean aperture to the shared source buffer, so secondary
+  needs `scaler=metal`.
+- **Per-track cache** (`classifier` and `ctc`, `secondary-reinfer-interval`
+  N > 0): (source, object_id) -> classifications and the frame they were
+  computed on. A tracked object reuses them for N frames, also on batches
+  skipped by `interval`; untracked objects are always inferred. Entries
+  not seen for 1024 batches are dropped. 8 streams with tracker and
+  YOLOv8n-cls on vehicles: 631 frames/s with N=15, 260 with N=0, 738
+  without the classifier.
+- **Classification meta**: `MLClassification` (component, class, confidence,
+  label) arrays on `MLObjectMeta` and `MLFrameMeta`, stored in a
+  `_reserved` slot (struct sizes and the Python mirror unchanged), kept
+  with the struct in the pool and emptied on reuse, deep copied with the
+  buffer. A re-inferred object has its old results from that component
+  replaced, not appended.
+- **Config values** (`mlconfig-private.h`): missing or empty = default,
+  malformed = error at start. GKeyFile has no comments after a value, so
+  `threshold=0.3 ; note` is malformed; taking the default instead ran models
+  with other settings than their file said.
 - **Preprocess**: Metal by default (`[preprocess] scaler=metal`,
-  `pad-value=114`), or `scaler=vt` (VTPixelTransfer, black padding).
+  `pad-value=114`), or `scaler=vt` (VTPixelTransfer, black padding,
+  primary only).
 - Meta: one `MLObjectMeta` per detection (`unique_component_id`, class,
-  label, confidence, rect = detector_rect), `infer_done` on the frame.
-  `interval=N` infers one batch then skips N.
+  label, confidence, rect = detector_rect), `infer_done` on the frame for
+  primary inference. `interval=N` infers one batch then skips N.
+- Tests without a model: `tests/test_mlinfer_tasks.c` registers a fake
+  backend (subclass), a parser and a classifier subclass, and runs
+  secondary classifier, cache, primary classifier and secondary detector
+  pipelines through the factories.
 - `tools/mlstream-app` runs a pipeline described by an INI config
-  (`deepstream-app -c`).
+  (`deepstream-app -c`), `[secondary-gieN]` after the tracker.
 - `tools/mlstream-dump` prints a pipeline's meta as JSON lines.
 
 Validation (YOLOv8n, `sample_720p.mp4` frame 0, vs Ultralytics' own
@@ -213,15 +336,17 @@ from.
 
 - In place on BGRA MLPixelBuffer (normally right after `mltiler`, whose
   meta is already in tile coordinates). For each frame, its objects are
-  drawn on the surface `frame->batch_id`.
+  drawn on the surface `frame->batch_id`; on a copy of it when another buffer
+  holds the surface too (`gst_memory_is_writable()`: a `tee`, or mltiler
+  keeping a last frame), so that the other branch stays clean.
 - CoreGraphics bitmap context over the locked IOSurface (no copy; the CPU
   only writes the pixels it draws) + CoreText labels (`"<label> <conf>"`,
   black on a box in the class colour, above the object or inside if there
   is no room). One colour per class id (20-colour palette).
 - Properties: `display-bbox`, `display-text`, `border-width`, `text-size`,
   `display-fps` (all changeable while playing).
-- `display-fps`: per-source rate of frames reaching mlosd (first estimate
-  after 0.25 s, then 1 s windows),
+- `display-fps`: per-source rate of new frames reaching mlosd (first estimate
+  after 0.25 s, then 1 s windows; frames mltiler repeats are not counted),
   drawn as `src N  30.0 fps` at the top-left of the frame's area
   `MLFrameMeta.surface_rect` (set by mltiler to the tile; all-zero = whole
   surface).
@@ -271,26 +396,38 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
 [persistent]            mldec -> ghost "src"
 ```
 
-- First H.264/HEVC video stream is decoded; others go to fakesinks.
+- First H.264/HEVC video stream is decoded; others go to fakesinks (without
+  the sink flag, or the pipeline's EOS would wait for them).
 - The parser converts any packaging (byte-stream, avc3, hev1) to what
   mldec takes (avc / hvc1).
 - Live URIs reconnect (new source chain, same src pad, downstream links
   untouched) on: child ERROR (swallowed, also from a source being torn
   down), EOS (let through the decoder so it drains its reorder queue,
-  dropped at the decoder output), or no frame for `data-timeout` s. Waits
-  `reconnect-interval`, posts `ml-source-reconnect`, gives up with an error
-  after `reconnect-attempts` consecutive failures.
+  dropped at the decoder output), or no frame for `data-timeout` s, unless
+  downstream is what blocks (a frame still held by the decoder's sink pad).
+  Waits `reconnect-interval`, posts `ml-source-reconnect`, gives up with one
+  error after `reconnect-attempts` consecutive failures.
+- rtspsrc falls back from UDP to TCP after its `timeout`, set to half of
+  `data-timeout`: with the same 5 s, the watchdog restarted the connection
+  before TCP was ever tried.
+- LATENCY queries are answered by the bin itself (live, at least `latency`):
+  they fail in a source that is not connected, and the mux would wait for
+  that camera forever.
 - Time base: rtspsrc runs with `buffer-mode=none` (RTP timestamps; the
   default "slave" mode jitters PTS by 10-20 ms and puts B-frames out of
   order). A reconnected source gets its own base time (= now, start-time
   NONE) so its jitterbuffer behaves like in a fresh pipeline (otherwise it
-  hits the NPT stop of finite streams at once and sends EOS), and the bin's
-  src pad gets an offset = running time at reconnect, so downstream sees
-  continuous running time (no "late" frames in sync'ed sinks).
+  hits the NPT stop of finite streams at once and sends EOS). Timestamps
+  start at 0 with every connection, so at its first frame (also of the first
+  connection) the bin's src pad gets an offset = running time then - the
+  frame's: downstream sees continuous running time (no "late" frames in
+  sync'ed sinks), and cameras that connect at different times share batches.
 - mldec without DTS (RTP): holds `reorder_depth` frames, read from the SPS
-  (`num_reorder_frames` / `max_num_reorder_pics`, 0 for baseline, DPB size
-  from the level otherwise).
-- `tools/rtsp-test-server` fakes cameras (live pattern or files);
+  (`num_reorder_frames` / `max_num_reorder_pics`; 0 for baseline and for
+  `pic_order_cnt_type` 2, common in IP cameras; DPB size from the level
+  otherwise), and reports that delay as latency.
+- `tools/rtsp-test-server` fakes cameras (live pattern, with or without
+  sound, or files);
   `tools/rtsp_demo.sh` = the grid demo on 8 RTSP streams.
 
 ## Python bindings and packaging
@@ -314,3 +451,27 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
 - Max 16 frames per batch (GstBuffer memory limit). Hidden behind
   `ml_buffer_peek_pixel_buffer()`; can move to a single batch memory later.
 - `gst_memory_map()` fails on planar formats (NV12/I420/P010) by design.
+
+## mltracker notes
+
+- Core in `mltrackercore.c`, independent of GStreamer buffers (tested on
+  synthetic scenes in `tests/test_tracker_core.c`); `gstmltracker.c` maps
+  `MLObjectMeta` to it and back.
+- ByteTrack association: high-score detections vs confirmed tracks (active
+  and lost), then low-score detections vs the remaining active tracks, then
+  high-score detections vs tentative tracks; leftovers start tracks. Greedy
+  matching by IoU against the Kalman-predicted box, per class unless
+  `class-agnostic`.
+- `algorithm=sort`: one round, high-score detections vs every track
+  (confirmed or tentative) with `match-iou`. `algorithm=iou`: the same
+  round without Kalman filter, the track's box is its last detection and
+  frames without inference repeat it. The track life cycle (min-hits,
+  max-age, ids) is the same for the three.
+- Kalman filter on (cx, cy, w, h) with constant velocity; with the diagonal
+  noise of SORT/ByteTrack the 8x8 filter is four independent 2x2 filters.
+- The tracker never removes detections. Ids are assigned at confirmation
+  (`min-hits`), count from 1 per source, and survive `max-age` frames
+  without a match. Frames without inference (`infer_done` false and no
+  objects) get the active tracks at their predicted position.
+- State per `source_id`; reset when a source's `frame_num` goes back and on
+  flush.

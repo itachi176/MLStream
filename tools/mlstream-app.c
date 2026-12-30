@@ -8,7 +8,8 @@
  * The config describes the sources and the stages; the app builds
  *
  *   [sourceN] mlurisrcbin ! queue -> mlstreammux -> [primary-gie] mlinfer
- *     -> [tiled-display] mltiler -> [osd] mlosd -> [sinkN] (tee if several)
+ *     -> [tracker] mltracker -> [secondary-gieN] mlinfer -> [tiled-display] mltiler
+ *     -> [osd] mlosd -> [sinkN] (tee if several)
  *
  * Groups and keys (names follow deepstream-app where they exist):
  *
@@ -18,6 +19,11 @@
  *   [streammux]     width  height  batched-push-timeout  enable-padding
  *                   sync-inputs
  *   [primary-gie]   enable  config-file  interval
+ *   [tracker]       enable  algorithm (bytetrack|sort|iou)
+ *                   track-high-thresh  track-low-thresh  new-track-thresh
+ *                   match-iou  max-age  min-hits  class-agnostic
+ *   [secondary-gieN] enable  config-file  interval   (after the tracker;
+ *                   operate-on-gie-id etc. are in the model config file)
  *   [tiled-display] enable  rows  columns  width  height
  *   [osd]           enable  display-fps  display-bbox  display-text
  *                   border-width  text-size
@@ -114,6 +120,18 @@ static const Key mux_keys[] = {
 };
 static const Key gie_keys[] = {
   {"enable", NULL}, {"config-file", NULL}, {"interval", "interval"},
+  {NULL, NULL}
+};
+static const Key tracker_keys[] = {
+  {"enable", NULL},
+  {"algorithm", "algorithm"},
+  {"track-high-thresh", "track-high-thresh"},
+  {"track-low-thresh", "track-low-thresh"},
+  {"new-track-thresh", "new-track-thresh"},
+  {"match-iou", "match-iou"},
+  {"max-age", "max-age"},
+  {"min-hits", "min-hits"},
+  {"class-agnostic", "class-agnostic"},
   {NULL, NULL}
 };
 static const Key tiler_keys[] = {
@@ -289,6 +307,37 @@ numbered_groups (App *app, const gchar *prefix)
 
 /* ---- pipeline description ----------------------------------------------- */
 
+/* [primary-gie] / [secondary-gieN] -> mlinfer name=<name>. The primary
+ * runs in its own thread (queue before), the secondaries share the
+ * tracker's. */
+static gboolean
+append_gie (App *app, const gchar *group, const gchar *name, gboolean queue,
+    GError **err)
+{
+  gchar *cfg = get_str (app, group, "config-file");
+  gchar *path;
+
+  if (!cfg) {
+    g_set_error (err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_KEY_NOT_FOUND,
+        "[%s] needs config-file", group);
+    return FALSE;
+  }
+  path = resolve_path (app, cfg);
+  g_free (cfg);
+  if (!g_file_test (path, G_FILE_TEST_IS_REGULAR)) {
+    g_set_error (err, G_FILE_ERROR, G_FILE_ERROR_NOENT,
+        "[%s] config-file %s not found", group, path);
+    g_free (path);
+    return FALSE;
+  }
+  g_string_append_printf (app->desc, "%s ! mlinfer name=%s config-file=",
+      queue ? " ! queue max-size-buffers=4" : "", name);
+  append_quoted (app->desc, path);
+  append_props (app, group, gie_keys);
+  g_free (path);
+  return TRUE;
+}
+
 /* type=file / type=rtsp: picture -> hardware H.264/H.265 encoder. */
 static gboolean
 append_encoder (App *app, const gchar *group, gboolean rtsp,
@@ -395,6 +444,7 @@ build_description (App *app, GError **err)
 {
   GPtrArray *sources = numbered_groups (app, "source");
   GPtrArray *sinks = numbered_groups (app, "sink");
+  GPtrArray *sgies = numbered_groups (app, "secondary-gie");
   GPtrArray *src_frag = g_ptr_array_new_with_free_func (g_free);
   GPtrArray *uris = g_ptr_array_new ();
   GPtrArray *enabled_sinks = g_ptr_array_new ();
@@ -407,7 +457,7 @@ build_description (App *app, GError **err)
   /* known groups */
   {
     static const gchar *known[] = { "application", "streammux",
-      "primary-gie", "tiled-display", "osd", NULL
+      "primary-gie", "tracker", "tiled-display", "osd", NULL
     };
     gchar **groups = g_key_file_get_groups (app->kf, NULL);
     for (gchar **g = groups; *g; g++) {
@@ -416,6 +466,8 @@ build_description (App *app, GError **err)
         k = g_str_equal (*g, g_ptr_array_index (sources, i));
       for (guint i = 0; !k && i < sinks->len; i++)
         k = g_str_equal (*g, g_ptr_array_index (sinks, i));
+      for (guint i = 0; !k && i < sgies->len; i++)
+        k = g_str_equal (*g, g_ptr_array_index (sgies, i));
       if (!k)
         g_printerr ("warning: [%s]: unknown group, ignored\n", *g);
     }
@@ -490,30 +542,56 @@ build_description (App *app, GError **err)
   if (g_key_file_has_group (app->kf, "primary-gie"))
     check_keys (app, "primary-gie", gie_keys);
   if (group_enabled (app, "primary-gie")) {
-    gchar *cfg = get_str (app, "primary-gie", "config-file");
-    gchar *path;
-    if (!cfg) {
-      g_set_error (err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_KEY_NOT_FOUND,
-          "[primary-gie] needs config-file");
+    if (!append_gie (app, "primary-gie", "pgie", TRUE, err))
       goto out;
-    }
-    path = resolve_path (app, cfg);
-    g_free (cfg);
-    if (!g_file_test (path, G_FILE_TEST_IS_REGULAR)) {
-      g_set_error (err, G_FILE_ERROR, G_FILE_ERROR_NOENT,
-          "[primary-gie] config-file %s not found", path);
-      g_free (path);
-      goto out;
-    }
-    g_string_append (app->desc, " ! queue max-size-buffers=4 ! mlinfer "
-        "name=pgie config-file=");
-    append_quoted (app->desc, path);
-    append_props (app, "primary-gie", gie_keys);
-    g_string_append (app->desc, " ! queue max-size-buffers=4");
-    g_free (path);
     g_free (last);
     last = g_strdup ("pgie");
   }
+
+  /* tracker: right after inference, in its thread (metadata only) */
+  if (g_key_file_has_group (app->kf, "tracker"))
+    check_keys (app, "tracker", tracker_keys);
+  if (group_enabled (app, "tracker")) {
+    gchar *algo = get_str (app, "tracker", "algorithm");
+    if (algo && !g_strv_contains ((const gchar *[]) { "bytetrack", "sort",
+                "iou", "0", "1", "2", NULL }, algo)) {
+      g_set_error (err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
+          "[tracker] algorithm=%s: expected bytetrack, sort or iou", algo);
+      g_free (algo);
+      goto out;
+    }
+    g_free (algo);
+    if (!group_enabled (app, "primary-gie"))
+      g_printerr ("warning: [tracker] without [primary-gie]: nothing to "
+          "track unless objects are added another way\n");
+    g_string_append (app->desc, " ! mltracker name=tracker");
+    append_props (app, "tracker", tracker_keys);
+    g_free (last);
+    last = g_strdup ("tracker");
+  }
+
+  /* secondary inference: on the (tracked) objects, in [secondary-gieN]
+   * order; what to run on is in each model config file */
+  for (guint i = 0; i < sgies->len; i++) {
+    const gchar *g = g_ptr_array_index (sgies, i);
+    gchar *name;
+    check_keys (app, g, gie_keys);
+    if (!group_enabled (app, g))
+      continue;
+    if (!group_enabled (app, "primary-gie"))
+      g_printerr ("warning: [%s] without [primary-gie]: no objects to run "
+          "on unless they are added another way\n", g);
+    name = g_strdup_printf ("sgie%s", g + strlen ("secondary-gie"));
+    if (!append_gie (app, g, name, FALSE, err)) {
+      g_free (name);
+      goto out;
+    }
+    g_free (last);
+    last = name;
+  }
+  if (group_enabled (app, "primary-gie") || group_enabled (app, "tracker") ||
+      g_str_has_prefix (last, "sgie"))
+    g_string_append (app->desc, " ! queue max-size-buffers=4");
 
   /* perf counting point: the batch as it leaves inference (or the mux) */
   app->perf_element = g_strdup (last);
@@ -598,6 +676,7 @@ out:
   g_ptr_array_unref (enabled_sinks);
   g_ptr_array_unref (sources);
   g_ptr_array_unref (sinks);
+  g_ptr_array_unref (sgies);
   g_free (last);
   return ok;
 }
