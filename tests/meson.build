@@ -45,6 +45,14 @@ test('test_tracker_core', executable('test_tracker_core',
     dependencies : [mlstreammeta_dep]),
   env : test_env, timeout : 30)
 
+# Reordering depth: internal to the plugin too.
+test('test_reorder', executable('test_reorder',
+    'test_reorder.c', '../plugins/mlstream/mlreorder.c',
+    include_directories : include_directories('../plugins/mlstream'),
+    dependencies : [gst_dep, dependency('gstreamer-codecparsers-1.0',
+                      version : gst_req)]),
+  env : test_env, timeout : 30)
+
 # Python bindings (skipped, exit 77, when that Python has no PyGObject).
 python_for_tests = find_program(get_option('python'), 'python3', required : false)
 if python_for_tests.found()

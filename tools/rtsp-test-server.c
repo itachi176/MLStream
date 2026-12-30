@@ -5,6 +5,7 @@
  *
  * SOURCE is either
  *   test          a live test pattern (H.264 via VideoToolbox), endless
+ *   test-audio    the same with an audio track (G.711), as most cameras have
  *   path/to/file  an H.264/HEVC .mp4/.mov, streamed in real time; when it
  *                 ends the client sees EOS (mlurisrcbin then reconnects and
  *                 the file starts again)
@@ -72,7 +73,7 @@ main (int argc, char **argv)
         "SOURCE..."},
     {NULL}
   };
-  GOptionContext *ctx = g_option_context_new ("SOURCE... (test | file)");
+  GOptionContext *ctx = g_option_context_new ("SOURCE... (test | test-audio | file)");
   GError *err = NULL;
   GMainLoop *loop;
   GstRTSPServer *server;
@@ -98,14 +99,18 @@ main (int argc, char **argv)
 
   for (guint i = 0; sources[i]; i++) {
     GstRTSPMediaFactory *f = gst_rtsp_media_factory_new ();
+    gboolean audio = g_str_equal (sources[i], "test-audio");
+    gboolean live = audio || g_str_equal (sources[i], "test");
     gchar *launch, *mount;
 
-    if (g_str_equal (sources[i], "test"))
+    if (live)
       launch = g_strdup_printf ("( videotestsrc is-live=true pattern=ball ! "
           "video/x-raw,width=%d,height=%d,framerate=30/1 ! timeoverlay ! "
           "vtenc_h264 realtime=true allow-frame-reordering=false "
           "max-keyframe-interval=30 ! h264parse config-interval=-1 ! "
-          "rtph264pay name=pay0 pt=96 )", w, h);
+          "rtph264pay name=pay0 pt=96 %s )", w, h, audio ?
+          "audiotestsrc is-live=true ! audio/x-raw,rate=8000,channels=1 ! "
+          "mulawenc ! rtppcmupay name=pay1 pt=0" : "");
     else
       launch = launch_for_file (sources[i]);
     if (!launch)
@@ -114,7 +119,7 @@ main (int argc, char **argv)
     gst_rtsp_media_factory_set_launch (f, launch);
     /* live pattern: one shared pipeline; files: each client starts the
      * file from the beginning (like a camera that was restarted) */
-    gst_rtsp_media_factory_set_shared (f, g_str_equal (sources[i], "test"));
+    gst_rtsp_media_factory_set_shared (f, live);
     mount = g_strdup_printf ("/cam%u", i);
     gst_rtsp_mount_points_add_factory (mounts, mount, f);
     g_print ("rtsp://127.0.0.1:%d%s  <- %s\n", port, mount, sources[i]);

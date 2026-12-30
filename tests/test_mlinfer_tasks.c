@@ -6,6 +6,7 @@
  *
  *   - task factory: built-ins, unknown names, a subclass of the classifier
  *   - classifier task: softmax / sigmoid, top-k, threshold, labels
+ *   - malformed config values are errors
  *   - pipeline, secondary classifier: operate-on-gie-id / class ids / min
  *     size, results cached per tracked object (secondary-reinfer-interval)
  *   - pipeline, primary classifier: results on the frame
@@ -204,6 +205,11 @@ test_classifier_task (void)
   MLTensor t = { "out", ML_TENSOR_FLOAT32, 4, {1, 4, 1, 1}, {4, 1, 1, 1},
     logits
   };
+  const gfloat features[2 * 8 * 8] = { 0 };
+  MLTensor map = { "features", ML_TENSOR_FLOAT32, 4, {1, 2, 8, 8},
+    {128, 64, 8, 1}, features
+  };
+  MLTensor both[] = { map, t };
   const gchar *labels[] = { "w", "x", "y", "z", NULL };
   MLInferTaskInput in = { f, o, &net, 5, labels };
   const MLClassification *c;
@@ -243,6 +249,22 @@ test_classifier_task (void)
       "threshold=0.7\n");
   g_assert_true (ml_infer_task_process (task, &t, 1, &in, NULL));
   g_assert_cmpuint (ml_frame_meta_get_num_classifications (f), ==, 3);
+  g_object_unref (task);
+
+  /* a feature map is not a list of scores: the other output is, and alone it
+   * is an error */
+  ml_frame_meta_clear_classifications (f, -1);
+  task = classifier ("[classifier]\nactivation=softmax\n");
+  g_assert_true (ml_infer_task_process (task, both, 2, &in, NULL));
+  g_assert_cmpuint (ml_frame_meta_get_num_classifications (f), ==, 1);
+  g_assert_false (ml_infer_task_process (task, &map, 1, &in, &err));
+  g_assert_nonnull (err);
+  g_clear_error (&err);
+  g_object_unref (task);
+  task = classifier ("[classifier]\noutput-name=features\n");
+  g_assert_false (ml_infer_task_process (task, both, 2, &in, &err));
+  g_assert_nonnull (err);
+  g_clear_error (&err);
   g_object_unref (task);
 
   /* errors: bad activation, missing output */
@@ -343,6 +365,48 @@ test_ctc_task (void)
 
   g_key_file_unref (kf);
   gst_buffer_unref (buf);
+}
+
+/* A malformed value is an error, not silently the default (or a class 0);
+ * spaces around a value are fine. */
+static void
+test_config_values (void)
+{
+  const struct {
+    const gchar *task, *ini, *error;    /* error: NULL = accepted */
+  } cases[] = {
+    {"classifier", "[classifier]\nthreshold= 0.3 \ntop-k=2 \n", NULL},
+    {"classifier", "[classifier]\nthreshold=\n", NULL},
+    {"classifier", "[classifier]\nthreshold=0.3 ; note\n",
+        "[classifier] threshold=0.3 ; note: expected a number (a comment"},
+    {"classifier", "[classifier]\nthreshold=0,3\n", "expected a number"},
+    {"classifier", "[classifier]\ntop-k=two\n", "[classifier] top-k=two"},
+    {"classifier", "[classifier]\nactivation=none ; or softmax\n",
+        "expected none, softmax or sigmoid (a comment"},
+    {"ctc", "[ctc]\nuse-space-char=true ; note\n", "expected true or false"},
+    {"detector", "[detector]\nfilter-classes=2 ; 3;5;\n", NULL},
+    {"detector", "[detector]\nfilter-classes=2;3 ; car, bus\n",
+        "[detector] filter-classes=2;3 ; car, bus: expected whole numbers"},
+    {"detector", "[parser]\nname=db\nunclip-ratio=1.5\n", NULL},
+    {"detector", "[parser]\nname=db\nunclip-ratio=1.5 ; note\n",
+        "[parser] unclip-ratio="},
+  };
+
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++) {
+    GKeyFile *kf = g_key_file_new ();
+    MLInferTask *t = ml_infer_task_new (cases[i].task, NULL);
+    GError *err = NULL;
+    gboolean ok;
+
+    g_assert_true (g_key_file_load_from_data (kf, cases[i].ini, -1, 0, NULL));
+    ok = ml_infer_task_configure (t, kf, "t.ini", &err);
+    if (ok != (cases[i].error == NULL) ||
+        (err && !strstr (err->message, cases[i].error)))
+      g_error ("%s: %s", cases[i].ini, err ? err->message : "accepted");
+    g_clear_error (&err);
+    g_object_unref (t);
+    g_key_file_unref (kf);
+  }
 }
 
 /* ---- pipelines ---------------------------------------------------------- */
@@ -451,10 +515,10 @@ run (const gchar *config_body, guint frames, CheckFunc check, gpointer data)
   return n;
 }
 
+/* data: the label expected on the two selected cars */
 static void
 check_secondary (MLFrameMeta *f, gpointer data)
 {
-  (void) data;
   for (guint i = 0; i < ml_frame_meta_get_num_objects (f); i++) {
     MLObjectMeta *o = ml_frame_meta_get_object (f, i);
     guint nc = ml_object_meta_get_num_classifications (o);
@@ -462,7 +526,7 @@ check_secondary (MLFrameMeta *f, gpointer data)
       const MLClassification *c;
       g_assert_cmpuint (nc, ==, 1);     /* replaced, never appended */
       c = ml_object_meta_get_classification (o, 0);
-      g_assert_cmpstr (c->label, ==, "b");
+      g_assert_cmpstr (c->label, ==, data);
       g_assert_cmpint (c->unique_component_id, ==, 2);
       g_assert_cmpfloat_with_epsilon (c->confidence, 0.7f, 1e-6);
     } else {
@@ -471,10 +535,11 @@ check_secondary (MLFrameMeta *f, gpointer data)
   }
 }
 
-#define SECONDARY "[inference]\nnetwork-type=classifier\n" \
+#define SECONDARY_AS(task) "[inference]\nnetwork-type=" task "\n" \
     "process-mode=secondary\nunique-id=2\noperate-on-gie-id=1\n" \
     "operate-on-class-ids=2\ninput-object-min-width=32\n" \
     "input-object-min-height=32\n"
+#define SECONDARY SECONDARY_AS ("classifier")
 
 static void
 test_secondary_classifier (void)
@@ -482,20 +547,20 @@ test_secondary_classifier (void)
   /* every frame: 2 objects classified per frame */
   g_atomic_int_set (&fake_inputs, 0);
   g_assert_cmpuint (run (SECONDARY "[classifier]\nthreshold=0.5\n", 30,
-          check_secondary, NULL), ==, 30);
+          check_secondary, "b"), ==, 30);
   g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 60);
 
   /* tracked objects: inferred on frames 0, 10, 20 only, results reused */
   g_atomic_int_set (&fake_inputs, 0);
   g_assert_cmpuint (run (SECONDARY "secondary-reinfer-interval=10\n"
-          "[classifier]\nthreshold=0.5\n", 30, check_secondary, NULL), ==, 30);
+          "[classifier]\nthreshold=0.5\n", 30, check_secondary, "b"), ==, 30);
   g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 6);
 
   /* with interval=4 the cache still labels the skipped batches */
   g_atomic_int_set (&fake_inputs, 0);
   g_assert_cmpuint (run (SECONDARY "interval=4\n"
           "secondary-reinfer-interval=10\n[classifier]\nthreshold=0.5\n", 30,
-          check_secondary, NULL), ==, 30);
+          check_secondary, "b"), ==, 30);
   g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 6);
 
   /* a subclass, by name */
@@ -503,8 +568,20 @@ test_secondary_classifier (void)
   g_atomic_int_set (&sub_calls, 0);
   run ("[inference]\nnetwork-type=sub-classifier\nprocess-mode=secondary\n"
       "unique-id=2\noperate-on-class-ids=2\ninput-object-min-width=32\n"
-      "input-object-min-height=32\n", 5, check_secondary, NULL);
+      "input-object-min-height=32\n", 5, check_secondary, "b");
   g_assert_cmpint (g_atomic_int_get (&sub_calls), ==, 10);
+}
+
+/* Text recognition reuses its results the same way. The fake scores read as
+ * one CTC step: class 1 = line 0 of the labels. */
+static void
+test_secondary_ctc (void)
+{
+  g_atomic_int_set (&fake_inputs, 0);
+  g_assert_cmpuint (run (SECONDARY_AS ("ctc")
+          "secondary-reinfer-interval=10\n", 30, check_secondary, "a"), ==,
+      30);
+  g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 6);
 }
 
 static void
@@ -578,6 +655,10 @@ test_bad_configs (void)
     "[inference]\nprocess-mode=tertiary\n",
     "[inference]\nprocess-mode=secondary\n[preprocess]\nscaler=vt\n",
     "[inference]\nnetwork-type=classifier\n[classifier]\nactivation=x\n",
+    ("[inference]\nprocess-mode=secondary\n"
+        "operate-on-class-ids=2;3 ; car, bus\n"),
+    "[inference]\ninterval=often\n",
+    "[preprocess]\nscaling=letterbox ; or stretch\n",
   };
   for (guint i = 0; i < G_N_ELEMENTS (bad); i++)
     g_assert_cmpuint (run (bad[i], 3, check_nothing, NULL), ==, 0);
@@ -596,7 +677,9 @@ main (int argc, char **argv)
   g_test_add_func ("/tasks/factory", test_task_factory);
   g_test_add_func ("/tasks/classifier", test_classifier_task);
   g_test_add_func ("/tasks/ctc", test_ctc_task);
+  g_test_add_func ("/tasks/config-values", test_config_values);
   g_test_add_func ("/tasks/secondary-classifier", test_secondary_classifier);
+  g_test_add_func ("/tasks/secondary-ctc", test_secondary_ctc);
   g_test_add_func ("/tasks/primary-classifier", test_primary_classifier);
   g_test_add_func ("/tasks/secondary-detector", test_secondary_detector);
   g_test_add_func ("/tasks/bad-configs", test_bad_configs);

@@ -42,14 +42,18 @@ ctc_configure (MLInferTask *task, GKeyFile *kf, const gchar *path,
     GError **error)
 {
   MLCtcTask *self = (MLCtcTask *) task;
+  GError *err = NULL;
 
   (void) path;
-  (void) error;
-  self->threshold = cfg_double (kf, "ctc", "threshold", 0.5);
-  self->blank = cfg_int (kf, "ctc", "blank-index", 0);
-  self->space = cfg_bool (kf, "ctc", "use-space-char", TRUE);
+  self->threshold = cfg_double (kf, "ctc", "threshold", 0.5, &err);
+  self->blank = cfg_int (kf, "ctc", "blank-index", 0, &err);
+  self->space = cfg_bool (kf, "ctc", "use-space-char", TRUE, &err);
   g_free (self->output_name);
   self->output_name = cfg_string (kf, "ctc", "output-name", NULL);
+  if (err) {
+    g_propagate_error (error, err);
+    return FALSE;
+  }
   return TRUE;
 }
 

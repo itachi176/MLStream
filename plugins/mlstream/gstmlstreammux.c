@@ -346,6 +346,33 @@ slot_deadline (GstMLStreamMux *self, GList *pads)
   return t0 + (GST_CLOCK_TIME_IS_VALID (d) ? d : FALLBACK_FRAME_DURATION);
 }
 
+/* When to stop waiting for more frames (live). With nothing queued there is
+ * nothing to push: wait for data instead of timing out again and again (the
+ * default is the end of the last batch, which is long past once all cameras
+ * have stopped). */
+static GstClockTime
+gst_ml_streammux_get_next_time (GstAggregator *agg)
+{
+  GList *pads = ref_sink_pads (GST_ML_STREAMMUX (agg));
+  GstClockTime first = GST_CLOCK_TIME_NONE, next;
+
+  for (GList *l = pads; l; l = l->next) {
+    GstClockTime dur, rt;
+    if (!gst_aggregator_pad_has_buffer (l->data))
+      continue;
+    rt = head_running_time (l->data, &dur);
+    if (!GST_CLOCK_TIME_IS_VALID (rt))
+      rt = 0;                   /* no timestamp: do not hold it back */
+    if (!GST_CLOCK_TIME_IS_VALID (first) || rt < first)
+      first = rt;
+  }
+  g_list_free_full (pads, gst_object_unref);
+  if (!GST_CLOCK_TIME_IS_VALID (first))
+    return GST_CLOCK_TIME_NONE;
+  next = gst_aggregator_simple_get_next_time (agg);
+  return GST_CLOCK_TIME_IS_VALID (next) ? MAX (next, first) : first;
+}
+
 static GstFlowReturn
 gst_ml_streammux_aggregate (GstAggregator *agg, gboolean timeout)
 {
@@ -733,7 +760,7 @@ gst_ml_streammux_class_init (GstMLStreamMuxClass *klass)
       GST_DEBUG_FUNCPTR (gst_ml_streammux_update_src_caps);
   agg_class->negotiated_src_caps =
       GST_DEBUG_FUNCPTR (gst_ml_streammux_negotiated_src_caps);
-  agg_class->get_next_time = gst_aggregator_simple_get_next_time;
+  agg_class->get_next_time = gst_ml_streammux_get_next_time;
   agg_class->start = GST_DEBUG_FUNCPTR (gst_ml_streammux_start);
   agg_class->stop = GST_DEBUG_FUNCPTR (gst_ml_streammux_stop);
 

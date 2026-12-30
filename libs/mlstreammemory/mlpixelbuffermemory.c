@@ -319,6 +319,8 @@ pb_copy (GstMemory *mem, gssize offset, gssize size)
     CVPixelBufferRelease (dst);
     return NULL;
   }
+  /* colour matrix, primaries...: without them the copy looks different */
+  CVBufferPropagateAttachments (m->pixbuf, dst);
 
   out = wrap_internal (dst, NULL, 0);
   CVPixelBufferRelease (dst);

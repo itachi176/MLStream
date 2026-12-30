@@ -23,6 +23,8 @@ gstmlstream = shared_library('gstmlstream',
   'backends/coreml.m',
   'mlpreprocess.m',
   c_args : ['-DMLSTREAM_VERSION="@0@"'.format(meson.project_version())],
+  # mlconfig-private.h
+  include_directories : include_directories('../../libs/mlstreaminfer'),
   dependencies : [gst_dep, gst_base_dep, gst_video_dep, vt_dep, metal_dep,
                   coreml_dep, draw_dep, codecparsers_dep, mlstreaminfer_dep,
                   mlstreammeta_dep, mlstreammemory_dep],

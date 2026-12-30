@@ -72,6 +72,9 @@ src_7 → mldec ─┘
   is not honoured). mldec reorders: a decoded frame with PTS P is pushed once
   a frame with DTS >= P has been submitted. Without DTS, decode order.
 - Synchronous decode on the streaming thread; one pipeline/thread per stream.
+- VideoToolbox can drop a session for good (`kVTInvalidSessionErr`,
+  `kVTVideoDecoderMalfunctionErr`, e.g. its decoder service restarted). mldec
+  then opens a new one at the next keyframe, which it asks upstream for.
 - Measured on Apple M5 (MacBook Air), 1080p30, `videotestsrc pattern=ball`,
   `tools/bench_decode.sh`:
 
@@ -101,7 +104,8 @@ src_7 → mldec ─┘
 - `GstAggregator` subclass, request pads `sink_%u` (`source_id` = N).
 - One frame per source per batch. Non-live: waits for every non-EOS source
   (lossless). Live: also pushes a partial batch after
-  `batched-push-timeout` (µs, via `gst_aggregator_set_latency`).
+  `batched-push-timeout` (µs, via `gst_aggregator_set_latency`); with nothing
+  queued it sleeps until a frame comes, without a deadline.
   More sources than `batch-size` → round-robin. `batch-size=0` = #pads.
 - Per-stream EOS: the source stops contributing; EOS downstream when all
   sources are EOS.
@@ -141,7 +145,7 @@ hardware scaler is the limit. Pass-through is decode-bound.
 
 - `GstBaseTransform`, batch (NV12/BGRA) in → one BGRA frame out.
 - Tile k always shows `source_id` k; the grid size is sticky (never
-  shrinks), so an ended/missing stream leaves a black tile. Auto layout:
+  shrinks), so an ended stream leaves a black tile. Auto layout:
   `cols = ceil(sqrt(n))`, `rows = ceil(n / cols)` (8 → 3x3); `rows`/`columns`
   override. `show-source=N` shows one source full frame (changeable while
   playing).
@@ -150,8 +154,16 @@ hardware scaler is the limit. Pass-through is decode-bound.
   `kCVImageBufferYCbCrMatrixKey`, BT.709 default, video/full range from the
   pixel format). Shaders are compiled at runtime from source (no `.metal`
   build step). Synchronous (`waitUntilCompleted`) for now.
+- Sources missing from a batch (25 fps next to 30, more sources than
+  `batch-size`, late frames) are drawn from their last frame, or their tile
+  would flicker black: the tiler keeps one surface and a copy of its meta per
+  source. Dropped after 3 of the source's frame intervals (between 0.5 and
+  10 s): the stream has ended.
 - Meta: all frames kept with `batch_id = 0`, pipeline size = output size,
-  object rects mapped into their tile; frames without a tile are removed.
+  object rects mapped into their tile; frames without a tile are removed. A
+  frame drawn again brings its meta again (same `frame_num` and `pts`), so
+  boxes stay with the picture. What counts or stores results belongs before
+  the tiler (as the Python callbacks are).
 - `mlupload` now tags buffers with the YCbCr matrix from caps colorimetry.
 
 Measured (8 × `sample_1080p_h264.mp4`, `TAIL=... tools/bench_mux.sh`):
@@ -250,8 +262,12 @@ in objects created by name from the model config file:
   them and query-by-query comparison is meaningless.
 - **OCR** (PP-OCRv5): the detector is a DBNet probability map, decoded by
   parser `db` (binarise, 8-connected regions by flood fill, mean
-  probability in the box, unclip by area * ratio / perimeter per side:
-  PaddleOCR's DBPostProcess for rectangles); `MLDetectorParams.config`
+  probability in the rectangle around the region, unclip by area * ratio /
+  perimeter per side: PaddleOCR's DBPostProcess for rectangles). The
+  rectangle follows the region's principal axis when that is tighter than
+  the upright box, where slanted text scores too low within a few degrees
+  (0.9 at 0, 0.72 at 3, under 0.6 at 7); the result is axis-aligned all the
+  same. `MLDetectorParams.config`
   lets a parser read its own `[parser]` keys. Recognition is task `ctc`
   (argmax per step with vDSP, repeats merged, blanks dropped; class k ->
   line k - 1 of the labels file, the class after the dictionary is the
@@ -268,7 +284,7 @@ in objects created by name from the model config file:
   took an ROI (`MLNetworkInfo.roi`). VTPixelTransfer cannot crop without
   attaching a clean aperture to the shared source buffer, so secondary
   needs `scaler=metal`.
-- **Per-track cache** (secondary classifiers, `secondary-reinfer-interval`
+- **Per-track cache** (`classifier` and `ctc`, `secondary-reinfer-interval`
   N > 0): (source, object_id) -> classifications and the frame they were
   computed on. A tracked object reuses them for N frames, also on batches
   skipped by `interval`; untracked objects are always inferred. Entries
@@ -281,6 +297,10 @@ in objects created by name from the model config file:
   with the struct in the pool and emptied on reuse, deep copied with the
   buffer. A re-inferred object has its old results from that component
   replaced, not appended.
+- **Config values** (`mlconfig-private.h`): missing or empty = default,
+  malformed = error at start. GKeyFile has no comments after a value, so
+  `threshold=0.3 ; note` is malformed; taking the default instead ran models
+  with other settings than their file said.
 - **Preprocess**: Metal by default (`[preprocess] scaler=metal`,
   `pad-value=114`), or `scaler=vt` (VTPixelTransfer, black padding,
   primary only).
@@ -316,15 +336,17 @@ from.
 
 - In place on BGRA MLPixelBuffer (normally right after `mltiler`, whose
   meta is already in tile coordinates). For each frame, its objects are
-  drawn on the surface `frame->batch_id`.
+  drawn on the surface `frame->batch_id`; on a copy of it when another buffer
+  holds the surface too (`gst_memory_is_writable()`: a `tee`, or mltiler
+  keeping a last frame), so that the other branch stays clean.
 - CoreGraphics bitmap context over the locked IOSurface (no copy; the CPU
   only writes the pixels it draws) + CoreText labels (`"<label> <conf>"`,
   black on a box in the class colour, above the object or inside if there
   is no room). One colour per class id (20-colour palette).
 - Properties: `display-bbox`, `display-text`, `border-width`, `text-size`,
   `display-fps` (all changeable while playing).
-- `display-fps`: per-source rate of frames reaching mlosd (first estimate
-  after 0.25 s, then 1 s windows),
+- `display-fps`: per-source rate of new frames reaching mlosd (first estimate
+  after 0.25 s, then 1 s windows; frames mltiler repeats are not counted),
   drawn as `src N  30.0 fps` at the top-left of the frame's area
   `MLFrameMeta.surface_rect` (set by mltiler to the tile; all-zero = whole
   surface).
@@ -374,26 +396,38 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
 [persistent]            mldec -> ghost "src"
 ```
 
-- First H.264/HEVC video stream is decoded; others go to fakesinks.
+- First H.264/HEVC video stream is decoded; others go to fakesinks (without
+  the sink flag, or the pipeline's EOS would wait for them).
 - The parser converts any packaging (byte-stream, avc3, hev1) to what
   mldec takes (avc / hvc1).
 - Live URIs reconnect (new source chain, same src pad, downstream links
   untouched) on: child ERROR (swallowed, also from a source being torn
   down), EOS (let through the decoder so it drains its reorder queue,
-  dropped at the decoder output), or no frame for `data-timeout` s. Waits
-  `reconnect-interval`, posts `ml-source-reconnect`, gives up with an error
-  after `reconnect-attempts` consecutive failures.
+  dropped at the decoder output), or no frame for `data-timeout` s, unless
+  downstream is what blocks (a frame still held by the decoder's sink pad).
+  Waits `reconnect-interval`, posts `ml-source-reconnect`, gives up with one
+  error after `reconnect-attempts` consecutive failures.
+- rtspsrc falls back from UDP to TCP after its `timeout`, set to half of
+  `data-timeout`: with the same 5 s, the watchdog restarted the connection
+  before TCP was ever tried.
+- LATENCY queries are answered by the bin itself (live, at least `latency`):
+  they fail in a source that is not connected, and the mux would wait for
+  that camera forever.
 - Time base: rtspsrc runs with `buffer-mode=none` (RTP timestamps; the
   default "slave" mode jitters PTS by 10-20 ms and puts B-frames out of
   order). A reconnected source gets its own base time (= now, start-time
   NONE) so its jitterbuffer behaves like in a fresh pipeline (otherwise it
-  hits the NPT stop of finite streams at once and sends EOS), and the bin's
-  src pad gets an offset = running time at reconnect, so downstream sees
-  continuous running time (no "late" frames in sync'ed sinks).
+  hits the NPT stop of finite streams at once and sends EOS). Timestamps
+  start at 0 with every connection, so at its first frame (also of the first
+  connection) the bin's src pad gets an offset = running time then - the
+  frame's: downstream sees continuous running time (no "late" frames in
+  sync'ed sinks), and cameras that connect at different times share batches.
 - mldec without DTS (RTP): holds `reorder_depth` frames, read from the SPS
-  (`num_reorder_frames` / `max_num_reorder_pics`, 0 for baseline, DPB size
-  from the level otherwise).
-- `tools/rtsp-test-server` fakes cameras (live pattern or files);
+  (`num_reorder_frames` / `max_num_reorder_pics`; 0 for baseline and for
+  `pic_order_cnt_type` 2, common in IP cameras; DPB size from the level
+  otherwise), and reports that delay as latency.
+- `tools/rtsp-test-server` fakes cameras (live pattern, with or without
+  sound, or files);
   `tools/rtsp_demo.sh` = the grid demo on 8 RTSP streams.
 
 ## Python bindings and packaging

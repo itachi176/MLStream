@@ -212,7 +212,8 @@ class ObjectMeta:
                            component_id=-1):
         """Attach a classifier result (e.g. from a model run in Python)."""
         c = _Classification(component_id, class_id, confidence,
-                            label.encode("utf-8")[:MAX_LABEL_SIZE - 1])
+                            label.encode("utf-8")[:MAX_LABEL_SIZE - 1]
+                            .decode("utf-8", "ignore").encode("utf-8"))
         _obj_add_cls(self._p, C.byref(c))
 
     def to_dict(self):

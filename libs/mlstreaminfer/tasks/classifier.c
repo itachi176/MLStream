@@ -34,10 +34,12 @@ classifier_configure (MLInferTask *task, GKeyFile *kf, const gchar *path,
     GError **error)
 {
   MLClassifierTask *self = (MLClassifierTask *) task;
+  GError *err = NULL;
   gchar *act;
 
-  self->threshold = cfg_double (kf, "classifier", "threshold", 0.5);
-  self->top_k = (guint) MAX (1, cfg_int (kf, "classifier", "top-k", 1));
+  (void) path;
+  self->threshold = cfg_double (kf, "classifier", "threshold", 0.5, &err);
+  self->top_k = (guint) MAX (1, cfg_int (kf, "classifier", "top-k", 1, &err));
   g_free (self->output_name);
   self->output_name = cfg_string (kf, "classifier", "output-name", NULL);
   act = cfg_string (kf, "classifier", "activation", "none");
@@ -47,13 +49,14 @@ classifier_configure (MLInferTask *task, GKeyFile *kf, const gchar *path,
     self->activation = ACT_SOFTMAX;
   else if (g_str_equal (act, "sigmoid"))
     self->activation = ACT_SIGMOID;
-  else {
-    CFG_ERR ("%s: [classifier] activation must be none|softmax|sigmoid",
-        path);
-    g_free (act);
+  else
+    cfg_bad_value ("classifier", "activation", act,
+        "none, softmax or sigmoid", &err);
+  g_free (act);
+  if (err) {
+    g_propagate_error (error, err);
     return FALSE;
   }
-  g_free (act);
   return TRUE;
 }
 
@@ -78,6 +81,15 @@ class_stride (const MLTensor *t)
 }
 
 static gboolean
+single_dim (const MLTensor *t)
+{
+  guint n = 0;
+  for (guint d = 0; d < t->ndims; d++)
+    n += t->shape[d] > 1;
+  return n <= 1;
+}
+
+static gboolean
 classifier_process (MLInferTask *task, const MLTensor *outputs, guint n,
     const MLInferTaskInput *in, GError **error)
 {
@@ -91,7 +103,7 @@ classifier_process (MLInferTask *task, const MLTensor *outputs, guint n,
     t = ml_tensors_find (outputs, n, self->output_name);
   } else {
     for (guint i = 0; i < n && !t; i++)
-      if (tensor_numel (&outputs[i]) > 1)
+      if (tensor_numel (&outputs[i]) > 1 && single_dim (&outputs[i]))
         t = &outputs[i];
   }
   if (!t) {
@@ -102,6 +114,12 @@ classifier_process (MLInferTask *task, const MLTensor *outputs, guint n,
   }
   c = tensor_numel (t);
   stride = class_stride (t);
+  if (c > 1 && !single_dim (t)) {
+    g_set_error (error, GST_STREAM_ERROR, GST_STREAM_ERROR_DECODE,
+        "classifier: output has several dimensions larger than 1 (is this a "
+        "feature map?): choose the class scores with output-name");
+    return FALSE;
+  }
   heap = c > 4096;
   p = heap ? g_new (gfloat, c) : g_newa (gfloat, c);
   for (gint64 i = 0; i < c; i++)

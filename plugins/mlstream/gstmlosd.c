@@ -6,16 +6,17 @@
  * In place on BGRA MLPixelBuffer frames: typically the tiler output (all
  * frames' objects already mapped into their tiles, batch_id 0), or BGRA
  * batches straight from mlstreammux. For every frame in MLBatchMeta, its
- * objects are drawn on the surface at frame->batch_id.
+ * objects are drawn on the surface at frame->batch_id. A surface that is
+ * also held elsewhere (another branch of a tee) is copied first.
  *
  * Drawing: CoreGraphics bitmap context over the locked IOSurface (no copy;
  * the CPU only touches the pixels it draws) + CoreText for labels.
  * One colour per class id; tracked objects (mltracker) are labelled
  * "class #id confidence".
  *
- * display-fps: per-source frame rate (frames of that source reaching mlosd,
- * measured over 1 s windows) in the top-left corner of the frame's area
- * (MLFrameMeta.surface_rect, i.e. its tile after mltiler).
+ * display-fps: per-source frame rate (new frames of that source reaching
+ * mlosd, measured over 1 s windows) in the top-left corner of the frame's
+ * area (MLFrameMeta.surface_rect, i.e. its tile after mltiler).
  */
 #include "gstmlosd.h"
 
@@ -127,6 +128,12 @@ draw_label (GstMLOsd *self, CGContextRef ctx, const MLObjectMeta *o,
 
   str = CFStringCreateWithCString (kCFAllocatorDefault, text,
       kCFStringEncodingUTF8);
+  if (!str) {                   /* not UTF-8, or cut inside a character */
+    gchar *valid = g_utf8_make_valid (text, -1);
+    str = CFStringCreateWithCString (kCFAllocatorDefault, valid,
+        kCFStringEncodingUTF8);
+    g_free (valid);
+  }
   attrs = CFDictionaryCreateMutable (kCFAllocatorDefault, 2,
       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
   CFDictionarySetValue (attrs, kCTFontAttributeName, self->font);
@@ -163,20 +170,30 @@ typedef struct {
   gint64 window_start;          /* monotonic us */
   guint count;
   gdouble fps;                  /* last full window; < 0 = not measured yet */
+  gint64 frame_num;             /* last frame counted */
+  GstClockTime pts;
 } MLOsdFps;
 
 static MLOsdFps *
-fps_tick (GstMLOsd *self, guint source_id, gint64 now)
+fps_tick (GstMLOsd *self, const MLFrameMeta *f, gint64 now)
 {
   MLOsdFps *st = g_hash_table_lookup (self->fps_stats,
-      GUINT_TO_POINTER (source_id));
+      GUINT_TO_POINTER (f->source_id));
 
   if (!st) {
     st = g_new0 (MLOsdFps, 1);
     st->window_start = now;
     st->fps = -1.0;
-    g_hash_table_insert (self->fps_stats, GUINT_TO_POINTER (source_id), st);
+    st->pts = GST_CLOCK_TIME_NONE;
+    g_hash_table_insert (self->fps_stats, GUINT_TO_POINTER (f->source_id),
+        st);
   }
+  /* mltiler repeats a source's last frame until the next one is there */
+  if (GST_CLOCK_TIME_IS_VALID (f->pts) && f->pts == st->pts &&
+      f->frame_num == st->frame_num)
+    return st;
+  st->pts = f->pts;
+  st->frame_num = f->frame_num;
   st->count++;
   /* first estimate after 1/4 window, so the overlay shows a number quickly;
    * then full 1 s windows for a stable reading */
@@ -287,8 +304,7 @@ gst_ml_osd_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
   /* Count every frame, drawn or not, so the rate is right when toggled. */
   for (guint i = 0; i < ml_batch_meta_get_num_frames (batch) &&
       i < ML_MAX_BATCH_SIZE; i++)
-    frame_fps[i] = fps_tick (self, ml_batch_meta_get_frame (batch,
-            i)->source_id, now);
+    frame_fps[i] = fps_tick (self, ml_batch_meta_get_frame (batch, i), now);
 
   if ((text || fps) && (!self->font || self->font_size != size)) {
     if (self->font)
@@ -311,6 +327,18 @@ gst_ml_osd_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
     }
     if (!any || !pb)
       continue;
+
+    if (!gst_memory_is_writable (gst_buffer_peek_memory (buf, surface))) {
+      GstMemory *copy = gst_memory_copy (gst_buffer_peek_memory (buf,
+              surface), 0, -1);
+      if (!copy) {
+        GST_ELEMENT_ERROR (self, RESOURCE, FAILED, (NULL),
+            ("cannot copy a shared frame"));
+        return GST_FLOW_ERROR;
+      }
+      gst_buffer_replace_memory (buf, surface, copy);
+      pb = ml_buffer_peek_pixel_buffer (buf, surface);
+    }
 
     if (CVPixelBufferLockBaseAddress (pb, 0) != kCVReturnSuccess)
       return GST_FLOW_ERROR;

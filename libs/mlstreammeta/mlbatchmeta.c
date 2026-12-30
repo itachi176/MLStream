@@ -428,7 +428,14 @@ void
 ml_object_meta_set_label (MLObjectMeta *object, const gchar *label)
 {
   g_return_if_fail (object != NULL);
-  g_strlcpy (object->label, label ? label : "", ML_MAX_LABEL_SIZE);
+  if (g_strlcpy (object->label, label ? label : "", ML_MAX_LABEL_SIZE) >=
+      ML_MAX_LABEL_SIZE) {
+    /* cut at the start of the character that did not fit */
+    gsize n = ML_MAX_LABEL_SIZE - 1;
+    while (n > 0 && ((guchar) label[n] & 0xc0) == 0x80)
+      n--;
+    object->label[n] = '\0';
+  }
 }
 
 /* ---- classifications ---------------------------------------------------- */
@@ -533,46 +540,73 @@ copy_classifications (GArray **dst, const GArray *src)
   g_array_append_vals (*dst, src->data, src->len);
 }
 
-static void
-copy_batch_contents (const MLBatchMeta *src, MLBatchMeta *dst)
+/* Append a copy of sf to dst (NULL if it is full). Parent pointers still
+ * point at the old objects: `remap` gets old object -> new object. */
+static MLFrameMeta *
+copy_frame (MLBatchMeta *dst, const MLFrameMeta *sf, GHashTable *remap)
 {
-  /* old object -> new object, for remapping parent pointers. */
-  GHashTable *remap = g_hash_table_new (g_direct_hash, g_direct_equal);
-  GPtrArray *new_objects = g_ptr_array_new ();
+  MLFrameMeta *df = ml_batch_meta_acquire_frame (dst);
+  GPtrArray *keep_objects = df->_objects;
+  GArray *keep_cls = CLS_FRAME (df);
 
-  for (guint i = 0; i < src->_frames->len; i++) {
-    const MLFrameMeta *sf = g_ptr_array_index (src->_frames, i);
-    MLFrameMeta *df = ml_batch_meta_acquire_frame (dst);
-    GPtrArray *keep_objects = df->_objects;
-    GArray *keep_cls = CLS_FRAME (df);
-
-    memcpy (df, sf, sizeof (*df));
-    df->_objects = keep_objects;
-    CLS_FRAME (df) = keep_cls;
-    copy_classifications (&CLS_FRAME (df), CLS_FRAME (sf));
-    df->batch = dst;
-    ml_batch_meta_add_frame (dst, df);
-
-    for (guint j = 0; j < sf->_objects->len; j++) {
-      const MLObjectMeta *so = g_ptr_array_index (sf->_objects, j);
-      MLObjectMeta *dobj = pool_take_object ();
-      GArray *keep = CLS_OBJ (dobj);
-
-      memcpy (dobj, so, sizeof (*dobj));
-      CLS_OBJ (dobj) = keep;
-      copy_classifications (&CLS_OBJ (dobj), CLS_OBJ (so));
-      ml_frame_meta_add_object (df, dobj);
-      g_hash_table_insert (remap, (gpointer) so, dobj);
-      g_ptr_array_add (new_objects, dobj);
-    }
+  memcpy (df, sf, sizeof (*df));
+  df->_objects = keep_objects;
+  CLS_FRAME (df) = keep_cls;
+  copy_classifications (&CLS_FRAME (df), CLS_FRAME (sf));
+  if (!ml_batch_meta_add_frame (dst, df)) {
+    ml_batch_meta_release_frame (df);
+    return NULL;
   }
 
-  for (guint i = 0; i < new_objects->len; i++) {
-    MLObjectMeta *o = g_ptr_array_index (new_objects, i);
+  for (guint j = 0; j < sf->_objects->len; j++) {
+    const MLObjectMeta *so = g_ptr_array_index (sf->_objects, j);
+    MLObjectMeta *dobj = pool_take_object ();
+    GArray *keep = CLS_OBJ (dobj);
+
+    memcpy (dobj, so, sizeof (*dobj));
+    CLS_OBJ (dobj) = keep;
+    copy_classifications (&CLS_OBJ (dobj), CLS_OBJ (so));
+    ml_frame_meta_add_object (df, dobj);
+    g_hash_table_insert (remap, (gpointer) so, dobj);
+  }
+  return df;
+}
+
+static void
+remap_parents (MLFrameMeta *frame, GHashTable *remap)
+{
+  for (guint i = 0; i < frame->_objects->len; i++) {
+    MLObjectMeta *o = g_ptr_array_index (frame->_objects, i);
     if (o->parent)
       o->parent = g_hash_table_lookup (remap, o->parent);
   }
+}
 
-  g_ptr_array_free (new_objects, TRUE);
+static void
+copy_batch_contents (const MLBatchMeta *src, MLBatchMeta *dst)
+{
+  GHashTable *remap = g_hash_table_new (g_direct_hash, g_direct_equal);
+
+  for (guint i = 0; i < src->_frames->len; i++)
+    copy_frame (dst, g_ptr_array_index (src->_frames, i), remap);
+  for (guint i = 0; i < dst->_frames->len; i++)
+    remap_parents (g_ptr_array_index (dst->_frames, i), remap);
   g_hash_table_destroy (remap);
+}
+
+MLFrameMeta *
+ml_batch_meta_copy_frame (MLBatchMeta *batch, const MLFrameMeta *frame)
+{
+  GHashTable *remap;
+  MLFrameMeta *copy;
+
+  g_return_val_if_fail (batch != NULL, NULL);
+  g_return_val_if_fail (frame != NULL, NULL);
+
+  remap = g_hash_table_new (g_direct_hash, g_direct_equal);
+  copy = copy_frame (batch, frame, remap);
+  if (copy)
+    remap_parents (copy, remap);
+  g_hash_table_destroy (remap);
+  return copy;
 }

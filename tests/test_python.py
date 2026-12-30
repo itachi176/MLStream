@@ -168,12 +168,14 @@ class Bindings(unittest.TestCase):
             for f in batch.frames:
                 o = f.add_object("thing", (1, 2, 30, 40))
                 o.add_classification("red", 0.75, class_id=3, component_id=9)
+                o.add_classification("é" * 100, 0.5)  # cut to the size
                 seen.append(o.to_dict()["classifications"])
             p.stop()
 
         p.run()
-        self.assertEqual(seen[0], [{"component_id": 9, "class_id": 3,
-                                    "label": "red", "confidence": 0.75}])
+        self.assertEqual(seen[0][0], {"component_id": 9, "class_id": 3,
+                                      "label": "red", "confidence": 0.75})
+        self.assertEqual(set(seen[0][1]["label"]), {"é"})
 
 
 if __name__ == "__main__":

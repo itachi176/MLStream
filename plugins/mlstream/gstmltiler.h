@@ -25,6 +25,7 @@ struct _GstMLTiler {
   MLPixelBufferPool *pool;
   gpointer renderer;            /* MLTilerRenderer *, +1 via CFBridgingRetain */
   guint n_sources;              /* sticky: grid does not shrink on EOS */
+  GHashTable *sources;          /* source_id -> MLTilerSource (last frame) */
 };
 
 G_END_DECLS

@@ -1,37 +1,13 @@
 #include "mlinferconfig.h"
 
+#include "mlconfig-private.h"
+
 #include <mlstream/mlbatchmeta.h>
 
 #include <string.h>
 
 #define ERR(...) g_set_error (error, G_KEY_FILE_ERROR, \
     G_KEY_FILE_ERROR_INVALID_VALUE, __VA_ARGS__)
-
-static gchar *
-get_string (GKeyFile *kf, const gchar *group, const gchar *key,
-    const gchar *def)
-{
-  gchar *v = g_key_file_get_string (kf, group, key, NULL);
-  if (v) {
-    g_strstrip (v);
-    if (*v)
-      return v;
-    g_free (v);
-  }
-  return g_strdup (def);
-}
-
-static gint
-get_int (GKeyFile *kf, const gchar *group, const gchar *key, gint def)
-{
-  GError *e = NULL;
-  gint v = g_key_file_get_integer (kf, group, key, &e);
-  if (e) {
-    g_error_free (e);
-    return def;
-  }
-  return v;
-}
 
 /* Paths in the file are relative to the file's directory. */
 static gchar *
@@ -53,6 +29,7 @@ gboolean
 ml_infer_config_load (MLInferConfig *cfg, const gchar *path, GError **error)
 {
   GKeyFile *kf = g_key_file_new ();
+  GError *err = NULL;           /* first malformed value */
   gchar *s;
   gboolean ok = FALSE;
 
@@ -62,70 +39,60 @@ ml_infer_config_load (MLInferConfig *cfg, const gchar *path, GError **error)
   cfg->path = g_strdup (path);
 
   /* [model] */
-  cfg->backend = get_string (kf, "model", "backend", "coreml");
-  s = get_string (kf, "model", "model-location", NULL);
+  cfg->backend = cfg_string (kf, "model", "backend", "coreml");
+  s = cfg_string (kf, "model", "model-location", NULL);
   if (!s) {
     ERR ("%s: [model] model-location is required", path);
     goto out;
   }
   cfg->model_location = resolve (path, s);
   g_free (s);
-  s = get_string (kf, "model", "labels-file", NULL);
+  s = cfg_string (kf, "model", "labels-file", NULL);
   cfg->labels_file = resolve (path, s);
   g_free (s);
 
   /* [preprocess] */
-  s = get_string (kf, "preprocess", "scaling", "letterbox");
-  if (g_str_equal (s, "letterbox"))
-    cfg->letterbox = TRUE;
-  else if (g_str_equal (s, "stretch"))
-    cfg->letterbox = FALSE;
-  else {
-    ERR ("%s: scaling must be letterbox|stretch", path);
-    g_free (s);
-    goto out;
-  }
+  s = cfg_string (kf, "preprocess", "scaling", "letterbox");
+  cfg->letterbox = g_str_equal (s, "letterbox");
+  if (!cfg->letterbox && !g_str_equal (s, "stretch"))
+    cfg_bad_value ("preprocess", "scaling", s, "letterbox or stretch", &err);
   g_free (s);
-  s = get_string (kf, "preprocess", "scaler", "metal");
-  if (g_str_equal (s, "metal"))
-    cfg->metal_scaler = TRUE;
-  else if (g_str_equal (s, "vt"))
-    cfg->metal_scaler = FALSE;
-  else {
-    ERR ("%s: scaler must be metal|vt", path);
-    g_free (s);
-    goto out;
-  }
+  s = cfg_string (kf, "preprocess", "scaler", "metal");
+  cfg->metal_scaler = g_str_equal (s, "metal");
+  if (!cfg->metal_scaler && !g_str_equal (s, "vt"))
+    cfg_bad_value ("preprocess", "scaler", s, "metal or vt", &err);
   g_free (s);
-  cfg->pad_value = (guint8) CLAMP (get_int (kf, "preprocess", "pad-value",
-          114), 0, 255);
+  cfg->pad_value = (guint8) CLAMP (cfg_int (kf, "preprocess", "pad-value",
+          114, &err), 0, 255);
 
   /* [inference] */
-  cfg->network_type = get_string (kf, "inference", "network-type",
+  cfg->network_type = cfg_string (kf, "inference", "network-type",
       "detector");
-  s = get_string (kf, "inference", "process-mode", "primary");
-  if (g_str_equal (s, "primary"))
-    cfg->process_mode = ML_PROCESS_PRIMARY;
-  else if (g_str_equal (s, "secondary"))
-    cfg->process_mode = ML_PROCESS_SECONDARY;
-  else {
-    ERR ("%s: process-mode must be primary|secondary", path);
-    g_free (s);
-    goto out;
-  }
+  s = cfg_string (kf, "inference", "process-mode", "primary");
+  cfg->process_mode = g_str_equal (s, "secondary") ? ML_PROCESS_SECONDARY :
+      ML_PROCESS_PRIMARY;
+  if (cfg->process_mode == ML_PROCESS_PRIMARY && !g_str_equal (s, "primary"))
+    cfg_bad_value ("inference", "process-mode", s, "primary or secondary",
+        &err);
   g_free (s);
 
-  cfg->interval = (guint) MAX (0, get_int (kf, "inference", "interval", 0));
-  cfg->unique_id = get_int (kf, "inference", "unique-id", 1);
-  cfg->operate_on_gie_id = get_int (kf, "inference", "operate-on-gie-id", -1);
-  cfg->operate_on_class_ids = g_key_file_get_integer_list (kf, "inference",
-      "operate-on-class-ids", &cfg->n_operate_on_class_ids, NULL);
-  cfg->min_width = (guint) MAX (0, get_int (kf, "inference",
-          "input-object-min-width", 0));
-  cfg->min_height = (guint) MAX (0, get_int (kf, "inference",
-          "input-object-min-height", 0));
-  cfg->reinfer_interval = (guint) MAX (0, get_int (kf, "inference",
-          "secondary-reinfer-interval", 0));
+  cfg->interval = (guint) MAX (0, cfg_int (kf, "inference", "interval", 0,
+          &err));
+  cfg->unique_id = cfg_int (kf, "inference", "unique-id", 1, &err);
+  cfg->operate_on_gie_id = cfg_int (kf, "inference", "operate-on-gie-id", -1,
+      &err);
+  cfg->operate_on_class_ids = cfg_int_list (kf, "inference",
+      "operate-on-class-ids", &cfg->n_operate_on_class_ids, &err);
+  cfg->min_width = (guint) MAX (0, cfg_int (kf, "inference",
+          "input-object-min-width", 0, &err));
+  cfg->min_height = (guint) MAX (0, cfg_int (kf, "inference",
+          "input-object-min-height", 0, &err));
+  cfg->reinfer_interval = (guint) MAX (0, cfg_int (kf, "inference",
+          "secondary-reinfer-interval", 0, &err));
+  if (err) {
+    g_propagate_error (error, err);
+    goto out;
+  }
 
   cfg->kf = g_key_file_ref (kf);
   ok = TRUE;

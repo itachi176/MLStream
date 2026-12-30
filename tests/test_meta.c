@@ -146,8 +146,58 @@ test_copy_is_deep (void)
   gst_buffer_unref (dst);
 }
 
+/* A label too long is cut between characters, not inside one. */
+static void
+test_long_label (void)
+{
+  GstBuffer *buf = make_batch (1, 1, 1);
+  MLObjectMeta *o = ml_frame_meta_get_object (ml_batch_meta_get_frame
+      (ml_buffer_get_batch_meta (buf), 0), 0);
+  GString *s = g_string_new (NULL);
+
+  while (s->len < 2 * ML_MAX_LABEL_SIZE)
+    g_string_append (s, "é");           /* 2 bytes, the size is even */
+  ml_object_meta_set_label (o, s->str);
+  g_assert_true (g_utf8_validate (o->label, -1, NULL));
+  g_assert_cmpuint (strlen (o->label), ==, ML_MAX_LABEL_SIZE - 2);
+  g_string_free (s, TRUE);
+  gst_buffer_unref (buf);
+}
+
 /* Classifications: per object and per frame, cleared by component, deep
  * copied with the buffer, gone when the struct comes back from the pool. */
+/* One frame into another batch: objects, parents and classifications. */
+static void
+test_copy_frame (void)
+{
+  GstBuffer *a = make_batch (8, 2, 3), *b = gst_buffer_new ();
+  MLBatchMeta *dst = ml_buffer_add_batch_meta (b, 1);
+  MLFrameMeta *f = ml_batch_meta_get_frame (ml_buffer_get_batch_meta (a), 1);
+  MLClassification c = { 7, 3, 0.5f, "red" };
+  MLFrameMeta *copy;
+
+  ml_object_meta_add_classification (ml_frame_meta_get_object (f, 2), &c);
+  ml_frame_meta_add_classification (f, &c);
+  copy = ml_batch_meta_copy_frame (dst, f);
+  g_assert_true (copy == ml_batch_meta_get_frame (dst, 0));
+  g_assert_true (copy->batch == dst);
+
+  gst_buffer_unref (a);         /* the copy does not depend on it */
+  g_assert_cmpuint (copy->source_id, ==, 101);
+  g_assert_cmpint (copy->frame_num, ==, 43);
+  g_assert_cmpuint (ml_frame_meta_get_num_objects (copy), ==, 3);
+  g_assert_true (ml_frame_meta_get_object (copy, 1)->parent ==
+      ml_frame_meta_get_object (copy, 0));
+  g_assert_true (ml_frame_meta_get_object (copy, 2)->frame == copy);
+  g_assert_cmpstr (ml_object_meta_get_classification
+      (ml_frame_meta_get_object (copy, 2), 0)->label, ==, "red");
+  g_assert_cmpuint (ml_frame_meta_get_num_classifications (copy), ==, 1);
+
+  g_assert_null (ml_batch_meta_copy_frame (dst, copy));         /* full */
+  g_assert_cmpuint (ml_batch_meta_get_num_frames (dst), ==, 1);
+  gst_buffer_unref (b);
+}
+
 static void
 test_classifications (void)
 {
@@ -272,7 +322,9 @@ main (int argc, char **argv)
   g_test_add_func ("/meta/batch-full", test_batch_full);
   g_test_add_func ("/meta/remove", test_remove);
   g_test_add_func ("/meta/copy-is-deep", test_copy_is_deep);
+  g_test_add_func ("/meta/copy-frame", test_copy_frame);
   g_test_add_func ("/meta/pool-reuse", test_pool_reuse);
+  g_test_add_func ("/meta/long-label", test_long_label);
   g_test_add_func ("/meta/classifications", test_classifications);
   g_test_add_func ("/meta/threads", test_threads);
 

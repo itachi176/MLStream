@@ -3,6 +3,9 @@
  * mlinfer's own; the backend and the task read theirs from the same file
  * (kept in `kf`): see mlinferbackend.h and mlinfertask.h.
  *
+ * The notes on the right are not part of the file: a comment needs a line of
+ * its own. A malformed value is an error (mlconfig-private.h).
+ *
  *   [model]
  *   backend=coreml                               ; registered backend
  *   model-location=../models/yolov8n.mlpackage   ; relative to this file
@@ -26,7 +29,8 @@
  *   input-object-min-height=32
  *   secondary-reinfer-interval=15                ; tracked objects: reuse
  *                                                ; results for N frames
- *                                                ; (classifier, 0 = always)
+ *                                                ; (classifier, ctc;
+ *                                                ; 0 = always)
  *   [parser] / [detector] / [classifier]         ; read by the task
  */
 #ifndef __ML_INFER_CONFIG_H__

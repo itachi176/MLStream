@@ -479,8 +479,10 @@ Main properties (`gst-inspect-1.0 <element>` lists all of them):
 | `mlosd` | `display-bbox`, `display-text`, `display-fps` | true, true, false | what to draw |
 | | `border-width`, `text-size` | 2, 12 | |
 
-Sources keep their tile: source `k` is always tile `k`, and a stream that
-ends leaves a black tile.
+Sources keep their tile: source `k` is always tile `k`. A source slower than
+the others keeps its last frame, boxes included, until its next one. A stream
+that ends, or a camera that is lost, leaves a black tile after half a second
+(three frame intervals for sources below 6 fps).
 
 `mltracker` goes right after `mlinfer`. Tracked objects get
 `object_id` (counting from 1 per source), a smoothed `rect` (the detector's
@@ -522,14 +524,18 @@ kind of model is a new class, not a change to `mlinfer`:
 ```ini
 # configs/yolov8n.ini (paths relative to this file)
 [model]
-backend=coreml             ; default
+backend=coreml
 model-location=../models/yolov8n.mlpackage
-labels-file=../models/coco.txt   ; optional: else the model's labels
-compute-units=all          ; coreml: all | ane | gpu | cpu
+# optional: else the model's labels
+labels-file=../models/coco.txt
+# coreml: all | ane | gpu | cpu
+compute-units=all
 
 [preprocess]
-scaling=letterbox          ; letterbox | stretch
-scaler=metal               ; metal (GPU) | vt (hardware scaler, primary only)
+# letterbox | stretch
+scaling=letterbox
+# metal (GPU) | vt (hardware scaler, primary only)
+scaler=metal
 pad-value=114
 
 [inference]
@@ -539,14 +545,20 @@ interval=0
 unique-id=1
 
 [parser]
-name=yolo                  ; Ultralytics YOLOv8/v11 raw head
+# Ultralytics YOLOv8/v11 raw head
+name=yolo
 
 [detector]
 threshold=0.25
 nms-iou=0.45
 max-detections=300
-# filter-classes=0;2       ; keep only these classes
+# keep only these classes
+# filter-classes=0;2
 ```
+
+Comments need a line of their own: after a value they are part of it. A
+value that cannot be read (`threshold=0,3`, `scaling=letterbox ; note`) is an
+error at start, with the file and the key.
 
 ### Secondary models (classifiers on objects)
 
@@ -563,16 +575,20 @@ model-location=../models/yolov8n-cls.mlpackage
 network-type=classifier
 process-mode=secondary
 unique-id=2
-operate-on-gie-id=1           ; objects of the detector (unique-id 1)
-operate-on-class-ids=2;3;5;7  ; car, motorcycle, bus, truck
+# objects of the detector (unique-id 1): car, motorcycle, bus, truck
+operate-on-gie-id=1
+operate-on-class-ids=2;3;5;7
 input-object-min-width=40
 input-object-min-height=40
-secondary-reinfer-interval=15 ; tracked objects: reuse the result 15 frames
+# tracked objects: reuse the result for 15 frames
+secondary-reinfer-interval=15
 
 [classifier]
 threshold=0.3
-top-k=1                       ; > 1: several labels per object
-activation=none               ; none | softmax | sigmoid (raw logits)
+# > 1: several labels per object
+top-k=1
+# none | softmax | sigmoid (raw logits)
+activation=none
 ```
 
 ```sh
@@ -592,8 +608,8 @@ coordinates. In `mlstream-app`, add a `[secondary-gie0]` group with the
 config file; in Python, `Pipeline(..., tracker=True, secondary=[...])`.
 
 With `mltracker` before it, `secondary-reinfer-interval` makes a classifier
-cost per new object instead of per object per frame. 8 streams, YOLOv8n +
-tracker + YOLOv8n-cls on vehicles (M5):
+(or text recognition, `ctc`) cost per new object instead of per object per
+frame. 8 streams, YOLOv8n + tracker + YOLOv8n-cls on vehicles (M5):
 
 | | Total frames/s |
 |---|---|
@@ -660,8 +676,8 @@ Both models run entirely on the Neural Engine (det 960x544 ~2.9 ms, rec
 ~0.7 ms per line); 8 streams of 720p with three lines each: 280 frames/s.
 The English model knows 436 characters (letters, digits, symbols);
 `export_ppocr.sh ch` exports the Chinese + English + Japanese one (18383).
-Neither reads Vietnamese diacritics. Boxes are axis-aligned (rotated text
-gets its bounding box).
+Neither reads Vietnamese diacritics. Boxes are axis-aligned: slanted text
+gets its bounding box, and is read up to about 30 degrees.
 
 ### Extending: parsers, tasks, backends
 
@@ -748,7 +764,8 @@ or `tools/bench_pipeline.sh`.
 
 The camera is unreachable and `mlurisrcbin` is retrying; the
 `ml-source-reconnect` bus message (or `Pipeline.on_reconnect`) reports each
-attempt. Try `rtsp-protocols=tcp` for cameras behind NAT or firewalls.
+attempt. Try `rtsp-protocols=tcp` for cameras behind NAT or firewalls:
+otherwise each connection first waits half of `data-timeout` for UDP.
 
 **Messages like `Failed to load shared library ... referenced by the typelib`
 or `Class ... is implemented in both ... gtk`**

@@ -80,7 +80,8 @@ struct _MLFrameMeta {
   guint pad_index;
   /* Application-level source/camera id. */
   guint source_id;
-  /* Running frame number for this source. */
+  /* Running frame number for this source. After mltiler the same frame can
+   * come again (same frame_num and pts): the source had no newer one. */
   gint64 frame_num;
   GstClockTime pts;
 
@@ -134,6 +135,10 @@ gboolean ml_batch_meta_add_frame (MLBatchMeta *batch, MLFrameMeta *frame);
 void ml_batch_meta_remove_frame (MLBatchMeta *batch, MLFrameMeta *frame);
 /* Return an acquired frame that was never added. */
 void ml_batch_meta_release_frame (MLFrameMeta *frame);
+/* Append a deep copy of a frame (of any batch), with its objects and
+ * classifications. Returns the copy, NULL if the batch is full. */
+MLFrameMeta *ml_batch_meta_copy_frame (MLBatchMeta *batch,
+    const MLFrameMeta *frame);
 
 guint ml_batch_meta_get_num_frames (const MLBatchMeta *batch);
 MLFrameMeta *ml_batch_meta_get_frame (const MLBatchMeta *batch, guint index);

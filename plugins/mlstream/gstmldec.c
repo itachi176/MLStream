@@ -158,6 +158,14 @@ ensure_output_state (GstMLDec *self, CVPixelBufferRef pixbuf)
   return gst_video_decoder_negotiate (dec);
 }
 
+/* The session is unusable for good (e.g. the decoder service restarted). */
+static gboolean
+is_session_error (OSStatus status)
+{
+  return status == kVTInvalidSessionErr ||
+      status == kVTVideoDecoderMalfunctionErr;
+}
+
 static void
 merge_flow (GstFlowReturn *ret, GstFlowReturn r)
 {
@@ -217,7 +225,9 @@ drain_output_queue (GstMLDec *self, gboolean force)
     }
 
     if (!out->pixbuf) {
-      if (out->status != noErr) {
+      if (is_session_error (out->status)) {
+        self->session_lost = TRUE;
+      } else if (out->status != noErr) {
         GstFlowReturn err = GST_FLOW_OK;
         GST_VIDEO_DECODER_ERROR (dec, 1, STREAM, DECODE, (NULL),
             ("VideoToolbox decode error %d", (gint) out->status), err);
@@ -365,6 +375,23 @@ choose_output_format (GstMLDec *self)
   return fmt;
 }
 
+static gboolean create_session (GstMLDec * self);
+
+/* Replace a lost session (session_lost), same format. */
+static gboolean
+recreate_session (GstMLDec *self)
+{
+  CMVideoFormatDescriptionRef desc = self->input_state ?
+      create_format_description (self, self->input_state->caps) : NULL;
+
+  if (!desc)
+    return FALSE;
+  destroy_session (self);
+  self->format_desc = desc;
+  GST_WARNING_OBJECT (self, "VideoToolbox session lost: new one");
+  return create_session (self);
+}
+
 static gboolean
 create_session (GstMLDec *self)
 {
@@ -445,6 +472,18 @@ gst_ml_dec_set_format (GstVideoDecoder *dec, GstVideoCodecState *state)
     self->reorder_depth = depth >= 0 ? (guint) depth : FALLBACK_REORDER_DEPTH;
     GST_INFO_OBJECT (self, "reorder depth %u%s", self->reorder_depth,
         depth >= 0 ? "" : " (fallback)");
+    /* Tell the pipeline how long frames are held back, or the mux and
+     * sync'ed sinks take them for late. */
+    {
+      gint fps_n = 0, fps_d = 1;
+      GstClockTime dur = 40 * GST_MSECOND;      /* rate unknown: 25 fps */
+      if (gst_structure_get_fraction (st, "framerate", &fps_n, &fps_d) &&
+          fps_n > 0 && fps_d > 0)
+        dur = CLAMP (gst_util_uint64_scale_int (GST_SECOND, fps_d, fps_n),
+            10 * GST_MSECOND, 200 * GST_MSECOND);
+      gst_video_decoder_set_latency (dec, self->reorder_depth * dur,
+          self->reorder_depth * dur);
+    }
   }
   fmt = choose_output_format (self);
 
@@ -462,6 +501,7 @@ gst_ml_dec_set_format (GstVideoDecoder *dec, GstVideoCodecState *state)
     destroy_session (self);
     self->format_desc = desc;
     self->out_format = fmt;
+    self->session_lost = FALSE;
     if (!create_session (self))
       return FALSE;
   }
@@ -482,6 +522,23 @@ gst_ml_dec_handle_frame (GstVideoDecoder *dec, GstVideoCodecFrame *frame)
   size_t size;
   OSStatus status;
   VTDecodeInfoFlags info_flags = 0;
+  gboolean retried = FALSE;
+
+again:
+  if (self->session_lost) {
+    /* a new session has to start at a keyframe */
+    if (!GST_VIDEO_CODEC_FRAME_IS_SYNC_POINT (frame)) {
+      gst_video_decoder_request_sync_point (dec, frame, 0);
+      gst_video_decoder_drop_frame (dec, frame);
+      return GST_FLOW_OK;
+    }
+    drain_output_queue (self, TRUE);
+    if (!recreate_session (self)) {
+      gst_video_decoder_drop_frame (dec, frame);
+      return GST_FLOW_ERROR;
+    }
+    self->session_lost = FALSE;
+  }
 
   if (!self->session) {
     gst_video_decoder_drop_frame (dec, frame);
@@ -517,7 +574,18 @@ gst_ml_dec_handle_frame (GstVideoDecoder *dec, GstVideoCodecFrame *frame)
     CFRelease (sample);
   if (block)
     CFRelease (block);
+  sample = NULL;
+  block = NULL;
 
+  if (is_session_error (status)) {
+    self->session_lost = TRUE;
+    if (!retried) {
+      retried = TRUE;
+      goto again;
+    }
+    gst_video_decoder_drop_frame (dec, frame);
+    return GST_FLOW_OK;
+  }
   if (status != noErr) {
     GstFlowReturn ret = GST_FLOW_OK;
     GST_VIDEO_DECODER_ERROR (dec, 1, STREAM, DECODE, (NULL),

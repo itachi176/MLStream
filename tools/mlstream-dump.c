@@ -17,12 +17,32 @@
 #include <gst/gst.h>
 #include <mlstream/mlbatchmeta.h>
 
+/* Labels are free text (OCR results above all): quote them for JSON. */
+static void
+append_json_string (GString *line, const gchar *s)
+{
+  gchar *utf8 = g_utf8_make_valid (s, -1);
+
+  g_string_append_c (line, '"');
+  for (const gchar *p = utf8; *p; p++) {
+    if (*p == '"' || *p == '\\')
+      g_string_append_printf (line, "\\%c", *p);
+    else if ((guchar) *p < 0x20)
+      g_string_append_printf (line, "\\u%04x", *p);
+    else
+      g_string_append_c (line, *p);
+  }
+  g_string_append_c (line, '"');
+  g_free (utf8);
+}
+
 static void
 append_cls (GString *line, const MLClassification *c, gboolean first)
 {
-  g_string_append_printf (line, "%s{\"gie\":%d,\"class\":%d,\"label\":\"%s\","
-      "\"conf\":%.3f}", first ? "" : ",", c->unique_component_id, c->class_id,
-      c->label, c->confidence);
+  g_string_append_printf (line, "%s{\"gie\":%d,\"class\":%d,\"label\":",
+      first ? "" : ",", c->unique_component_id, c->class_id);
+  append_json_string (line, c->label);
+  g_string_append_printf (line, ",\"conf\":%.3f}", c->confidence);
 }
 
 int
@@ -76,10 +96,12 @@ main (int argc, char **argv)
       for (guint k = 0; k < ml_frame_meta_get_num_objects (f); k++) {
         MLObjectMeta *o = ml_frame_meta_get_object (f, k);
         guint64 cnt;
-        g_string_append_printf (line, "%s{\"class\":%d,\"label\":\"%s\","
-            "\"conf\":%.3f,\"box\":[%.1f,%.1f,%.1f,%.1f]", k ? "," : "",
-            o->class_id, o->label, o->confidence, o->rect.left, o->rect.top,
-            o->rect.width, o->rect.height);
+        g_string_append_printf (line, "%s{\"class\":%d,\"label\":",
+            k ? "," : "", o->class_id);
+        append_json_string (line, o->label);
+        g_string_append_printf (line, ",\"conf\":%.3f,"
+            "\"box\":[%.1f,%.1f,%.1f,%.1f]", o->confidence, o->rect.left,
+            o->rect.top, o->rect.width, o->rect.height);
         if (o->object_id != ML_UNTRACKED_OBJECT_ID)     /* mltracker */
           g_string_append_printf (line, ",\"id\":%" G_GUINT64_FORMAT,
               o->object_id);

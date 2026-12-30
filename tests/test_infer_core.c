@@ -336,6 +336,34 @@ test_db (void)
   ml_detection_list_free (l);
 }
 
+/* A slanted line fills little of an upright box: it is scored and unclipped
+ * with the rectangle along it. */
+static void
+test_db_slanted (void)
+{
+  enum { N = 64 };
+  static gfloat map[N * N];
+  MLDetectorParams p = { 0.6f, 0.0f, FALSE, 0, 0, NULL };
+  MLTensor t = { "map", ML_TENSOR_FLOAT32, 4, {1, 1, N, N},
+    {N * N, N * N, N, 1}, map
+  };
+  MLDetectionList *l = ml_detection_list_new ();
+  const MLDetection *d;
+
+  for (gint y = 0; y < N; y++)
+    for (gint x = 0; x < N; x++)        /* 45 degrees, 5 px high */
+      map[y * N + x] = x >= 10 && x < 50 && ABS (y - x) <= 2 ? 0.9f : 0.02f;
+  g_assert_true (ml_parse_db (&t, 1, NULL, &p, l));
+  g_assert_cmpuint (ml_detection_list_len (l), ==, 1);
+  d = ml_detection_list_get (l, 0);
+  g_assert_cmpfloat (d->confidence, >, 0.8f);
+  /* about 57 x 4 along the line: d = 2.8, seen from the axes * sqrt (2);
+   * the upright 40 x 44 box would grow by 15.7 */
+  g_assert_cmpfloat_with_epsilon (d->rect.left, 10.0f - 4.0f, 0.6f);
+  g_assert_cmpfloat_with_epsilon (d->rect.width, 40.0f + 8.0f, 1.2f);
+  ml_detection_list_free (l);
+}
+
 static void
 test_iou (void)
 {
@@ -356,5 +384,6 @@ main (int argc, char **argv)
   g_test_add_func ("/infer/iou", test_iou);
   g_test_add_func ("/infer/rtdetr", test_rtdetr);
   g_test_add_func ("/infer/db", test_db);
+  g_test_add_func ("/infer/db-slanted", test_db_slanted);
   return g_test_run ();
 }

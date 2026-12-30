@@ -16,9 +16,10 @@
  * process-mode=primary: one input per frame. process-mode=secondary: one
  * input per object chosen by operate-on-gie-id / operate-on-class-ids /
  * input-object-min-width|height; crops go to the backend in batches of up to
- * CROP_BATCH. For classifiers, results of tracked objects are reused for
- * secondary-reinfer-interval frames (and on batches skipped by interval),
- * so a classifier costs per new object, not per object per frame.
+ * CROP_BATCH. For classifiers and text recognition (ctc), results of tracked
+ * objects are reused for secondary-reinfer-interval frames (and on batches
+ * skipped by interval), so they cost per new object, not per object per
+ * frame.
  *
  * Preprocess: the input region is letterboxed (or stretched) into a pooled
  * image of the model's input size, either on the GPU (scaler=metal,
@@ -61,7 +62,15 @@ static GstStaticPadTemplate src_template = GST_STATIC_PAD_TEMPLATE ("src",
 
 G_DEFINE_TYPE (GstMLInfer, gst_ml_infer, GST_TYPE_BASE_TRANSFORM);
 
-/* ---- result cache (secondary classifiers) ------------------------------- */
+/* ---- result cache (secondary classifiers, text recognition) ------------- */
+
+/* Tasks whose whole result is MLClassifications on the object. */
+static gboolean
+task_is_cacheable (MLInferTask *task)
+{
+  return g_type_is_a (G_OBJECT_TYPE (task), ML_TYPE_CLASSIFIER_TASK) ||
+      g_type_is_a (G_OBJECT_TYPE (task), ML_TYPE_CTC_TASK);
+}
 
 typedef struct {
   guint source_id;
@@ -233,13 +242,12 @@ gst_ml_infer_start (GstBaseTransform *trans)
         (self->backend));
   }
 
-  /* results cache: classifiers on tracked objects */
+  /* results cache: classifiers and text recognition on tracked objects */
   self->use_cache = self->config.process_mode == ML_PROCESS_SECONDARY &&
-      self->config.reinfer_interval > 0 &&
-      g_type_is_a (G_OBJECT_TYPE (self->task), ML_TYPE_CLASSIFIER_TASK);
+      self->config.reinfer_interval > 0 && task_is_cacheable (self->task);
   if (self->config.reinfer_interval > 0 && !self->use_cache)
     GST_WARNING_OBJECT (self, "secondary-reinfer-interval only applies to "
-        "secondary classifiers: ignored");
+        "secondary classifier and ctc models: ignored");
 
   /* Model input images: the model's size and pixel format. Core ML takes
    * BGRA for RGB image inputs and converts itself. */

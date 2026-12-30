@@ -102,25 +102,31 @@ add_center_object (GstPad *pad, GstPadProbeInfo *info, gpointer data)
   return GST_PAD_PROBE_OK;
 }
 
-/* sources: frames per source (0 = unused). Runs to EOS, keeps last sample. */
+typedef void (*SampleFunc) (GstSample *s, guint index);
+
+/* frames: per source, at fps[i] (NULL: all 30). Runs to EOS, shows every
+ * sample to `each` (or NULL) and keeps the last one. */
 static void
-run (guint n_src, const guint *frames, const gchar *mux_extra,
-    const gchar *tiler_props, gboolean add_objects, Result *res)
+run_full (guint n_src, const guint *frames, const guint *fps,
+    const gchar *mux_props, const gchar *mux_extra, const gchar *tiler_props,
+    gboolean add_objects, SampleFunc each, Result *res)
 {
   GString *d = g_string_new (NULL);
   GError *err = NULL;
   GstElement *pipe, *sink;
 
   memset (res, 0, sizeof (*res));
-  g_string_append_printf (d, "mlstreammux name=m width=%u height=%u ! %s "
+  g_string_append_printf (d, "mlstreammux name=m width=%u height=%u %s ! %s "
       "mltiler name=t width=%u height=%u %s ! appsink name=sink sync=false ",
-      SRC_W, SRC_H, mux_extra ? mux_extra : "", OUT_W, OUT_H, tiler_props);
+      SRC_W, SRC_H, mux_props, mux_extra ? mux_extra : "", OUT_W, OUT_H,
+      tiler_props);
   for (guint i = 0; i < n_src; i++) {
     const RGB *c = &palette[i];
     g_string_append_printf (d, " videotestsrc num-buffers=%u "
         "pattern=solid-color foreground-color=0xff%02x%02x%02x ! "
-        "video/x-raw,format=NV12,width=%u,height=%u,framerate=30/1 ! "
-        "mlupload ! m.sink_%u", frames[i], c->r, c->g, c->b, SRC_W, SRC_H, i);
+        "video/x-raw,format=NV12,width=%u,height=%u,framerate=%u/1 ! "
+        "mlupload ! m.sink_%u", frames[i], c->r, c->g, c->b, SRC_W, SRC_H,
+        fps ? fps[i] : 30, i);
   }
 
   pipe = gst_parse_launch (d->str, &err);
@@ -147,6 +153,8 @@ run (guint n_src, const guint *frames, const gchar *mux_extra,
     g_assert_nonnull (pb);
     g_assert_cmpuint (CVPixelBufferGetWidth (pb), ==, OUT_W);
     g_assert_cmpuint (CVPixelBufferGetHeight (pb), ==, OUT_H);
+    if (each)
+      each (s, res->frames);
     if (res->sample)
       gst_sample_unref (res->sample);
     res->sample = s;
@@ -159,6 +167,14 @@ run (guint n_src, const guint *frames, const gchar *mux_extra,
   gst_object_unref (sink);
   gst_object_unref (pipe);
   g_string_free (d, TRUE);
+}
+
+static void
+run (guint n_src, const guint *frames, const gchar *mux_extra,
+    const gchar *tiler_props, gboolean add_objects, Result *res)
+{
+  run_full (n_src, frames, NULL, "", mux_extra, tiler_props, add_objects,
+      NULL, res);
 }
 
 static const guint five[8] = { 5, 5, 5, 5, 5, 5, 5, 5 };
@@ -222,6 +238,78 @@ test_eos_black_tile (void)
   assert_color (r.sample, x, y, palette[1], "live source 1");
   tile_center (2, 1, 3, &x, &y);
   assert_color (r.sample, x, y, palette[2], "live source 2");
+  result_clear (&r);
+}
+
+/* ---- a source missing from a batch keeps its last frame ------------------ */
+
+/* Every tile shows its source, with the object add_center_object() put on
+ * its last frame still in place. */
+static void
+assert_all_tiles (GstSample *s, guint rows, guint cols)
+{
+  MLBatchMeta *b = ml_buffer_get_batch_meta (gst_sample_get_buffer (s));
+  guint seen = 0;
+
+  g_assert_cmpuint (ml_batch_meta_get_num_frames (b), ==, rows * cols);
+  for (guint i = 0; i < rows * cols; i++) {
+    MLFrameMeta *f = ml_batch_meta_get_frame (b, i);
+    MLObjectMeta *o = ml_frame_meta_get_object (f, 0);
+    guint x, y;
+
+    seen |= 1u << f->source_id;
+    tile_center (f->source_id, rows, cols, &x, &y);
+    assert_color (s, x, y, palette[f->source_id], "tile");
+    g_assert_cmpuint (ml_frame_meta_get_num_objects (f), ==, 1);
+    g_assert_cmpint (o->class_id, ==, (gint) f->source_id);
+    g_assert_cmpfloat_with_epsilon (o->rect.left + o->rect.width / 2, x, 1.0f);
+    g_assert_cmpfloat_with_epsilon (o->rect.top + o->rect.height / 2, y, 1.0f);
+  }
+  g_assert_cmpuint (seen, ==, (1u << (rows * cols)) - 1);
+}
+
+/* 30 and 10 fps: source 1 is in every third batch. */
+static void
+check_mixed_rates (GstSample *s, guint index)
+{
+  MLBatchMeta *b = ml_buffer_get_batch_meta (gst_sample_get_buffer (s));
+
+  assert_all_tiles (s, 1, 2);
+  /* a frame drawn again keeps its number */
+  for (guint i = 0; i < 2; i++) {
+    MLFrameMeta *f = ml_batch_meta_get_frame (b, i);
+    g_assert_cmpint (f->frame_num, ==, f->source_id ? index / 3 : index);
+  }
+}
+
+static void
+test_mixed_rates (void)
+{
+  const guint frames[2] = { 30, 10 }, fps[2] = { 30, 10 };
+  Result r;
+
+  run_full (2, frames, fps, "", NULL, "rows=1 columns=2", TRUE,
+      check_mixed_rates, &r);
+  g_assert_cmpuint (r.frames, ==, 30);
+  result_clear (&r);
+}
+
+/* 4 sources, 2 frames per batch: each source is in every other batch. */
+static void
+check_round_robin (GstSample *s, guint index)
+{
+  if (index > 0)
+    assert_all_tiles (s, 2, 2);
+}
+
+static void
+test_small_batches (void)
+{
+  Result r;
+
+  run_full (4, five, NULL, "batch-size=2", NULL, "rows=2 columns=2", TRUE,
+      check_round_robin, &r);
+  g_assert_cmpuint (r.frames, ==, 10);
   result_clear (&r);
 }
 
@@ -317,6 +405,8 @@ main (int argc, char **argv)
   g_test_add_func ("/tiler/grid-2x4", test_grid_2x4);
   g_test_add_func ("/tiler/auto-layout", test_auto_layout);
   g_test_add_func ("/tiler/eos-black-tile", test_eos_black_tile);
+  g_test_add_func ("/tiler/mixed-rates", test_mixed_rates);
+  g_test_add_func ("/tiler/small-batches", test_small_batches);
   g_test_add_func ("/tiler/show-source", test_show_source);
   g_test_add_func ("/tiler/meta-mapping", test_meta_mapping);
   g_test_add_func ("/tiler/bgra-input", test_bgra_input);

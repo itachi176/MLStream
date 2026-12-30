@@ -16,6 +16,7 @@
 #import <Foundation/Foundation.h>
 
 #include "coreml.h"
+#include "mlconfig-private.h"
 
 #include <gst/gst.h>
 
@@ -131,15 +132,14 @@ coreml_load (MLInferBackend *backend, const gchar *model_path, GKeyFile *kf,
     GError **error)
 {
   MLCoreMLBackend *b = (MLCoreMLBackend *) backend;
-  gchar *units = kf ? g_key_file_get_string (kf, "model", "compute-units",
-      NULL) : NULL;
+  gchar *units = cfg_string (kf, "model", "compute-units", NULL);
   MLComputeUnits cu;
 
-  if (units)
-    g_strstrip (units);
   if (!compute_units_from_string (units, &cu)) {
-    g_set_error (error, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
-        "compute-units must be all|ane|gpu|cpu");
+    GError *err = NULL;
+    cfg_bad_value ("model", "compute-units", units, "all, ane, gpu or cpu",
+        &err);
+    g_propagate_error (error, err);
     g_free (units);
     return FALSE;
   }

@@ -22,6 +22,7 @@ static const RGB black = { 0, 0, 0 };
 
 static const MLRect box_a = { 100, 100, 120, 80 };     /* class 2, "car" */
 static const MLRect box_b = { 20, 20, 40, 40 };        /* class 0, "person" */
+static const gchar *label_a = "car";
 
 static GstPadProbeReturn
 add_objects (GstPad *pad, GstPadProbeInfo *info, gpointer data)
@@ -36,7 +37,7 @@ add_objects (GstPad *pad, GstPadProbeInfo *info, gpointer data)
   o->class_id = 2;
   o->confidence = 0.9f;
   o->rect = box_a;
-  ml_object_meta_set_label (o, "car");
+  g_strlcpy (o->label, label_a, ML_MAX_LABEL_SIZE);
   ml_frame_meta_add_object (f, o);
 
   o = ml_batch_meta_acquire_object (b);
@@ -46,6 +47,28 @@ add_objects (GstPad *pad, GstPadProbeInfo *info, gpointer data)
   ml_object_meta_set_label (o, "person");
   ml_frame_meta_add_object (f, o);
   return GST_PAD_PROBE_OK;
+}
+
+/* The surface seen on a pad (last buffer). */
+static GstPadProbeReturn
+note_surface (GstPad *pad, GstPadProbeInfo *info, gpointer data)
+{
+  (void) pad;
+  *(CVPixelBufferRef *) data =
+      ml_buffer_peek_pixel_buffer (GST_PAD_PROBE_INFO_BUFFER (info), 0);
+  return GST_PAD_PROBE_OK;
+}
+
+static void
+add_probe (GstElement *pipe, const gchar *element, const gchar *pad_name,
+    GstPadProbeCallback func, gpointer data)
+{
+  GstElement *e = gst_bin_get_by_name (GST_BIN (pipe), element);
+  GstPad *pad = gst_element_get_static_pad (e, pad_name);
+
+  gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, func, data, NULL);
+  gst_object_unref (pad);
+  gst_object_unref (e);
 }
 
 /* Run 3 black frames through mlosd; return the last sample. */
@@ -59,18 +82,15 @@ render (const gchar *osd_props, gboolean with_objects)
       "video/x-raw(memory:MLPixelBuffer),format=BGRA ! mlosd name=osd %s ! "
       "appsink name=sink sync=false", W, H, W, H, osd_props);
   GstElement *pipe = gst_parse_launch (desc, &err);
-  GstElement *sink, *osd;
+  GstElement *sink;
   GstSample *last = NULL, *s;
+  CVPixelBufferRef in = NULL, out = NULL;
 
   g_assert_no_error (err);
-  if (with_objects) {
-    osd = gst_bin_get_by_name (GST_BIN (pipe), "osd");
-    GstPad *pad = gst_element_get_static_pad (osd, "sink");
-    gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, add_objects, NULL,
-        NULL);
-    gst_object_unref (pad);
-    gst_object_unref (osd);
-  }
+  if (with_objects)
+    add_probe (pipe, "osd", "sink", add_objects, NULL);
+  add_probe (pipe, "osd", "sink", note_surface, &in);
+  add_probe (pipe, "osd", "src", note_surface, &out);
   sink = gst_bin_get_by_name (GST_BIN (pipe), "sink");
   gst_element_set_state (pipe, GST_STATE_PLAYING);
   while ((s = gst_app_sink_try_pull_sample (GST_APP_SINK (sink),
@@ -80,6 +100,7 @@ render (const gchar *osd_props, gboolean with_objects)
     last = s;
   }
   g_assert_nonnull (last);
+  g_assert_true (in == out);    /* nobody else holds it: drawn in place */
   gst_element_set_state (pipe, GST_STATE_NULL);
   gst_object_unref (sink);
   gst_object_unref (pipe);
@@ -177,6 +198,47 @@ test_no_objects_untouched (void)
   gst_sample_unref (s);
 }
 
+/* A tee before mlosd: the other branch keeps the clean picture. */
+static void
+test_shared_surface (void)
+{
+  GError *err = NULL;
+  gchar *desc = g_strdup_printf ("videotestsrc num-buffers=3 pattern=black ! "
+      "video/x-raw,format=NV12,width=%d,height=%d,framerate=30/1 ! mlupload ! "
+      "m.sink_0 mlstreammux name=m width=%d height=%d ! "
+      "video/x-raw(memory:MLPixelBuffer),format=BGRA ! tee name=t "
+      "t. ! queue ! mlosd ! appsink name=drawn sync=false "
+      "t. ! queue ! appsink name=clean sync=false", W, H, W, H);
+  const gchar *names[2] = { "drawn", "clean" };
+  GstElement *pipe = gst_parse_launch (desc, &err), *sinks[2];
+  GstSample *last[2] = { NULL, NULL }, *s;
+  guint x = (guint) box_a.left, y = (guint) (box_a.top + 40);
+
+  g_assert_no_error (err);
+  add_probe (pipe, "t", "sink", add_objects, NULL);
+  for (guint i = 0; i < 2; i++)
+    sinks[i] = gst_bin_get_by_name (GST_BIN (pipe), names[i]);
+  gst_element_set_state (pipe, GST_STATE_PLAYING);
+  for (guint i = 0; i < 2; i++)
+    while ((s = gst_app_sink_try_pull_sample (GST_APP_SINK (sinks[i]),
+                10 * GST_SECOND))) {
+      if (last[i])
+        gst_sample_unref (last[i]);
+      last[i] = s;
+    }
+  expect (last[0], x, y, class2, "edge, drawn branch");
+  expect (last[1], x, y, black, "edge, clean branch");
+  g_assert_false (label_drawn (last[1], &box_b, class0));
+
+  gst_element_set_state (pipe, GST_STATE_NULL);
+  for (guint i = 0; i < 2; i++) {
+    gst_sample_unref (last[i]);
+    gst_object_unref (sinks[i]);
+  }
+  gst_object_unref (pipe);
+  g_free (desc);
+}
+
 /* Count near-white pixels in the top-left corner (the FPS text). */
 static guint
 white_in_corner (GstSample *s)
@@ -205,6 +267,19 @@ test_fps_overlay (void)
   gst_sample_unref (on);
 }
 
+/* Labels come from models and applications: not always valid UTF-8. */
+static void
+test_invalid_label (void)
+{
+  GstSample *s;
+
+  label_a = "caf\xc3";
+  s = render ("", TRUE);
+  g_assert_true (label_drawn (s, &box_a, class2));
+  gst_sample_unref (s);
+  label_a = "car";
+}
+
 int
 main (int argc, char **argv)
 {
@@ -215,6 +290,8 @@ main (int argc, char **argv)
   g_test_add_func ("/osd/text-off", test_text_off);
   g_test_add_func ("/osd/bbox-off", test_bbox_off);
   g_test_add_func ("/osd/no-objects-untouched", test_no_objects_untouched);
+  g_test_add_func ("/osd/shared-surface", test_shared_surface);
+  g_test_add_func ("/osd/invalid-label", test_invalid_label);
   g_test_add_func ("/osd/fps-overlay", test_fps_overlay);
   return g_test_run ();
 }

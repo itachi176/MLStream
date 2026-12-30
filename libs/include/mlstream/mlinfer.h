@@ -123,8 +123,9 @@ gboolean ml_parse_rtdetr (const MLTensor *outputs, guint n_outputs,
     MLDetectionList *out);
 
 /* DBNet text detection (PaddleOCR PP-OCR det): one output, a text
- * probability map [1, 1, H, W]; regions above bin-threshold, scored by
- * their mean probability (>= params->threshold), unclipped: class 0 boxes.
+ * probability map [1, 1, H, W]; regions above bin-threshold, scored by the
+ * mean probability in the (slanted) rectangle around them (>=
+ * params->threshold), unclipped: class 0 boxes, axis-aligned.
  * [parser] keys via params->config: bin-threshold=0.3 unclip-ratio=1.5
  * min-size=3 max-candidates=1000. */
 gboolean ml_parse_db (const MLTensor *outputs, guint n_outputs,

@@ -19,9 +19,9 @@ before 1.0 the API and ABI may change between minor versions.
 - Secondary inference (like a DeepStream SGIE): `process-mode=secondary`
   runs the model on object crops chosen with `operate-on-gie-id`,
   `operate-on-class-ids`, `input-object-min-width/height`; crops batched
-  8 per call; `secondary-reinfer-interval` reuses a classifier's result per
-  tracked object (8 streams: 631 frames/s vs 260 re-classifying every
-  frame)
+  8 per call; `secondary-reinfer-interval` reuses the result (classes,
+  recognised text) per tracked object (8 streams with a classifier: 631
+  frames/s vs 260 re-classifying every frame)
 - Classifier task (`network-type=classifier`): top-k, threshold,
   `activation=none|softmax|sigmoid`; results as `MLClassification` on the
   object (secondary) or the frame (primary), new metadata API
@@ -55,6 +55,8 @@ before 1.0 the API and ABI may change between minor versions.
   their own `[parser]` keys
 - One file per parser / task / backend (`libs/mlstreaminfer/parsers/`,
   `tasks/`, `plugins/mlstream/backends/`)
+- `ml_batch_meta_copy_frame()`: deep copy of a frame into another batch
+- `rtsp-test-server test-audio`: a fake camera with sound
 
 ### Changed
 
@@ -67,6 +69,40 @@ before 1.0 the API and ABI may change between minor versions.
   config files work unchanged; detector throughput unchanged.
 - `process-mode=secondary` needs `scaler=metal` (the default)
 - `tools/export_yolo.sh` writes `coco.txt` only for detectors
+- A value in a model config file that cannot be read is an error at start.
+  It silently became the default: `threshold=0.3 ; note` ran with 0.25, since
+  comments need a line of their own (the examples in the README were wrong)
+- After `mltiler`, the metadata can hold the same frame again (same
+  `frame_num` and `pts`) while its source has no newer one
+
+### Fixed
+
+- RTSP cameras (`mlurisrcbin`):
+  - a camera that is offline at start no longer blocks all the others, nor
+    the end of the pipeline
+  - cameras that take longer to connect get the right timestamps: their
+    frames were dropped as late by displays, and never shared a batch with
+    the others
+  - UDP blocked by a firewall: TCP is tried before `data-timeout` restarts
+    the connection (it never was)
+  - cameras without B-frames that do not say so in their SPS were held back
+    by up to 16 frames, and dropped as late by displays; the delay of streams
+    with B-frames is now part of the latency
+  - while downstream is blocked: no reconnect, no hang or crash when stopping
+  - one error after `reconnect-attempts`, not an endless flood
+  - an application EOS ends pipelines with cameras that also send sound
+- `mldec`: a VideoToolbox session dropped by the system is replaced; the
+  stream stayed frozen until a restart
+- `mlstreammux`: no CPU use when all live sources are silent (it was a full
+  core)
+- `mltiler`: the tiles of sources with a lower frame rate than the others, or
+  left out of a batch, no longer flicker black
+- `mlosd`: no crash on labels that are not valid UTF-8; boxes are no longer
+  drawn on the frames of other branches of a `tee` (e.g. a recording without
+  boxes next to the display)
+- Labels longer than 127 bytes are cut between characters, not inside one
+- `mlstream-dump`: valid JSON for labels with quotes, backslashes or control
+  characters
 
 ## [0.1.0] - 2026-11-30
 

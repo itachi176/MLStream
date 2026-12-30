@@ -31,6 +31,7 @@ detector_configure (MLInferTask *task, GKeyFile *kf, const gchar *path,
     GError **error)
 {
   MLDetectorTask *self = (MLDetectorTask *) task;
+  GError *err = NULL;
 
   g_free (self->parser_name);
   self->parser_name = cfg_string (kf, "parser", "name", "yolo");
@@ -39,20 +40,27 @@ detector_configure (MLInferTask *task, GKeyFile *kf, const gchar *path,
     CFG_ERR ("%s: unknown parser '%s'", path, self->parser_name);
     return FALSE;
   }
-  self->params.threshold = cfg_double (kf, "detector", "threshold", 0.25);
-  self->params.nms_iou = cfg_double (kf, "detector", "nms-iou", 0.45);
+  if (self->parser == ml_parse_db)
+    ml_db_check_config (kf, &err);
+  self->params.threshold =
+      cfg_double (kf, "detector", "threshold", 0.25, &err);
+  self->params.nms_iou = cfg_double (kf, "detector", "nms-iou", 0.45, &err);
   self->params.class_agnostic_nms =
-      cfg_bool (kf, "detector", "class-agnostic-nms", FALSE);
+      cfg_bool (kf, "detector", "class-agnostic-nms", FALSE, &err);
   self->params.max_detections =
-      (guint) MAX (0, cfg_int (kf, "detector", "max-detections", 300));
+      (guint) MAX (0, cfg_int (kf, "detector", "max-detections", 300, &err));
   self->params.num_classes =
-      (guint) MAX (0, cfg_int (kf, "detector", "num-classes", 0));
+      (guint) MAX (0, cfg_int (kf, "detector", "num-classes", 0, &err));
   if (self->params.config)
     g_key_file_unref (self->params.config);
   self->params.config = g_key_file_ref (kf);
   g_free (self->filter_classes);
-  self->filter_classes = g_key_file_get_integer_list (kf, "detector",
-      "filter-classes", &self->n_filter_classes, NULL);
+  self->filter_classes = cfg_int_list (kf, "detector", "filter-classes",
+      &self->n_filter_classes, &err);
+  if (err) {
+    g_propagate_error (error, err);
+    return FALSE;
+  }
   return TRUE;
 }
 

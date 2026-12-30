@@ -102,6 +102,9 @@ link_to_fakesink (GstMLUriSrcBin *self, GstPad *pad)
   GstPad *sinkpad;
 
   g_object_set (sink, "sync", FALSE, "async", FALSE, NULL);
+  /* a sink child would make the pipeline wait for this bin's EOS, which a
+   * discarded stream (audio...) never gets when the application ends us */
+  GST_OBJECT_FLAG_UNSET (sink, GST_ELEMENT_FLAG_SINK);
   add_extra (self, sink);
   sinkpad = gst_element_get_static_pad (sink, "sink");
   gst_pad_link (pad, sinkpad);
@@ -256,6 +259,12 @@ build_source (GstMLUriSrcBin *self)
       if (self->rtsp_protocols)
         gst_util_set_object_arg (G_OBJECT (src), "protocols",
             self->rtsp_protocols);
+      /* rtspsrc retries over TCP when UDP stays silent for its timeout (5 s
+       * by default, like data-timeout): do it well before the watchdog
+       * drops the connection */
+      if (self->data_timeout > 0)
+        g_object_set (src, "timeout",
+            (guint64) self->data_timeout * G_USEC_PER_SEC / 2, NULL);
       g_signal_connect (src, "pad-added", G_CALLBACK (on_rtsp_pad), self);
     }
   } else {
@@ -322,12 +331,27 @@ static void
 request_reconnect (GstMLUriSrcBin *self, const gchar *why)
 {
   g_mutex_lock (&self->lock);
-  if (!self->reconnect_requested && !self->stopping && !self->eos_sent) {
+  if (!self->reconnect_requested && !self->stopping && !self->eos_sent &&
+      !self->gave_up) {
     GST_WARNING_OBJECT (self, "%s: reconnecting %s", why, self->uri);
     self->reconnect_requested = TRUE;
     g_cond_signal (&self->cond);
   }
   g_mutex_unlock (&self->lock);
+}
+
+/* The streaming thread holds the decoder's sink pad while a frame is being
+ * decoded or pushed: downstream is busy, the camera is not dead. */
+static gboolean
+downstream_busy (GstMLUriSrcBin *self)
+{
+  GstPad *pad = gst_element_get_static_pad (self->dec, "sink");
+  gboolean busy = !GST_PAD_STREAM_TRYLOCK (pad);
+
+  if (!busy)
+    GST_PAD_STREAM_UNLOCK (pad);
+  gst_object_unref (pad);
+  return busy;
 }
 
 /* Runs on the watchdog thread. */
@@ -343,6 +367,9 @@ do_reconnect (GstMLUriSrcBin *self)
   g_mutex_unlock (&self->lock);
 
   if (self->reconnect_attempts >= 0 && attempt > self->reconnect_attempts) {
+    g_mutex_lock (&self->lock);
+    self->gave_up = TRUE;       /* one ERROR, then the watchdog rests */
+    g_mutex_unlock (&self->lock);
     GST_ELEMENT_ERROR (self, RESOURCE, READ,
         ("%s: giving up after %d reconnect attempts", self->uri,
             self->reconnect_attempts), (NULL));
@@ -353,6 +380,19 @@ do_reconnect (GstMLUriSrcBin *self)
       gst_message_new_element (GST_OBJECT (self),
           gst_structure_new ("ml-source-reconnect", "uri", G_TYPE_STRING,
               self->uri, "attempt", G_TYPE_INT, attempt, NULL)));
+
+  /* Stopping the source waits for its streaming thread: not while that is
+   * blocked pushing downstream (with the application stopping meanwhile,
+   * both would wait for each other). */
+  g_mutex_lock (&self->lock);
+  while (!self->stopping && !self->eos_sent && downstream_busy (self))
+    g_cond_wait_until (&self->cond, &self->lock,
+        g_get_monotonic_time () + WATCHDOG_PERIOD_US);
+  if (self->stopping || self->eos_sent) {
+    g_mutex_unlock (&self->lock);
+    return;
+  }
+  g_mutex_unlock (&self->lock);
 
   teardown_source (self);
 
@@ -366,6 +406,7 @@ do_reconnect (GstMLUriSrcBin *self)
     return;
   }
   self->reconnect_requested = FALSE;    /* drop requests from the old source */
+  self->need_offset = TRUE;
   self->last_activity = g_get_monotonic_time ();
   g_mutex_unlock (&self->lock);
 
@@ -377,22 +418,15 @@ do_reconnect (GstMLUriSrcBin *self)
    * the pipeline has been running for a while. Give the source its own
    * time base starting now, so its jitterbuffer behaves as in a fresh
    * pipeline (otherwise it hits the NPT stop of finite streams at once and
-   * sends EOS), and shift what leaves the bin by the current running time,
-   * so downstream (mux, sync'ed sinks) sees continuous timestamps instead
-   * of "late" frames. */
+   * sends EOS). dec_sink_probe shifts what leaves the bin to the running
+   * time of the first frame, so downstream (mux, sync'ed sinks) sees
+   * continuous timestamps instead of "late" frames. */
   GstClock *clock = gst_element_get_clock (GST_ELEMENT (self));
   if (clock) {
     GstClockTime now = gst_clock_get_time (clock);
-    GstClockTime base = gst_element_get_base_time (GST_ELEMENT (self));
-    GstPad *srcpad = gst_element_get_static_pad (GST_ELEMENT (self), "src");
 
     gst_element_set_start_time (self->source, GST_CLOCK_TIME_NONE);
     gst_element_set_base_time (self->source, now);
-    if (now > base)
-      gst_pad_set_offset (srcpad, (gint64) (now - base));
-    GST_INFO_OBJECT (self, "new time base, offset %" GST_TIME_FORMAT,
-        GST_TIME_ARGS (now > base ? now - base : 0));
-    gst_object_unref (srcpad);
     gst_object_unref (clock);
   }
   gst_element_sync_state_with_parent (self->source);
@@ -406,6 +440,11 @@ watchdog_thread (gpointer data)
   g_mutex_lock (&self->lock);
   while (!self->stopping) {
     gint64 now = g_get_monotonic_time ();
+    gint64 limit = self->data_timeout * G_TIME_SPAN_SECOND;
+
+    /* the first frame may come only after a try over UDP */
+    if (self->need_offset)
+      limit += limit / 2;
 
     if (self->reconnect_requested) {
       self->reconnect_requested = FALSE;
@@ -415,9 +454,13 @@ watchdog_thread (gpointer data)
       continue;
     }
 
-    if (reconnect_enabled (self) && !self->eos_sent && self->data_timeout > 0 &&
-        GST_STATE (self) == GST_STATE_PLAYING &&
-        now - self->last_activity > self->data_timeout * G_TIME_SPAN_SECOND) {
+    if (reconnect_enabled (self) && !self->eos_sent && !self->gave_up &&
+        self->data_timeout > 0 && GST_STATE (self) == GST_STATE_PLAYING &&
+        now - self->last_activity > limit) {
+      if (downstream_busy (self)) {
+        self->last_activity = now;
+        continue;
+      }
       GST_WARNING_OBJECT (self, "no data for %u s: reconnecting %s",
           self->data_timeout, self->uri);
       self->reconnect_requested = TRUE;
@@ -430,6 +473,41 @@ watchdog_thread (gpointer data)
   return NULL;
 }
 
+/* Timestamps start at 0 with every connection (buffer-mode=none), however
+ * long it took: shift them so the first frame gets the current running time.
+ * Otherwise cameras that connect at different times never share a batch and
+ * sync'ed sinks take every frame for late. Called with the lock. */
+static void
+align_first_frame (GstMLUriSrcBin *self, GstPad *pad, GstBuffer *buf)
+{
+  GstClock *clock = gst_element_get_clock (GST_ELEMENT (self));
+  GstEvent *ev = gst_pad_get_sticky_event (pad, GST_EVENT_SEGMENT, 0);
+  const GstSegment *seg = NULL;
+  GstClockTime rt = GST_CLOCK_TIME_NONE;
+
+  if (ev)
+    gst_event_parse_segment (ev, &seg);
+  if (seg && seg->format == GST_FORMAT_TIME && GST_BUFFER_PTS_IS_VALID (buf))
+    rt = gst_segment_to_running_time (seg, GST_FORMAT_TIME,
+        GST_BUFFER_PTS (buf));
+  if (clock && GST_CLOCK_TIME_IS_VALID (rt)) {
+    GstClockTime now = gst_clock_get_time (clock);
+    GstClockTime base = gst_element_get_base_time (GST_ELEMENT (self));
+    GstPad *srcpad = gst_element_get_static_pad (GST_ELEMENT (self), "src");
+    gint64 offset = now > base + rt ? (gint64) (now - base - rt) : 0;
+
+    gst_pad_set_offset (srcpad, offset);
+    GST_INFO_OBJECT (self, "first frame, offset %" GST_TIME_FORMAT,
+        GST_TIME_ARGS (offset));
+    gst_object_unref (srcpad);
+    self->need_offset = FALSE;
+  }
+  if (ev)
+    gst_event_unref (ev);
+  if (clock)
+    gst_object_unref (clock);
+}
+
 /* Frames reset the watchdog. */
 static GstPadProbeReturn
 dec_sink_probe (GstPad *pad, GstPadProbeInfo *info, gpointer data)
@@ -439,8 +517,35 @@ dec_sink_probe (GstPad *pad, GstPadProbeInfo *info, gpointer data)
   g_mutex_lock (&self->lock);
   self->last_activity = g_get_monotonic_time ();
   self->attempts = 0;
+  if (self->live && self->need_offset)
+    align_first_frame (self, pad, GST_PAD_PROBE_INFO_BUFFER (info));
   g_mutex_unlock (&self->lock);
   return GST_PAD_PROBE_OK;
+}
+
+/* Upstream LATENCY queries fail while a camera is connecting (or gone);
+ * mlstreammux would then wait for it forever and hold back every other
+ * camera. Answer for the live source ourselves. */
+static gboolean
+src_query (GstPad *pad, GstObject *parent, GstQuery *query)
+{
+  GstMLUriSrcBin *self = GST_ML_URI_SRC_BIN (parent);
+
+  /* also before READY, when self->live is not set yet */
+  if (GST_QUERY_TYPE (query) == GST_QUERY_LATENCY && uri_is_live (self->uri)) {
+    GstClockTime min = self->latency * GST_MSECOND, inner_min, inner_max;
+    GstQuery *inner = gst_query_new_latency ();
+    gboolean live;
+
+    if (gst_pad_query_default (pad, parent, inner)) {
+      gst_query_parse_latency (inner, &live, &inner_min, &inner_max);
+      min = MAX (min, inner_min);
+    }
+    gst_query_unref (inner);
+    gst_query_set_latency (query, TRUE, min, GST_CLOCK_TIME_NONE);
+    return TRUE;
+  }
+  return gst_pad_query_default (pad, parent, query);
 }
 
 /* EOS of a live stream means reconnect. It is let through the decoder
@@ -557,6 +662,8 @@ gst_ml_uri_src_bin_change_state (GstElement *element, GstStateChange t)
     self->stopping = FALSE;
     self->eos_sent = FALSE;
     self->reconnect_requested = FALSE;
+    self->gave_up = FALSE;
+    self->need_offset = self->live;
     self->last_activity = g_get_monotonic_time ();
     if (!build_source (self))
       return GST_STATE_CHANGE_FAILURE;
@@ -749,6 +856,7 @@ gst_ml_uri_src_bin_init (GstMLUriSrcBin *self)
   ghost = gst_ghost_pad_new_from_template ("src", decsrc,
       gst_element_class_get_pad_template (GST_ELEMENT_GET_CLASS (self),
           "src"));
+  gst_pad_set_query_function (ghost, src_query);
   gst_element_add_pad (GST_ELEMENT (self), ghost);
   gst_object_unref (decsrc);
 }
