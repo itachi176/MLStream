@@ -320,8 +320,8 @@ gst_ml_tracker_class_init (GstMLTrackerClass *klass)
           d.min_hits, flags));
   g_object_class_install_property (gobject_class, PROP_CLASS_AGNOSTIC,
       g_param_spec_boolean ("class-agnostic", "Class agnostic",
-          "Match detections to tracks of any class", d.class_agnostic,
-          flags));
+          "Match detections to tracks of any class of the same model",
+          d.class_agnostic, flags));
 
   gst_element_class_add_static_pad_template (element_class, &sink_template);
   gst_element_class_add_static_pad_template (element_class, &src_template);

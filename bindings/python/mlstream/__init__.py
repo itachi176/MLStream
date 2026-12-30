@@ -13,11 +13,12 @@ Gst and GLib are re-exported, already initialised with the plugin loaded.
 
 from ._gst import GLib, Gst
 from . import meta
-from .meta import BatchMeta, FrameMeta, ObjectMeta, batch_meta
+from .meta import (BatchMeta, FrameMeta, ObjectMeta, batch_meta,
+                   hide_passwords)
 from .pipeline import Pipeline, PipelineError, run_in_thread
 
 __version__ = "0.1.0"
 
 __all__ = ["Gst", "GLib", "meta", "batch_meta", "BatchMeta", "FrameMeta",
-           "ObjectMeta", "Pipeline", "PipelineError", "run_in_thread",
-           "__version__"]
+           "ObjectMeta", "Pipeline", "PipelineError", "hide_passwords",
+           "run_in_thread", "__version__"]

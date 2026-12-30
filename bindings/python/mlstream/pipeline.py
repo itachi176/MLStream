@@ -19,9 +19,13 @@ Builds, with the MLStream elements:
       -> display] or fakesink
 
 `pipeline.describe()` returns the gst-launch description, so the same graph
-can be reproduced or extended by hand.
+can be reproduced or extended by hand (with the passwords in the URIs, as in
+`pipeline.uris`; callbacks and messages get the URIs without them).
+
+An exception in a callback stops the pipeline, and run() raises it.
 """
 
+import ctypes as C
 import signal
 import sys
 import threading
@@ -34,6 +38,13 @@ from . import meta
 
 class PipelineError(RuntimeError):
     pass
+
+
+# Python's own handler of a signal, which GLib does not put back
+_getsig = C.pythonapi.PyOS_getsig
+_getsig.restype, _getsig.argtypes = C.c_void_p, [C.c_int]
+_setsig = C.pythonapi.PyOS_setsig
+_setsig.restype, _setsig.argtypes = C.c_void_p, [C.c_int, C.c_void_p]
 
 
 def _signal_add(signum, cb):
@@ -111,7 +122,8 @@ class Pipeline:
         self._reconnect_cbs = []
         self._pipe = None
         self._loop = None
-        self._error = None
+        self._error = None              # what run() will raise
+        self._shown_uris = []
         self.frames = 0
         self.batches = 0
 
@@ -133,6 +145,12 @@ class Pipeline:
         """fn(uri, attempt) when an RTSP source reconnects."""
         self._reconnect_cbs.append(fn)
         return fn
+
+    def _fail(self, e):
+        """A callback raised e. GObject would print it and go on."""
+        if self._error is None:
+            self._error = e
+        self.stop()
 
     # ---- graph ---------------------------------------------------------------
 
@@ -167,6 +185,8 @@ class Pipeline:
         return desc
 
     def _build(self):
+        self._error = None
+        self._shown_uris = [meta.hide_passwords(u) for u in self.uris]
         try:
             self._pipe = Gst.parse_launch(self.describe())
         except GLib.Error as e:
@@ -181,17 +201,21 @@ class Pipeline:
     def _probe(self, pad, info):
         buf = info.get_buffer()
         batch = meta.batch_meta(buf)
-        if batch is None:
+        if batch is None or self._error is not None:
             return Gst.PadProbeReturn.OK
         self.batches += 1
-        for cb in self._batch_cbs:
-            cb(batch, buf)
-        if self._frame_cbs:
-            for f in batch.frames:
-                d = f.to_dict()
-                d["uri"] = self.uris[f.source_id] if f.source_id < len(self.uris) else None
-                for cb in self._frame_cbs:
-                    cb(d)
+        try:
+            for cb in self._batch_cbs:
+                cb(batch, buf)
+            if self._frame_cbs:
+                for f in batch.frames:
+                    d = f.to_dict()
+                    d["uri"] = (self._shown_uris[f.source_id]
+                                if f.source_id < len(self._shown_uris) else None)
+                    for cb in self._frame_cbs:
+                        cb(d)
+        except BaseException as e:      # sys.exit() too
+            self._fail(e)
         self.frames += len(batch)
         return Gst.PadProbeReturn.OK
 
@@ -201,19 +225,25 @@ class Pipeline:
             self._loop.quit()
         elif t == Gst.MessageType.ERROR:
             err, dbg = msg.parse_error()
-            self._error = PipelineError(f"{msg.src.get_name()}: {err.message}"
-                                        + (f" ({dbg})" if dbg else ""))
+            if self._error is None:
+                self._error = PipelineError(
+                    f"{msg.src.get_name()}: {err.message}"
+                    + (f" ({dbg})" if dbg else ""))
             self._loop.quit()
         elif t == Gst.MessageType.ELEMENT:
             s = msg.get_structure()
             if s and s.get_name() == "ml-source-reconnect":
-                for cb in self._reconnect_cbs:
-                    cb(s.get_string("uri"), s.get_int("attempt")[1])
+                try:
+                    for cb in self._reconnect_cbs:
+                        cb(s.get_string("uri"), s.get_int("attempt")[1])
+                except BaseException as e:
+                    self._fail(e)
 
     # ---- run -----------------------------------------------------------------
 
     def run(self, duration=None):
-        """Play until EOS, error, Ctrl+C or `duration` seconds.
+        """Play until EOS, error, Ctrl+C or `duration` seconds. Raises
+        PipelineError, or the exception of a callback.
 
         With display=True on macOS, video windows need the Cocoa event loop
         on the main thread (like gst-launch's gst_macos_main): run() then
@@ -239,31 +269,34 @@ class Pipeline:
     def _run(self, duration):
         self._build()
         self._loop = GLib.MainLoop()
+        ctrl_c = _getsig(signal.SIGINT)
+        sources = [_signal_add(signal.SIGINT, self._stop_cb)]
         if duration:
-            GLib.timeout_add(int(duration * 1000), self._stop_cb)
-        _signal_add(signal.SIGINT, self._stop_cb)
-        if self._pipe.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
-            self._drain_error()
-            self._pipe.set_state(Gst.State.NULL)
-            raise self._error or PipelineError("cannot start the pipeline")
+            sources.append(GLib.timeout_add(int(duration * 1000), self._stop_cb))
         try:
+            if self._pipe.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
+                self._drain_error()
+                raise self._error or PipelineError("cannot start the pipeline")
             self._loop.run()
         finally:
+            # Nothing may stay for the next run, or take the program's Ctrl+C
+            for s in sources:
+                GLib.source_remove(s)
             self._pipe.set_state(Gst.State.NULL)
             self._pipe.get_bus().remove_signal_watch()
-        if self._error:
+            _setsig(signal.SIGINT, ctrl_c)
+        if self._error is not None:
             raise self._error
         return self
 
     def stop(self):
         """Stop from any thread."""
         if self._loop:
-            GLib.idle_add(self._stop_cb)
+            GLib.idle_add(self._loop.quit)      # this run, never the next one
 
     def _stop_cb(self, *args):
-        if self._loop:
-            self._loop.quit()
-        return False
+        self._loop.quit()
+        return True                     # _run() removes it
 
     def _drain_error(self):
         msg = self._pipe.get_bus().pop_filtered(Gst.MessageType.ERROR)

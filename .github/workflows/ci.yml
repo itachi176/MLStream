@@ -1,0 +1,56 @@
+# Builds MLStream and runs its tests on one of GitHub's Macs.
+#
+# These are virtual machines without a Neural Engine, where video decoding and
+# the GPU are not reliable: valid H.264 has been refused there, or decoded in
+# the wrong colours. The tests that use them (suite "media") therefore only
+# give a warning. Run all of them on a real Mac before a release:
+#
+#   meson test -C build --print-errorlogs
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Homebrew has GStreamer ready to install for this version of macOS only
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_ENV_HINTS: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install GStreamer and the build tools
+        run: brew install meson ninja pkgconf gstreamer pygobject3
+
+      - name: Build
+        run: |
+          meson setup build
+          ninja -C build
+
+      - name: Core tests
+        run: meson test -C build --no-rebuild --print-errorlogs --suite core
+
+      - name: Tests with video and GPU
+        id: media
+        continue-on-error: true
+        run: meson test -C build --no-rebuild --print-errorlogs --suite media
+
+      - name: Report on the tests with video and GPU
+        if: steps.media.outcome == 'failure'
+        run: |
+          echo "::warning title=Tests with video or GPU failed::See the step" \
+            "\"Tests with video and GPU\". It may be this virtual machine:" \
+            "run them on a real Mac."

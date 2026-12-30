@@ -3,6 +3,8 @@
 
 #include <gst/gst.h>
 
+#include "mlclockdrift.h"
+
 G_BEGIN_DECLS
 
 #define GST_TYPE_ML_URI_SRC_BIN (gst_ml_uri_src_bin_get_type ())
@@ -14,6 +16,8 @@ struct _GstMLUriSrcBin {
 
   /* properties (lock) */
   gchar *uri;
+  gchar *shown_uri;             /* the same without the password: for logs
+                                 * and messages, never self->uri */
   guint reconnect_interval;     /* s, 0 = never reconnect */
   gint reconnect_attempts;      /* -1 = forever */
   guint data_timeout;           /* s without frames before reconnecting */
@@ -38,6 +42,13 @@ struct _GstMLUriSrcBin {
   gint64 last_activity;         /* monotonic us: last frame or (re)connect */
   gint attempts;                /* consecutive, reset on data */
   guint reconnects;             /* total, for stats */
+
+  /* live: camera timestamps -> running time (lock) */
+  GstCaps *arrival_ref;         /* marks our arrival time on RTP packets */
+  GstClockTime arrival;         /* last packet given to the decoder: when it
+                                 * came in from the network (clock time) */
+  gint64 offset;                /* of this connection, set on the src pad */
+  MLClockDrift drift;
 };
 
 G_END_DECLS

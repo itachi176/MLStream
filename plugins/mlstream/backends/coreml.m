@@ -10,6 +10,10 @@
  * class labels, which are also the backend's labels; string outputs are
  * skipped.
  *
+ * mlinfer predicts on several threads at once, but an MLModel may only be
+ * used by one thread at a time (Apple's MLModel documentation): each thread
+ * takes one of up to MAX_INSTANCES instances of the model for a prediction.
+ *
  * [model] keys read here: compute-units = all | ane | gpu | cpu.
  */
 #import <CoreML/CoreML.h>
@@ -28,10 +32,23 @@ typedef struct {
   gboolean is_dict;             /* class -> probability dictionary */
 } Output;
 
+/* As fast as one instance shared by all threads for every model measured
+ * (YOLO, DEIM, RT-DETR, classifiers, OCR), on the Neural Engine and the GPU.
+ * More were not faster, with 2 or 3 some models are slower. */
+#define MAX_INSTANCES 4
+
 typedef struct {
   MLInferBackend parent;
-  void *model;                  /* MLModel *, +1 */
-  void *compiled_url;           /* NSURL * of a temp .mlmodelc we own, or NULL */
+  /* model instances (lock) */
+  GMutex lock;
+  GCond cond;                   /* one is idle again */
+  GPtrArray *idle;              /* MLModel *, +1 */
+  guint n_instances;            /* idle, in use or being loaded */
+  guint max_instances;          /* fewer when the last did not load */
+
+  void *model_url;              /* NSURL * all are loaded from, +1 */
+  gboolean compiled_here;       /* it is a temporary .mlmodelc of ours */
+  MLComputeUnits units;
   void *class_index;            /* NSDictionary label -> NSNumber index, +1 */
   gchar *input_name;
   guint width, height;
@@ -45,8 +62,6 @@ typedef struct {
 } MLCoreMLBackendClass;
 
 G_DEFINE_TYPE (MLCoreMLBackend, ml_coreml_backend, ML_TYPE_INFER_BACKEND);
-
-#define MODEL(b) ((__bridge MLModel *) (b)->model)
 
 static void
 set_error (GError **error, const gchar *what, NSError *e)
@@ -127,15 +142,72 @@ labels_from_classifier (MLModel *model, NSDictionary **index)
   return (gchar **) g_ptr_array_free (out, FALSE);
 }
 
+static MLModel *
+load_instance (MLCoreMLBackend *b, NSError **e)
+{
+  MLModelConfiguration *cfg = [MLModelConfiguration new];
+
+  cfg.computeUnits = b->units;
+  return [MLModel modelWithContentsOfURL:(__bridge NSURL *) b->model_url
+                           configuration:cfg
+                                   error:e];
+}
+
+/* An instance for this thread alone, until release_instance (). Others are
+ * loaded (10 to 40 ms each) when the first ones are busy: with one stream
+ * there is never more than one. */
+static MLModel *
+acquire_instance (MLCoreMLBackend *b)
+{
+  MLModel *model = nil;
+
+  g_mutex_lock (&b->lock);
+  while (!model) {
+    if (b->idle->len > 0) {
+      /* the last one used, so the others stay unused if they can */
+      model = CFBridgingRelease (g_ptr_array_steal_index (b->idle,
+              b->idle->len - 1));
+    } else if (b->n_instances < b->max_instances) {
+      NSError *e = nil;
+
+      b->n_instances++;
+      g_mutex_unlock (&b->lock);
+      model = load_instance (b, &e);
+      g_mutex_lock (&b->lock);
+      if (model) {
+        GST_INFO ("instance %u of the model", b->n_instances);
+      } else {
+        /* out of memory? The first one always exists: share those we have */
+        b->n_instances--;
+        b->max_instances = b->n_instances;
+        GST_WARNING ("no further instance of the model, going on with %u: %s",
+            b->n_instances, e.localizedDescription.UTF8String);
+      }
+    } else {
+      g_cond_wait (&b->cond, &b->lock);
+    }
+  }
+  g_mutex_unlock (&b->lock);
+  return model;
+}
+
+static void
+release_instance (MLCoreMLBackend *b, MLModel *model)
+{
+  g_mutex_lock (&b->lock);
+  g_ptr_array_add (b->idle, (void *) CFBridgingRetain (model));
+  g_cond_signal (&b->cond);
+  g_mutex_unlock (&b->lock);
+}
+
 static gboolean
 coreml_load (MLInferBackend *backend, const gchar *model_path, GKeyFile *kf,
     GError **error)
 {
   MLCoreMLBackend *b = (MLCoreMLBackend *) backend;
   gchar *units = cfg_string (kf, "model", "compute-units", NULL);
-  MLComputeUnits cu;
 
-  if (!compute_units_from_string (units, &cu)) {
+  if (!compute_units_from_string (units, &b->units)) {
     GError *err = NULL;
     cfg_bad_value ("model", "compute-units", units, "all, ane, gpu or cpu",
         &err);
@@ -146,35 +218,31 @@ coreml_load (MLInferBackend *backend, const gchar *model_path, GKeyFile *kf,
 
   @autoreleasepool {
     NSURL *url = [NSURL fileURLWithPath:@(model_path)];
-    NSURL *compiled = nil, *load_url = url;
     NSError *e = nil;
     NSDictionary *index = nil;
 
     if (![url.pathExtension isEqualToString:@"mlmodelc"]) {
       gint64 t0 = g_get_monotonic_time ();
-      compiled = [MLModel compileModelAtURL:url error:&e];
-      if (!compiled) {
+      url = [MLModel compileModelAtURL:url error:&e];
+      if (!url) {
         set_error (error, "compile model", e);
         g_free (units);
         return FALSE;
       }
       GST_INFO ("compiled %s in %.2f s", model_path,
           (g_get_monotonic_time () - t0) / 1e6);
-      load_url = compiled;
-      b->compiled_url = (void *) CFBridgingRetain (compiled);
+      b->compiled_here = TRUE;
     }
+    b->model_url = (void *) CFBridgingRetain (url);
 
-    MLModelConfiguration *cfg = [MLModelConfiguration new];
-    cfg.computeUnits = cu;
-    MLModel *model = [MLModel modelWithContentsOfURL:load_url
-                                       configuration:cfg
-                                               error:&e];
+    MLModel *model = load_instance (b, &e);
     if (!model) {
       set_error (error, "load model", e);
       g_free (units);
       return FALSE;
     }
-    b->model = (void *) CFBridgingRetain (model);
+    b->n_instances = 1;
+    release_instance (b, model);
 
     for (NSString *name in model.modelDescription.inputDescriptionsByName) {
       MLFeatureDescription *d =
@@ -328,8 +396,9 @@ coreml_predict (MLInferBackend *backend, const CVPixelBufferRef *inputs,
 
     MLArrayBatchProvider *batch =
         [[MLArrayBatchProvider alloc] initWithFeatureProviderArray:providers];
-    id<MLBatchProvider> results = [MODEL (b) predictionsFromBatch:batch
-                                                            error:&e];
+    MLModel *model = acquire_instance (b);
+    id<MLBatchProvider> results = [model predictionsFromBatch:batch error:&e];
+    release_instance (b, model);        /* the results are ours */
     if (!results) {
       set_error (error, "prediction", e);
       return FALSE;
@@ -397,13 +466,17 @@ coreml_finalize (GObject *obj)
 {
   MLCoreMLBackend *b = (MLCoreMLBackend *) obj;
 
-  if (b->model)
-    CFBridgingRelease (b->model);
+  for (guint i = 0; i < b->idle->len; i++)
+    CFBridgingRelease (b->idle->pdata[i]);
+  g_ptr_array_unref (b->idle);
+  g_mutex_clear (&b->lock);
+  g_cond_clear (&b->cond);
   if (b->class_index)
     CFBridgingRelease (b->class_index);
-  if (b->compiled_url) {
-    NSURL *u = CFBridgingRelease (b->compiled_url);
-    [[NSFileManager defaultManager] removeItemAtURL:u error:nil];
+  if (b->model_url) {
+    NSURL *u = CFBridgingRelease (b->model_url);
+    if (b->compiled_here)
+      [[NSFileManager defaultManager] removeItemAtURL:u error:nil];
   }
   g_free (b->input_name);
   for (guint i = 0; i < b->outputs->len; i++)
@@ -431,6 +504,10 @@ static void
 ml_coreml_backend_init (MLCoreMLBackend *b)
 {
   b->outputs = g_array_new (FALSE, FALSE, sizeof (Output));
+  g_mutex_init (&b->lock);
+  g_cond_init (&b->cond);
+  b->idle = g_ptr_array_new ();
+  b->max_instances = MAX_INSTANCES;
 }
 
 void

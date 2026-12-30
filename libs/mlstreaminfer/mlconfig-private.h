@@ -1,6 +1,7 @@
 /*
- * Readers of model config files (INI, GKeyFile), shared by mlinfer and the
- * built-in backend, tasks and parsers. Not installed.
+ * Readers of config files (INI, GKeyFile), shared by mlinfer, the built-in
+ * backend, tasks and parsers (model config files) and mlstream-app. Not
+ * installed.
  *
  * A missing or empty key gives the default. A value that is there but
  * malformed is an error, never the default: running with another threshold
@@ -66,19 +67,17 @@ cfg_int (GKeyFile *kf, const gchar *g, const gchar *k, gint def,
     GError **error)
 {
   gchar *v = cfg_string (kf, g, k, NULL);
-  gint i = def;
+  gint64 i = def;
 
   if (v) {
-    GError *e = NULL;
-    i = g_key_file_get_integer (kf, g, k, &e);
-    if (e) {
+    /* (GKeyFile's own reader takes "4 000 000" for a 4) */
+    if (!g_ascii_string_to_signed (v, 10, G_MININT, G_MAXINT, &i, NULL)) {
       cfg_bad_value (g, k, v, "a whole number", error);
-      g_error_free (e);
       i = def;
     }
     g_free (v);
   }
-  return i;
+  return (gint) i;
 }
 
 static inline gboolean

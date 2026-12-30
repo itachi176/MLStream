@@ -13,10 +13,10 @@
  *   - every track is predicted one frame ahead (constant-velocity Kalman
  *     filter on centre x/y, width, height);
  *   - with detections: high-score detections are matched to the tracks
- *     (IoU against the predicted box, same class), then low-score ones to the
- *     tracks still unmatched (this keeps tracks through partial occlusion,
- *     when the detector's confidence drops), then new tracks start from the
- *     remaining high-score detections;
+ *     (IoU against the predicted box, same model and class), then low-score
+ *     ones to the tracks still unmatched (this keeps tracks through partial
+ *     occlusion, when the detector's confidence drops), then new tracks
+ *     start from the remaining high-score detections;
  *   - without detections (frame skipped by mlinfer's interval): the active
  *     tracks are reported at their predicted position.
  *
@@ -48,7 +48,7 @@ typedef struct {
   gfloat tentative_match_iou;   /* min IoU, unconfirmed tracks */
   guint max_age;                /* frames a lost track is kept */
   guint min_hits;               /* matches before a track gets its id */
-  gboolean class_agnostic;      /* match across classes */
+  gboolean class_agnostic;      /* match across classes of the same model */
 } MLTrackerParams;
 
 void ml_tracker_params_init (MLTrackerParams *p);
@@ -59,7 +59,7 @@ typedef struct {
   gint class_id;
   /* copied into the track, returned with its predicted objects */
   const gchar *label;
-  gint component_id;
+  gint component_id;            /* model: tracks never change it */
 } MLTrackerDet;
 
 typedef struct {

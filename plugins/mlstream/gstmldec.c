@@ -166,6 +166,16 @@ is_session_error (OSStatus status)
       status == kVTVideoDecoderMalfunctionErr;
 }
 
+/* A frame that will not come out. (gst_video_decoder_drop_frame () counts it
+ * as if it had: decoded frames that wait here for their turn, behind a
+ * B-frame, would get its timestamp instead of their own.) */
+static void
+discard_frame (GstMLDec *self, GstVideoCodecFrame *frame)
+{
+  GST_DEBUG_OBJECT (self, "frame %u lost", frame->system_frame_number);
+  gst_video_decoder_release_frame (GST_VIDEO_DECODER (self), frame);
+}
+
 static void
 merge_flow (GstFlowReturn *ret, GstFlowReturn r)
 {
@@ -233,7 +243,7 @@ drain_output_queue (GstMLDec *self, gboolean force)
             ("VideoToolbox decode error %d", (gint) out->status), err);
         merge_flow (&ret, err);
       }
-      gst_video_decoder_drop_frame (dec, frame);
+      discard_frame (self, frame);
       output_free (out);
       continue;
     }
@@ -526,13 +536,15 @@ gst_ml_dec_handle_frame (GstVideoDecoder *dec, GstVideoCodecFrame *frame)
 
 again:
   if (self->session_lost) {
+    /* What is decoded goes out now, not after the gap. */
+    GstFlowReturn ret = drain_output_queue (self, TRUE);
+
     /* a new session has to start at a keyframe */
-    if (!GST_VIDEO_CODEC_FRAME_IS_SYNC_POINT (frame)) {
+    if (ret != GST_FLOW_OK || !GST_VIDEO_CODEC_FRAME_IS_SYNC_POINT (frame)) {
       gst_video_decoder_request_sync_point (dec, frame, 0);
-      gst_video_decoder_drop_frame (dec, frame);
-      return GST_FLOW_OK;
+      discard_frame (self, frame);
+      return ret;
     }
-    drain_output_queue (self, TRUE);
     if (!recreate_session (self)) {
       gst_video_decoder_drop_frame (dec, frame);
       return GST_FLOW_ERROR;
@@ -583,7 +595,7 @@ again:
       retried = TRUE;
       goto again;
     }
-    gst_video_decoder_drop_frame (dec, frame);
+    discard_frame (self, frame);
     return GST_FLOW_OK;
   }
   if (status != noErr) {
@@ -591,7 +603,7 @@ again:
     GST_VIDEO_DECODER_ERROR (dec, 1, STREAM, DECODE, (NULL),
         ("failed to submit frame %u: %d", frame->system_frame_number,
             (gint) status), ret);
-    gst_video_decoder_drop_frame (dec, frame);
+    discard_frame (self, frame);
     return ret;
   }
 

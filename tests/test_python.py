@@ -4,8 +4,13 @@ Run by meson with PYTHONPATH=bindings/python; exits 77 (skip) when
 PyGObject is not available to this interpreter.
 """
 import os
+import random
+import signal
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -22,6 +27,7 @@ ROOT = Path(os.environ.get("MLSTREAM_ROOT", Path(__file__).parents[1]))
 CONFIG = ROOT / "configs" / "yolov8n.ini"
 MODEL = ROOT / "models" / "yolov8n.mlpackage"
 SAMPLE = ROOT / "samples" / "deepstream" / "sample_720p.mp4"
+RTSP_TEST_SERVER = os.environ.get("RTSP_TEST_SERVER")
 
 
 def make_clip(path, frames=30):
@@ -87,6 +93,119 @@ class Bindings(unittest.TestCase):
         self.assertEqual(objs[0]["box"], [10.0, 20.0, 30.0, 40.0])
         self.assertIsNone(objs[0]["object_id"])
 
+    def test_exception_in_callback(self):
+        """It stops the pipeline and comes out of run(): GObject prints it
+        and goes on, so a broken callback looked like a working one."""
+        for hook in ("on_frame", "on_batch"):
+            with self.subTest(hook):
+                p = mlstream.Pipeline([self.clip], width=320, height=240)
+                calls = []
+
+                def broken(*args):
+                    calls.append(args)
+                    raise KeyError("no such camera")
+
+                getattr(p, hook)(broken)
+                try:            # (assertRaises removes the traceback)
+                    p.run()
+                    self.fail("run() raised nothing")
+                except KeyError as e:
+                    tb = e.__traceback__
+                self.assertEqual(len(calls), 1)
+                # it leads to the line in the callback
+                while tb.tb_next:
+                    tb = tb.tb_next
+                self.assertEqual(tb.tb_frame.f_code.co_name, "broken")
+
+        # sys.exit() in a callback ends the program
+        p = mlstream.Pipeline([self.clip], width=320, height=240)
+        p.on_frame(lambda f: sys.exit(3))
+        with self.assertRaises(SystemExit) as cm:
+            p.run()
+        self.assertEqual(cm.exception.code, 3)
+
+    def test_run_again_after_exception(self):
+        p = mlstream.Pipeline([self.clip], width=320, height=240)
+        seen = []
+
+        @p.on_frame
+        def once(f):
+            seen.append(f)
+            if len(seen) == 1:
+                raise ValueError("first frame")
+
+        with self.assertRaises(ValueError):
+            p.run()
+        p.run()
+        self.assertGreaterEqual(len(seen), 1 + 29)
+
+    def test_run_leaves_nothing_behind(self):
+        """Neither its timer, when it ended before that..."""
+        p = mlstream.Pipeline([self.clip], width=320, height=240)
+        p.run(duration=0.6)
+        frames = p.frames
+        p.sync = True
+        p.run()                         # takes a second
+        self.assertGreaterEqual(p.frames - frames, 29)
+        # ...nor the handler of Ctrl+C
+        with self.assertRaises(KeyboardInterrupt):
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(2)
+
+    def test_ctrl_c_stops_a_run(self):
+        p = mlstream.Pipeline([self.clip], width=320, height=240, sync=True)
+        timer = threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT))
+        timer.start()
+        p.run()
+        timer.join()
+        self.assertLess(p.frames, 25)
+
+    def test_hide_passwords(self):
+        self.assertEqual(
+            mlstream.hide_passwords("rtsp://admin:S3cr3tPw@10.0.0.5/ch1"),
+            "rtsp://admin:***@10.0.0.5/ch1")
+        self.assertEqual(mlstream.hide_passwords("file:///caf\u00e9.mp4"),
+                         "file:///caf\u00e9.mp4")
+
+    @unittest.skipUnless(RTSP_TEST_SERVER, "needs RTSP_TEST_SERVER")
+    def test_camera_with_password(self):
+        """Callbacks get the address without it: they print and send it."""
+        port = random.randrange(20000, 40000)
+        camera = subprocess.Popen(
+            [RTSP_TEST_SERVER, "--port", str(port), "--login",
+             "admin:S3cr3tPw", "test"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try:
+            for line in camera.stdout:
+                if line.startswith("ready"):
+                    break
+            uri = f"rtsp://admin:S3cr3tPw@127.0.0.1:{port}/cam0"
+            shown = f"rtsp://admin:***@127.0.0.1:{port}/cam0"
+            p = mlstream.Pipeline([uri], width=320, height=240, reconnect=1)
+            frames, reconnects = [], []
+
+            @p.on_frame
+            def on_frame(f):
+                frames.append(f)
+                if len(frames) == 10:
+                    camera.kill()
+
+            @p.on_reconnect
+            def on_reconnect(*args):
+                reconnects.append(args)
+                p.stop()
+
+            p.run(duration=20)
+            self.assertGreaterEqual(len(frames), 10)
+            self.assertEqual({f["uri"] for f in frames}, {shown})
+            self.assertEqual(reconnects, [(shown, 1)])
+            self.assertEqual(p.uris, [uri])
+            self.assertIn(uri, p.describe())
+        finally:
+            camera.kill()
+            camera.wait()
+            camera.stdout.close()
+
     def test_bad_source(self):
         with self.assertRaises(FileNotFoundError):
             mlstream.Pipeline(["/nonexistent.mp4"])
@@ -135,9 +254,11 @@ class Bindings(unittest.TestCase):
         # ids are per object, far fewer than tracked detections
         self.assertLess(len(ids), tracked / 5)
 
+    @unittest.skipUnless(MODEL.exists() and SAMPLE.exists(),
+                         "needs models/ and samples/ (see README)")
     def test_secondary_classifier(self):
         cls = CONFIG.parent / "yolov8n_cls.ini"
-        if not (CONFIG.parent.parent / "models" / "yolov8n-cls.mlpackage").exists():
+        if not (ROOT / "models" / "yolov8n-cls.mlpackage").exists():
             self.skipTest("needs tools/export_yolo.sh yolov8n-cls")
         p = mlstream.Pipeline([str(SAMPLE)], config=str(CONFIG), tracker=True,
                               secondary=[str(cls)])
@@ -160,7 +281,7 @@ class Bindings(unittest.TestCase):
         self.assertGreater(classified, 0)
 
     def test_add_classification(self):
-        p = mlstream.Pipeline([str(SAMPLE)])
+        p = mlstream.Pipeline([self.clip])
         seen = []
 
         @p.on_batch

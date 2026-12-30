@@ -357,6 +357,47 @@ test_iou (void)
   g_assert_cmpfloat (ml_rect_iou (&a, &c), ==, 0.0f);
 }
 
+/* Two models in front of the tracker: class 0 of one is a person, of the
+ * other a text. A text found where the person was must not take over the
+ * person's id, not even with class-agnostic. */
+static void
+test_models_apart (void)
+{
+  for (guint agnostic = 0; agnostic < 2; agnostic++) {
+    MLTrackerParams p;
+    MLTrackerCore *c;
+    GArray *out = g_array_new (FALSE, FALSE, sizeof (MLTrackerOut));
+    guint64 person = ML_UNTRACKED_OBJECT_ID, text = ML_UNTRACKED_OBJECT_ID;
+
+    ml_tracker_params_init (&p);
+    p.class_agnostic = agnostic;
+    c = ml_tracker_core_new (&p);
+    for (gint f = 0; f < 30; f++) {
+      MLTrackerDet d[2] = {
+        det (100 + 2 * f, 100, 60, 120, 0.9f, 0),
+        det (102 + 2 * f, 104, 56, 112, 0.95f, 0),
+      };
+      gboolean has_person = f < 10 || f >= 15, has_text = f >= 10;
+
+      d[1].component_id = 3;
+      ml_tracker_core_update (c, 0, has_person ? d : d + 1,
+          has_person + has_text, TRUE, out);
+      if (f == 9)
+        person = id_of (out, 0);
+      if (f == 14)
+        text = id_of (out, 0);
+      if (f >= 15) {
+        g_assert_cmpuint (id_of (out, 0), ==, person);
+        g_assert_cmpuint (id_of (out, 1), ==, text);
+      }
+    }
+    g_assert_cmpuint (person, ==, 1);
+    g_assert_cmpuint (text, ==, 2);
+    g_array_unref (out);
+    ml_tracker_core_free (c);
+  }
+}
+
 int
 main (int argc, char **argv)
 {
@@ -368,6 +409,7 @@ main (int argc, char **argv)
   g_test_add_func ("/tracker/interval-prediction", test_interval_prediction);
   g_test_add_func ("/tracker/low-score-round", test_low_score_round);
   g_test_add_func ("/tracker/classes-and-sources", test_classes_and_sources);
+  g_test_add_func ("/tracker/models-apart", test_models_apart);
   g_test_add_func ("/tracker/many-objects", test_many_objects);
   g_test_add_func ("/tracker/sort-and-iou", test_sort_and_iou);
   return g_test_run ();

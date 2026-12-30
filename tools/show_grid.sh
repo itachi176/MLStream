@@ -102,8 +102,10 @@ else
     uris+=("file://$S/${c%%:*}")
   done
 fi
-for ((i = 0; i < N; i++)); do
-  printf 'src %-2d -> %s\n' "$i" "${uris[i]}" >&2
+for ((i = 0; i < N; i++)); do   # without the password: rtsp://user:***@...
+  printf 'src %-2d -> %s\n' "$i" "$(sed -E -e 's#(://[^/@:]*):[^/]*@#\1:***@#' \
+    -e 's#([?&;_](pass(word|wd)?|pwd|psw|token)=)[^&;?]*#\1***#g' \
+    <<< "${uris[i]}")" >&2
 done
 
 args=(mlstreammux name=m batch-size=$N width=1280 height=720

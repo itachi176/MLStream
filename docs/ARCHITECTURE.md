@@ -39,7 +39,8 @@ src_7 → mldec ─┘
 
 ## Libraries
 
-- `libmlstreammeta`: `mlstream/mlbatchmeta.h`
+- `libmlstreammeta`: `mlstream/mlbatchmeta.h`, `mlstream/mlutil.h`
+  (`ml_hide_passwords()`)
 - `libmlstreammemory`: `mlstream/mlpixelbuffermemory.h`
   (wrap / alloc / pool / GstVideoFormat ↔ OSType)
 
@@ -63,7 +64,8 @@ src_7 → mldec ─┘
 | B | Python bindings (`mlstream.meta`, `mlstream.Pipeline`), install script | done |
 | A | `mlstream-app -c config.ini` (sources, sinks: display/file/RTSP) | done |
 | 9 | `mltracker` (ByteTrack, SORT, IOU; fills `interval` frames) | done |
-| v0.2 | `mlanalytics` (line crossing, ROI, overcrowding), message output (JSON/HTTP/MQTT), AV1 decode, CI | next |
+| CI | build and tests for every pull request (`.github/workflows/ci.yml`) | done |
+| v0.2 | `mlanalytics` (line crossing, ROI, overcrowding), message output (JSON/HTTP/MQTT), AV1 decode | next |
 | v0.3 | demux, more parsers, runtime source add/remove, Swift API | |
 
 ## mldec notes
@@ -232,6 +234,15 @@ in objects created by name from the model config file:
   without copies. Classifier models output a class -> probability
   dictionary: turned into a float32 `[C]` tensor in `classLabels` order,
   which are then the labels; string outputs are skipped.
+  An `MLModel` may only be used by one thread at a time (Apple's
+  documentation; sharing one gave no wrong result in 19,200 concurrent
+  predictions, but nothing promises that), and mlinfer predicts the frames of
+  a batch concurrently: the backend has up to 4 instances of the model,
+  loaded when they are first needed (one stream: 1), and each worker takes
+  one for a prediction. 4 are as fast as sharing one for every model measured
+  (YOLOv8n, YOLOv8n-cls, DEIM-N, RT-DETR-L, PP-OCRv5); with 2, DEIM-N runs at
+  less than half the speed; 8 are no faster and take more memory (RT-DETR-L:
+  1.2 instead of 0.7 GB).
 - **Tasks** (`libmlstreaminfer`, `mlstream/mlinfertask.h`). `detector`:
   parser by name (built-in `yolo` = Ultralytics v8/v11 raw head
   `[1, 4+C, N]`, either axis order), `filter-classes`, mapping to the frame
@@ -297,10 +308,10 @@ in objects created by name from the model config file:
   with the struct in the pool and emptied on reuse, deep copied with the
   buffer. A re-inferred object has its old results from that component
   replaced, not appended.
-- **Config values** (`mlconfig-private.h`): missing or empty = default,
-  malformed = error at start. GKeyFile has no comments after a value, so
-  `threshold=0.3 ; note` is malformed; taking the default instead ran models
-  with other settings than their file said.
+- **Config values** (`mlconfig-private.h`, also used by `mlstream-app`):
+  missing or empty = default, malformed = error at start. GKeyFile has no
+  comments after a value, so `threshold=0.3 ; note` is malformed; taking the
+  default instead ran models with other settings than their file said.
 - **Preprocess**: Metal by default (`[preprocess] scaler=metal`,
   `pad-value=114`), or `scaler=vt` (VTPixelTransfer, black padding,
   primary only).
@@ -375,7 +386,7 @@ Where the time went, and why each change helped:
   Python). The baseline ran scale → predict → parse serially per frame, so
   ANE, CPU and scaler took turns. `dispatch_apply` over the batch overlaps
   them (each worker owns a scaler session and detection list; Core ML
-  prediction is called concurrently, the ANE serialises internally).
+  predictions run concurrently, the ANE serialises internally).
 - With work overlapped, the hardware scaler became the limit (mux and
   mlinfer each scaled every frame, ~1150 scales/s total). Moving mlinfer's
   letterbox to a Metal kernel (`mlpreprocess.m`) leaves the scaler to the
@@ -426,9 +437,38 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
   (`num_reorder_frames` / `max_num_reorder_pics`; 0 for baseline and for
   `pic_order_cnt_type` 2, common in IP cameras; DPB size from the level
   otherwise), and reports that delay as latency.
+- Camera clocks (`mlclockdrift.c`, no GStreamer objects, tested on simulated
+  cameras): with RTP timestamps nothing ties a stream to the pipeline clock.
+  With one that is too slow, frames come later and later, at last by more than
+  the latency. The display reports that upstream (QoS), and the decoder base
+  class drops all of that camera's frames from then on. Of 8 cameras, 4 of
+  them 1 % slow (cameras that count frames of a wrong length), those 4 were
+  gone after 50 s and for good, without any error; of 8 slow ones, 1 to 2 fps
+  of two were left.
+  Every half second the most punctual frame's arrival is compared with its
+  timestamp: late by more than 20 ms, the timestamps move at once; early,
+  they move back at 5 % speed; a jump of more than a second is a clock that
+  was set, and the first frame after it is taken as on time.
+  - The arrival is the time the packet enters the jitterbuffer (a probe
+    stamps it with a `GstReferenceTimestampMeta`, another one takes the last
+    packet's off again before the depayloader). Measured at the decoder, the
+    waiting of a busy pipeline would count as lateness: timestamps would move
+    forward, which allows it to be later still.
+  - Changes only happen with a frame that is displayed after all the earlier
+    ones, so B-frames keep their order.
+  - `buffer-mode=slave` does this in rtspsrc, but per packet and with the
+    jitter of the network, hence `none` (above).
+- Passwords: `self->uri` is never printed, `self->shown_uri` is
+  (`ml_hide_passwords()`). rtspsrc and souphttpsrc put the address into their
+  progress, error and `http-headers` messages (the last one has the login a
+  second time, as a header): the bin rewrites those of its children. Giving
+  rtspsrc `user-id`/`user-pw` instead was rejected: it then tries a wrong
+  password several times per connection, and cameras lock the account.
 - `tools/rtsp-test-server` fakes cameras (live pattern, with or without
-  sound, or files);
-  `tools/rtsp_demo.sh` = the grid demo on 8 RTSP streams.
+  sound, or files) and their faults: a clock that is wrong or set while
+  streaming, no UDP, a password. `tests/test_mlurisrcbin.c` runs eight at
+  once, most of them with a problem. `tools/rtsp_demo.sh` = the grid demo on
+  8 RTSP streams.
 
 ## Python bindings and packaging
 
@@ -436,6 +476,9 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
   PyGObject for GStreamer). Struct layouts are mirrored in ctypes and
   checked against `ml_meta_abi_sizes()` at import. Buffers are reached with
   `hash(Gst.Buffer)` (the C pointer, as pyds does).
+- Callbacks run in GObject closures and pad probes, where PyGObject prints
+  an exception and goes on. `Pipeline` catches it, stops, and `run()` raises
+  it.
 - `Pipeline.run()` with `display=True` on macOS goes through
   `Gst.macos_main_simple()`: video sinks dispatch window work to the main
   thread and need the Cocoa event loop there, otherwise the sink stalls at
@@ -446,11 +489,31 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
   The Python package goes to `<prefix>/lib/mlstream/python` plus a `.pth`
   file for Homebrew's Python (PEP 668 forbids `pip install` there).
 
+## Tests and CI
+
+- `meson test -C build`: a minute, most of it `test_mlurisrcbin` waiting for
+  fake cameras in real time. Suites: `core` (plain computation) and `media`
+  (VideoToolbox, Metal).
+- `.github/workflows/ci.yml` builds and runs both on a GitHub Mac, for pull
+  requests and `main`. Homebrew has GStreamer bottles for macOS 26 only, hence
+  `macos-26`. Those Macs are virtual machines without a Neural Engine, and
+  other projects report valid H.264 being refused or decoded in the wrong
+  colours there: a failure in `media` is a warning, only `core` and the build
+  can fail the run. Run `media` on a real Mac before a release.
+- Memory errors and data races: a build with
+  `-Db_sanitize=address,undefined` or `-Db_sanitize=thread`, and
+  `-Db_lundef=false`.
+
 ## Known limits
 
 - Max 16 frames per batch (GstBuffer memory limit). Hidden behind
   `ml_buffer_peek_pixel_buffer()`; can move to a single batch memory later.
 - `gst_memory_map()` fails on planar formats (NV12/I420/P010) by design.
+- Overload: nothing skips frames when live cameras deliver more than the
+  pipeline can do, they pile up in the jitterbuffers. 8 cameras at 30 fps with
+  RT-DETR-L (91 of 240 frames/s): 39 s behind after a minute, and a synced
+  display, which drops late frames, shows 0.3 fps although 8 to 12 per camera
+  are processed.
 
 ## mltracker notes
 
@@ -460,8 +523,9 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
 - ByteTrack association: high-score detections vs confirmed tracks (active
   and lost), then low-score detections vs the remaining active tracks, then
   high-score detections vs tentative tracks; leftovers start tracks. Greedy
-  matching by IoU against the Kalman-predicted box, per class unless
-  `class-agnostic`.
+  matching by IoU against the Kalman-predicted box, per model
+  (`unique_component_id`) and per class unless `class-agnostic`: class 0 of
+  one model has nothing to do with class 0 of another.
 - `algorithm=sort`: one round, high-score detections vs every track
   (confirmed or tentative) with `match-iou`. `algorithm=iou`: the same
   round without Kalman filter, the track's box is its last detection and

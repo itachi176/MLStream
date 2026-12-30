@@ -381,6 +381,8 @@ test_config_values (void)
         "[classifier] threshold=0.3 ; note: expected a number (a comment"},
     {"classifier", "[classifier]\nthreshold=0,3\n", "expected a number"},
     {"classifier", "[classifier]\ntop-k=two\n", "[classifier] top-k=two"},
+    {"classifier", "[classifier]\ntop-k=1 000\n",
+        "[classifier] top-k=1 000: expected a whole number"},
     {"classifier", "[classifier]\nactivation=none ; or softmax\n",
         "expected none, softmax or sigmoid (a comment"},
     {"ctc", "[ctc]\nuse-space-char=true ; note\n", "expected true or false"},
