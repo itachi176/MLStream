@@ -43,6 +43,16 @@ before 1.0 the API and ABI may change between minor versions.
   PyTorch -> ONNX -> onnxsim -> Core ML, since a direct fp16 export loses
   the decoder's accuracy on the GPU; the script checks the result against
   PyTorch). 8 streams: DEIM-N 416 frames/s (fp32: 202), RT-DETR-L 91
+- Text detection and recognition: PaddleOCR PP-OCRv5 mobile through
+  `tools/export_ppocr.sh` (Paddle -> paddle2onnx -> onnxsim -> Core ML,
+  checked against onnxruntime), parser `db` (DBNet probability map ->
+  boxes, PaddleOCR's DBPostProcess, axis-aligned) and task `ctc` (greedy
+  CTC decoding with the labels file as dictionary, the text as an
+  `MLClassification`); `configs/ppocrv5_det.ini`,
+  `configs/ppocrv5_rec_en.ini`. Both models run entirely on the Neural
+  Engine; 8 x 720p with det + tracker + rec: 280 frames/s
+- `MLDetectorParams.config`: the model config file, so parsers can read
+  their own `[parser]` keys
 - One file per parser / task / backend (`libs/mlstreaminfer/parsers/`,
   `tasks/`, `plugins/mlstream/backends/`)
 

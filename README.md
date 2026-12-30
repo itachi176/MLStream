@@ -516,7 +516,7 @@ kind of model is a new class, not a change to `mlinfer`:
 | Part | Key | Built in | What it does |
 |---|---|---|---|
 | backend | `[model] backend` | `coreml` | runs the model on input images, returns tensors |
-| task | `[inference] network-type` | `detector`, `classifier` | turns the tensors into metadata |
+| task | `[inference] network-type` | `detector`, `classifier`, `ctc` | turns the tensors into metadata |
 | inputs | `[inference] process-mode` | `primary`, `secondary` | whole frame, or each selected object (crop) |
 
 ```ini
@@ -639,6 +639,29 @@ DETR-style models predict each object once (no duplicate boxes, no NMS)
 and are more accurate at the same size (DEIM-N: 43 COCO AP, YOLOv8n: 37),
 but their decoder does not run on the Neural Engine, hence the lower
 throughput here.
+
+### Text: PaddleOCR PP-OCRv5 (detection + recognition)
+
+```sh
+tools/export_ppocr.sh            # en (default) | ch; needs no Paddle install of yours
+gst-launch-1.0 mlurisrcbin uri=file://$PWD/video.mp4 ! m.sink_0 \
+  mlstreammux name=m width=1280 height=720 \
+  ! mlinfer config-file=configs/ppocrv5_det.ini ! mltracker \
+  ! mlinfer config-file=configs/ppocrv5_rec_en.ini \
+  ! mltiler ! mlosd ! mldownload ! videoconvert ! osxvideosink
+```
+
+`ppocrv5_det.ini` (DBNet, parser `db`) finds text lines as objects
+labelled `text`; `ppocrv5_rec_en.ini` (task `ctc`, secondary on them)
+reads each one: the string is the object's classification
+(`text #3 0.91 | EXIT 12 Main St 0.97` on screen,
+`obj.classifications[0]["label"]` in Python, `"cls"` in `mlstream-dump`).
+Both models run entirely on the Neural Engine (det 960x544 ~2.9 ms, rec
+~0.7 ms per line); 8 streams of 720p with three lines each: 280 frames/s.
+The English model knows 436 characters (letters, digits, symbols);
+`export_ppocr.sh ch` exports the Chinese + English + Japanese one (18383).
+Neither reads Vietnamese diacritics. Boxes are axis-aligned (rotated text
+gets its bounding box).
 
 ### Extending: parsers, tasks, backends
 

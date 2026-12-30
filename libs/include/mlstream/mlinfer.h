@@ -74,6 +74,9 @@ typedef struct {
   gboolean class_agnostic_nms;
   guint num_classes;            /* 0 = infer from the tensor */
   guint max_detections;         /* 0 = unlimited */
+  /* The whole model config file, for parser-specific keys (by convention
+   * in [parser]); may be NULL (tests, direct calls). Read-only. */
+  GKeyFile *config;
 } MLDetectorParams;
 
 typedef struct _MLDetectionList MLDetectionList;
@@ -116,6 +119,15 @@ gboolean ml_parse_yolo (const MLTensor *outputs, guint n_outputs,
  * boxes normalised to the model input. One query per object: no NMS
  * unless params->nms_iou > 0. */
 gboolean ml_parse_rtdetr (const MLTensor *outputs, guint n_outputs,
+    const MLNetworkInfo *net, const MLDetectorParams *params,
+    MLDetectionList *out);
+
+/* DBNet text detection (PaddleOCR PP-OCR det): one output, a text
+ * probability map [1, 1, H, W]; regions above bin-threshold, scored by
+ * their mean probability (>= params->threshold), unclipped: class 0 boxes.
+ * [parser] keys via params->config: bin-threshold=0.3 unclip-ratio=1.5
+ * min-size=3 max-candidates=1000. */
+gboolean ml_parse_db (const MLTensor *outputs, guint n_outputs,
     const MLNetworkInfo *net, const MLDetectorParams *params,
     MLDetectionList *out);
 

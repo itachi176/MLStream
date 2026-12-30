@@ -248,6 +248,18 @@ in objects created by name from the model config file:
   checks Core ML against PyTorch on a real image, matching detections by
   class and IoU: DETR selects its queries by top-k, so fp16 may reorder
   them and query-by-query comparison is meaningless.
+- **OCR** (PP-OCRv5): the detector is a DBNet probability map, decoded by
+  parser `db` (binarise, 8-connected regions by flood fill, mean
+  probability in the box, unclip by area * ratio / perimeter per side:
+  PaddleOCR's DBPostProcess for rectangles); `MLDetectorParams.config`
+  lets a parser read its own `[parser]` keys. Recognition is task `ctc`
+  (argmax per step with vDSP, repeats merged, blanks dropped; class k ->
+  line k - 1 of the labels file, the class after the dictionary is the
+  space; text cut at a UTF-8 boundary to fit the label). Export: Paddle ->
+  paddle2onnx -> onnxsim with fixed shapes -> onnx2torch (paddle2onnx's
+  Constant weights turned into initializers) -> Core ML, the BGR
+  normalisation inside the model. Unlike DEIM, both models are convolution
+  and plain attention only: 100% Neural Engine.
 - **Secondary inputs**: objects with `unique_component_id ==
   operate-on-gie-id`, class in `operate-on-class-ids`, at least
   `input-object-min-width/height`, clipped to the frame; the objects present

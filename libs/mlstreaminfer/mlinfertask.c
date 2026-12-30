@@ -60,6 +60,8 @@ ensure_registry (void)
       GSIZE_TO_POINTER (ML_TYPE_DETECTOR_TASK));
   g_hash_table_insert (registry, g_strdup ("classifier"),
       GSIZE_TO_POINTER (ML_TYPE_CLASSIFIER_TASK));
+  g_hash_table_insert (registry, g_strdup ("ctc"),
+      GSIZE_TO_POINTER (ML_TYPE_CTC_TASK));
 }
 
 void

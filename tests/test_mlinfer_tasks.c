@@ -12,6 +12,7 @@
  *   - pipeline, secondary detector: child objects mapped into the crop
  */
 #include <glib/gstdio.h>
+#include <string.h>
 #include <gst/app/gstappsink.h>
 #include <gst/gst.h>
 #include <mlstream/mlbatchmeta.h>
@@ -257,6 +258,88 @@ test_classifier_task (void)
   g_assert_nonnull (err);
   g_clear_error (&err);
   g_object_unref (task);
+
+  g_key_file_unref (kf);
+  gst_buffer_unref (buf);
+}
+
+/* CTC: greedy decoding, repeats merged, blanks dropped, the class after
+ * the dictionary is a space, confidence threshold, UTF-8 safe cut. */
+static void
+test_ctc_task (void)
+{
+  GstBuffer *buf = gst_buffer_new ();
+  MLBatchMeta *b = ml_buffer_add_batch_meta (buf, 1);
+  MLFrameMeta *f = ml_batch_meta_acquire_frame (b);
+  MLObjectMeta *o = ml_batch_meta_acquire_object (b);
+  MLNetworkInfo net = { 0 };
+  const gchar *dict[] = { "a", "b", "c", NULL };
+  /* classes: 0 blank, 1 a, 2 b, 3 c, 4 space; steps: a a _ b ' ' c c _ */
+  const gint seq[8] = { 1, 1, 0, 2, 4, 3, 3, 0 };
+  gfloat probs[8 * 5] = { 0 };
+  MLTensor t = { "out", ML_TENSOR_FLOAT32, 3, {1, 8, 5}, {40, 5, 1}, probs };
+  MLInferTaskInput in = { f, o, &net, 4, dict };
+  GKeyFile *kf = g_key_file_new ();
+  MLInferTask *task = ml_infer_task_new ("ctc", NULL);
+  const MLClassification *c;
+
+  ml_batch_meta_add_frame (b, f);
+  ml_frame_meta_add_object (f, o);
+  for (gint i = 0; i < 8; i++) {
+    for (gint k = 0; k < 5; k++)
+      probs[i * 5 + k] = 0.05f;
+    probs[i * 5 + seq[i]] = 0.8f;
+  }
+  g_assert_true (ml_infer_task_configure (task, kf, "t.ini", NULL));
+  g_assert_true (ml_infer_task_process (task, &t, 1, &in, NULL));
+  g_assert_cmpuint (ml_object_meta_get_num_classifications (o), ==, 1);
+  c = ml_object_meta_get_classification (o, 0);
+  g_assert_cmpstr (c->label, ==, "ab c");
+  g_assert_cmpint (c->unique_component_id, ==, 4);
+  g_assert_cmpfloat_with_epsilon (c->confidence, 0.8f, 1e-6);
+
+  /* under the threshold: nothing */
+  g_key_file_load_from_data (kf, "[ctc]\nthreshold=0.9\n", -1, 0, NULL);
+  ml_object_meta_clear_classifications (o, -1);
+  g_assert_true (ml_infer_task_configure (task, kf, "t.ini", NULL));
+  g_assert_true (ml_infer_task_process (task, &t, 1, &in, NULL));
+  g_assert_cmpuint (ml_object_meta_get_num_classifications (o), ==, 0);
+  g_object_unref (task);
+
+  /* long multi-byte text: cut at a character boundary, valid UTF-8 */
+  {
+    const gchar *wide[] = { "\xe6\x96\x87", NULL };     /* 3-byte char */
+    gfloat p2[60 * 2];
+    MLTensor t2 = { "out", ML_TENSOR_FLOAT32, 3, {1, 60, 2}, {120, 2, 1}, p2 };
+    MLInferTaskInput in2 = { f, NULL, &net, 4, wide };
+    task = ml_infer_task_new ("ctc", NULL);
+    g_key_file_load_from_data (kf, "[ctc]\nthreshold=0\n", -1, 0, NULL);
+    g_assert_true (ml_infer_task_configure (task, kf, "t.ini", NULL));
+    for (gint i = 0; i < 60; i++) {   /* alternate char / blank: 30 chars */
+      p2[i * 2] = i % 2 ? 0.9f : 0.1f;
+      p2[i * 2 + 1] = i % 2 ? 0.1f : 0.9f;
+    }
+    g_assert_true (ml_infer_task_process (task, &t2, 1, &in2, NULL));
+    c = ml_frame_meta_get_classification (f, 0);
+    g_assert_cmpuint (strlen (c->label), ==, 30 * 3);       /* fits */
+    g_assert_true (g_utf8_validate (c->label, -1, NULL));
+    {                                 /* 50 chars = 150 bytes > 127 */
+      gfloat p3[100 * 2];
+      MLTensor t3 = { "out", ML_TENSOR_FLOAT32, 3, {1, 100, 2}, {200, 2, 1},
+        p3
+      };
+      for (gint i = 0; i < 100; i++) {
+        p3[i * 2] = i % 2 ? 0.9f : 0.1f;
+        p3[i * 2 + 1] = i % 2 ? 0.1f : 0.9f;
+      }
+      ml_frame_meta_clear_classifications (f, -1);
+      g_assert_true (ml_infer_task_process (task, &t3, 1, &in2, NULL));
+      c = ml_frame_meta_get_classification (f, 0);
+      g_assert_cmpuint (strlen (c->label), ==, 42 * 3);     /* 126 <= 127 */
+      g_assert_true (g_utf8_validate (c->label, -1, NULL));
+    }
+    g_object_unref (task);
+  }
 
   g_key_file_unref (kf);
   gst_buffer_unref (buf);
@@ -512,6 +595,7 @@ main (int argc, char **argv)
 
   g_test_add_func ("/tasks/factory", test_task_factory);
   g_test_add_func ("/tasks/classifier", test_classifier_task);
+  g_test_add_func ("/tasks/ctc", test_ctc_task);
   g_test_add_func ("/tasks/secondary-classifier", test_secondary_classifier);
   g_test_add_func ("/tasks/primary-classifier", test_primary_classifier);
   g_test_add_func ("/tasks/secondary-detector", test_secondary_detector);

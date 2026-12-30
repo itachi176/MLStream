@@ -9,8 +9,9 @@
  *    ├ detector     boxes -> MLObjectMeta (children of the object when
  *    │              secondary); output decoding by a named parser
  *    │              ([parser] name=yolo, or a registered custom one)
- *    └ classifier   class scores -> MLClassification on the object
- *                   (secondary) or the frame (primary)
+ *    ├ classifier   class scores -> MLClassification on the object
+ *    │              (secondary) or the frame (primary)
+ *    └ ctc          text recognition: the string as an MLClassification
  *
  * New kinds of model (segmentation, pose, ...) are new subclasses; an
  * application or a custom-lib-path library can register its own, or
@@ -85,6 +86,12 @@ GType ml_detector_task_get_type (void);
  *                        more than one element) */
 #define ML_TYPE_CLASSIFIER_TASK (ml_classifier_task_get_type ())
 GType ml_classifier_task_get_type (void);
+
+/* "ctc": text recognition (CTC head, e.g. PaddleOCR rec), greedy decoding
+ * with the labels file as dictionary; the text is an MLClassification label.
+ * [ctc] threshold=0.5 blank-index=0 use-space-char=true output-name= */
+#define ML_TYPE_CTC_TASK (ml_ctc_task_get_type ())
+GType ml_ctc_task_get_type (void);
 
 G_END_DECLS
 

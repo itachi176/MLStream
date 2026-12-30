@@ -204,6 +204,7 @@ ensure_registry_locked (void)
   g_hash_table_insert (registry, g_strdup ("yolo"), (gpointer) ml_parse_yolo);
   g_hash_table_insert (registry, g_strdup ("rtdetr"),
       (gpointer) ml_parse_rtdetr);
+  g_hash_table_insert (registry, g_strdup ("db"), (gpointer) ml_parse_db);
 }
 
 void

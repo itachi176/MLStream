@@ -47,6 +47,9 @@ detector_configure (MLInferTask *task, GKeyFile *kf, const gchar *path,
       (guint) MAX (0, cfg_int (kf, "detector", "max-detections", 300));
   self->params.num_classes =
       (guint) MAX (0, cfg_int (kf, "detector", "num-classes", 0));
+  if (self->params.config)
+    g_key_file_unref (self->params.config);
+  self->params.config = g_key_file_ref (kf);
   g_free (self->filter_classes);
   self->filter_classes = g_key_file_get_integer_list (kf, "detector",
       "filter-classes", &self->n_filter_classes, NULL);
@@ -121,6 +124,8 @@ detector_finalize (GObject *obj)
 
   g_free (self->parser_name);
   g_free (self->filter_classes);
+  if (self->params.config)
+    g_key_file_unref (self->params.config);
   g_ptr_array_unref (self->free_lists);
   g_mutex_clear (&self->lock);
   G_OBJECT_CLASS (ml_detector_task_parent_class)->finalize (obj);
