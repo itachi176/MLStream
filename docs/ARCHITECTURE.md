@@ -44,7 +44,7 @@ src_7 → mldec ─┘
 - `libmlstreammemory`: `mlstream/mlpixelbuffermemory.h`
   (wrap / alloc / pool / GstVideoFormat ↔ OSType)
 - `libmlstreaminfer`: see [mlinfer design](#mlinfer-design-model-agnostic)
-- `libmlstreamflow`: `mlstream/mlflownode.h`, see
+- `libmlstreamflow`: `mlstream/mlflow.h`, `mlstream/mlflownode.h`, see
   [Flows](#flows-mlnode)
 
 ## Roadmap
@@ -510,7 +510,8 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
 
 ## Flows (mlnode)
 
-Nodes wired together by the user, for a flow file and an app to come. The
+Nodes wired together by the user in a flow file (`mlstream-flow`, `MLFlow`;
+an app is to come). The
 elements stay one straight chain, whatever the shape of the flow:
 
 - **Wires are marks.** Every output port of a node has a number (0..63). A
@@ -544,6 +545,21 @@ elements stay one straight chain, whatever the shape of the flow:
 - `mlnode` runs one node. At EOS a node may still hold results that no
   picture can carry: they go downstream before EOS in the event
   `ml-late-rows`, as a buffer with metadata and no memory.
+- `MLFlow` has three parts: `mlflow.c` reads the file, `mlflowplan.c` checks
+  it and turns it into a list of elements with their properties,
+  `mlflowrun.c` runs that. The list becomes a pipeline description, so
+  `--describe` prints exactly what runs, and new settings are compared with
+  it: what differs is set on the running elements if they allow it
+  (`GST_PARAM_MUTABLE_PLAYING`), else `ml_flow_needs_restart()` says so.
+- Everything about nodes is read at one place, after the last node and before
+  `mltiler`, which changes boxes and repeats pictures. It costs nothing until
+  a node is watched.
+- `end: loop` and tests of a part are seeks with a flush: models stay loaded,
+  and every element forgets its state on `FLUSH_STOP` (ids, caches, intervals,
+  counts). A test is repeatable to the last digit.
+- A thread with its own main loop looks after the pipeline
+  (`mlrunner.c`, shared with `mlstream-app`), so an app needs no GLib loop.
+- Cameras in a flow have a leaky queue of 2 pictures in front of the muxer.
 - Cost: six nodes on 8 x 1080p with DEIM-N and the tracker make no measurable
   difference (396 frames/s before, 399 with them, runs vary by 5 %).
 
@@ -552,11 +568,12 @@ elements stay one straight chain, whatever the shape of the flow:
 - Max 16 frames per batch (GstBuffer memory limit). Hidden behind
   `ml_buffer_peek_pixel_buffer()`; can move to a single batch memory later.
 - `gst_memory_map()` fails on planar formats (NV12/I420/P010) by design.
-- Overload: nothing skips frames when live cameras deliver more than the
-  pipeline can do, they pile up in the jitterbuffers. 8 cameras at 30 fps with
+- Overload outside of flows: nothing skips frames when live cameras deliver
+  more than the pipeline can do, they pile up in the jitterbuffers. 8 cameras at 30 fps with
   RT-DETR-L (91 of 240 frames/s): 39 s behind after a minute, and a synced
   display, which drops late frames, shows 0.3 fps although 8 to 12 per camera
-  are processed.
+  are processed. Flows drop the oldest (0.5 to 0.7 s behind with the same
+  cameras and model).
 
 ## mltracker notes
 

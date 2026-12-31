@@ -1,0 +1,1257 @@
+/*
+ * MLFlow: reading, checking (a test for every code), and running flows. The
+ * nodes here need no model; what does is skipped when models/ is empty.
+ */
+#include <glib/gstdio.h>
+#include <gst/gst.h>
+#include <json-glib/json-glib.h>
+#include <signal.h>
+#include <string.h>
+#include <mlstream/mlflow.h>
+#include <mlstream/mlflownode.h>
+
+static gchar *tmp;              /* clip.mp4, configs of models not there */
+static gchar *models;           /* configs of the real ones, or NULL */
+
+/* ---- nodes for the tests --------------------------------------------------- */
+
+/* "maker" puts a thing on every image, as wide as `wide` says, with the value
+ * "size", and counts the images in "number". "needy": see its flags. */
+typedef struct {
+  MLFlowNode parent;
+  gint wide, n;
+  gchar *name;
+} Maker;
+typedef MLFlowNodeClass MakerClass;
+GType maker_get_type (void);
+G_DEFINE_TYPE (Maker, maker, ML_TYPE_FLOW_NODE);
+
+static const MLFlowSetting maker_settings[] = {
+  {"wide", "Wide", ML_FLOW_SETTING_NUMBER, "50", 1, 1000, 1},
+  {"name", "Name", ML_FLOW_SETTING_TEXT, "\"size\""},
+  {NULL}
+};
+static const MLFlowNodeInfo maker_info = {
+  "maker", "Maker", "Makes a thing", NULL, maker_settings
+};
+
+static gboolean
+maker_configure (MLFlowNode *node, JsonObject *set, GError **error)
+{
+  Maker *self = (Maker *) node;
+
+  (void) error;
+  self->wide = (gint) json_object_get_int_member (set, "wide");
+  g_free (self->name);
+  self->name = g_strdup (json_object_get_string_member (set, "name"));
+  return TRUE;
+}
+
+static void
+maker_process (MLFlowNode *node, MLFlowFrame *f)
+{
+  Maker *self = (Maker *) node;
+  MLObjectMeta *o = ml_batch_meta_acquire_object (f->meta->batch);
+
+  o->rect = (MLRect) { 10, 20, (gfloat) self->wide, 40 };
+  o->confidence = 0.7f;
+  ml_object_meta_set_label (o, "thing");
+  ml_frame_meta_add_object (f->meta, o);
+  ml_object_meta_set_number (o, g_quark_from_string (self->name), f->port,
+      self->wide);
+  ml_object_meta_set_text (o, g_quark_from_string ("word"), f->port,
+      "say \"a\"\n", 0.9f);
+  ml_frame_meta_set_number (f->meta, g_quark_from_string ("number"), f->port,
+      ++self->n);
+  ml_flow_frame_pass_row (f, o, 0);
+}
+
+static void
+maker_reset (MLFlowNode *node, guint source)
+{
+  (void) source;
+  ((Maker *) node)->n = 0;
+}
+
+static void
+maker_gives (MLFlowNode *node, GArray *values)
+{
+  ml_flow_values_add (values, ((Maker *) node)->name, ML_VALUE_NUMBER, FALSE);
+  ml_flow_values_add (values, "word", ML_VALUE_TEXT, FALSE);
+  ml_flow_values_add (values, "number", ML_VALUE_NUMBER, TRUE);
+}
+
+static void
+maker_finalize (GObject *o)
+{
+  g_free (((Maker *) o)->name);
+  G_OBJECT_CLASS (maker_parent_class)->finalize (o);
+}
+
+static void
+maker_class_init (MakerClass *klass)
+{
+  G_OBJECT_CLASS (klass)->finalize = maker_finalize;
+  klass->info = &maker_info;
+  klass->configure = maker_configure;
+  klass->process = maker_process;
+  klass->reset = maker_reset;
+  klass->gives = maker_gives;
+}
+
+static void
+maker_init (Maker *self)
+{
+  (void) self;
+}
+
+#define NEEDY(name, Name, flag) \
+  typedef MLFlowNode Name; \
+  typedef MLFlowNodeClass Name##Class; \
+  GType name##_get_type (void); \
+  G_DEFINE_TYPE (Name, name, ML_TYPE_FLOW_NODE); \
+  static const MLFlowNodeInfo name##_info = { \
+    #name, #Name, "", NULL, NULL, NULL, flag \
+  }; \
+  static void name##_process (MLFlowNode *n, MLFlowFrame *f) \
+  { (void) n; ml_flow_frame_pass_rows (f, 0); } \
+  static void name##_class_init (Name##Class *k) \
+  { k->info = &name##_info; k->process = name##_process; } \
+  static void name##_init (Name *n) { (void) n; }
+
+NEEDY (needid, NeedId, ML_FLOW_NODE_NEEDS_ID)
+NEEDY (needtext, NeedText, ML_FLOW_NODE_NEEDS_TEXT)
+NEEDY (needthings, NeedThings, ML_FLOW_NODE_NEEDS_THINGS)
+
+/* Takes 40 ms for an image. */
+typedef MLFlowNode Slow;
+typedef MLFlowNodeClass SlowClass;
+GType slow_get_type (void);
+G_DEFINE_TYPE (Slow, slow, ML_TYPE_FLOW_NODE);
+static const MLFlowNodeInfo slow_info = { "slow", "Slow", "", NULL, NULL };
+
+static void
+slow_process (MLFlowNode *n, MLFlowFrame *f)
+{
+  (void) n;
+  (void) f;
+  g_usleep (40000);
+}
+
+static void
+slow_class_init (SlowClass *k)
+{
+  k->info = &slow_info;
+  k->process = slow_process;
+}
+
+static void
+slow_init (Slow *n)
+{
+  (void) n;
+}
+
+/* ---- reading --------------------------------------------------------------- */
+
+static MLFlow *
+flow_new (const gchar *format, ...) G_GNUC_PRINTF (1, 2);
+
+/* ' for ". */
+static MLFlow *
+flow_new (const gchar *format, ...)
+{
+  va_list args;
+  gchar *json;
+  GError *err = NULL;
+  MLFlow *flow;
+
+  va_start (args, format);
+  json = g_strdup_vprintf (format, args);
+  va_end (args);
+  g_strdelimit (json, "'", '"');
+  flow = ml_flow_new_from_json (json, tmp, &err);
+  g_assert_no_error (err);
+  g_assert_nonnull (flow);
+  g_free (json);
+  return flow;
+}
+
+static void
+test_bad_files (void)
+{
+  static const struct {
+    const gchar *json, *say;
+  } bad[] = {
+    {"{", "not JSON"},
+    {"[]", "not a flow file"},
+    {"{'nodes': []}", "version: expected 1"},
+    {"{'version': 2, 'nodes': []}", "knows version 1"},
+    {"{'version': 1}", "nodes: expected a list"},
+    {"{'version': 1, 'nodes': [], 'wire': []}", "unknown key \"wire\""},
+    {"{'version': 1, 'nodes': [], 'wires': {}}", "wires: expected a list"},
+    {"{'version': 1, 'nodes': [3]}", "node 1: expected"},
+    {"{'version': 1, 'nodes': [{'id': 'A', 'type': 'show'}]}",
+        "small letters"},
+    {"{'version': 1, 'nodes': [{'id': 'a b', 'type': 'show'}]}",
+        "small letters"},
+    {"{'version': 1, 'nodes': [{'id': 'a'}]}", "type: expected"},
+    {"{'version': 1, 'nodes': [{'id': 'a', 'type': 'show', 'x': 1}]}",
+        "unknown key \"x\""},
+    {"{'version': 1, 'nodes': [{'id': 'a', 'type': 'show', 'set': []}]}",
+        "set: expected"},
+    {"{'version': 1, 'nodes': [{'id': 'a', 'type': 'show'}, "
+        "{'id': 'a', 'type': 'show'}]}", "two nodes"},
+    {"{'version': 1, 'nodes': [], 'wires': [['a']]}", "wire 1: expected"},
+    {"{'version': 1, 'nodes': [], 'wires': [['a', 2]]}", "wire 1: expected"},
+  };
+
+  for (guint i = 0; i < G_N_ELEMENTS (bad); i++) {
+    gchar *json = g_strdelimit (g_strdup (bad[i].json), "'", '"');
+    GError *err = NULL;
+    MLFlow *flow = ml_flow_new_from_json (json, NULL, &err);
+
+    g_assert_null (flow);
+    g_assert_error (err, ML_FLOW_ERROR, ML_FLOW_ERROR_BAD_FILE);
+    if (!strstr (err->message, bad[i].say))
+      g_error ("%s: %s", bad[i].json, err->message);
+    g_error_free (err);
+    g_free (json);
+  }
+  {
+    GError *err = NULL;
+    g_assert_null (ml_flow_new_from_file ("/not/there.json", &err));
+    g_assert_nonnull (err);
+    g_error_free (err);
+  }
+}
+
+/* ---- checking --------------------------------------------------------------- */
+
+/* "node.setting:code node:code ..." in order; warnings begin with ~. */
+static gchar *
+issues_of (MLFlow *flow)
+{
+  GPtrArray *issues = ml_flow_check (flow);
+  GString *s = g_string_new (NULL);
+
+  for (guint i = 0; i < issues->len; i++) {
+    MLFlowIssue *x = g_ptr_array_index (issues, i);
+    g_test_message ("%s: %s", x->code, x->text);
+    g_assert_cmpstr (x->text, !=, "");
+    g_string_append_printf (s, "%s%s%s%s%s:%s", s->len ? " " : "",
+        x->warning ? "~" : "", x->node ? x->node : "",
+        x->setting ? "." : "", x->setting ? x->setting : "", x->code);
+  }
+  g_ptr_array_unref (issues);
+  return g_string_free (s, FALSE);
+}
+
+#define SRC "{'id': 'in', 'type': 'source', 'set': {'v': ['clip.mp4']}}"
+#define NODE(id, type) "{'id': '" id "', 'type': '" type "'}"
+#define SET(id, type, set) "{'id': '" id "', 'type': '" type "', 'set': {" \
+    set "}}"
+#define FLOW(nodes, wires) "{'version': 1, 'nodes': [" nodes "], 'wires': [" \
+    wires "]}"
+
+static const struct {
+  const gchar *name, *json, *issues;
+} checks[] = {
+  /* clean ones */
+  {"ok", FLOW (SRC "," NODE ("car", "detect") "," NODE ("track", "track") ","
+        NODE ("out", "show"), "['in', 'car'], ['car', 'track'], "
+        "['track', 'out']"), ""},
+  {"ok-plate", FLOW (SRC "," NODE ("car", "detect") "," NODE ("t", "track")
+        "," SET ("cut", "crop", "'pad': 5") ","
+        SET ("find", "detect", "'m': 'text'") "," NODE ("read", "readtext")
+        "," SET ("good", "filter", "'if': [{'f': 'text score', 'op': '>=', "
+            "'v': 0.8}, {'f': 'id', 'op': '>=', 'v': 1}]") ","
+        NODE ("out", "show"), "['in', 'car'], ['car', 't'], ['t', 'cut'], "
+        "['cut', 'find'], ['find', 'read'], ['read', 'good'], "
+        "['good', 'out'], ['t', 'out']"), ""},
+  {"ok-if", FLOW (SRC "," NODE ("car", "detect") ","
+        SET ("any", "if", "'if': [{'f': 'things', 'op': '>=', 'v': 1}, "
+            "{'f': 'dog', 'op': '>=', 'v': 1}]") "," NODE ("out", "show"),
+        "['in', 'car'], ['car', 'any'], ['any:yes', 'out']"), ""},
+  {"ok-order", FLOW (NODE ("out", "show") "," NODE ("car", "detect") "," SRC,
+        "['car', 'out'], ['in', 'car']"), ""},
+  {"ok-whole-image", FLOW (SRC "," NODE ("what", "classify") ","
+        SET ("i", "if", "'if': [{'f': 'label', 'op': '=', 'v': 'cat'}]") ","
+        NODE ("out", "show"), "['in', 'what'], ['what', 'i'], "
+        "['i:no', 'out']"), ""},
+  {"ok-two-tracks", FLOW (SRC "," NODE ("a", "detect") "," NODE ("b",
+            "detect") "," NODE ("ta", "track") "," NODE ("tb", "track") ","
+        NODE ("out", "show"), "['in', 'a'], ['in', 'b'], ['a', 'ta'], "
+        "['b', 'tb'], ['ta', 'out'], ['tb', 'out']"), ""},
+
+  /* a flow as a whole */
+  {"no-source", FLOW (NODE ("car", "detect"), ""),
+        ":no-source car:no-input ~car:no-effect"},
+  {"many-sources", FLOW (SRC "," SET ("in2", "source", "'v': ['clip.mp4']")
+        "," NODE ("out", "show"), "['in', 'out'], ['in2', 'out']"),
+        "in2:many-sources"},
+  {"many-shows", FLOW (SRC "," NODE ("a", "show") "," NODE ("b", "show"),
+        "['in', 'a'], ['in', 'b']"), "b:many-shows"},
+  {"loop", FLOW (SRC "," NODE ("a", "filter") "," NODE ("b", "filter"),
+        "['in', 'a'], ['a', 'b'], ['b', 'a']"), ":loop"},
+  {"no-input", FLOW (SRC "," NODE ("a", "detect") "," NODE ("out", "show"),
+        "['in', 'out']"), "a:no-input ~a:no-effect"},
+  {"unknown-node", FLOW (SRC "," NODE ("a", "magic"), "['in', 'a']"),
+        "a:unknown-node"},
+  {"begin", FLOW (SRC "," NODE ("a", "begin"), "['in', 'a']"),
+        "a:unknown-node"},
+  {"not-yet-node", FLOW (SRC "," NODE ("a", "pose"), "['in', 'a']"),
+        "a:not-yet"},
+
+  /* wires */
+  {"wire-nowhere", FLOW (SRC "," NODE ("out", "show"), "['in', 'out'], "
+        "['in', 'x']"), ":bad-wire"},
+  {"wire-into-source", FLOW (SRC "," NODE ("a", "filter"), "['in', 'a'], "
+        "['a', 'in']"), "in:bad-wire ~a:no-effect"},
+  {"wire-out-of-show", FLOW (SRC "," NODE ("out", "show") ","
+        NODE ("a", "filter"), "['in', 'out'], ['out', 'a']"),
+        "out:bad-wire ~a:no-effect"},
+  {"wire-no-port", FLOW (SRC "," NODE ("i", "if") "," NODE ("out", "show"),
+        "['in', 'i'], ['i', 'out']"), "i:bad-wire ~i:no-effect"},
+  {"wire-bad-port", FLOW (SRC "," NODE ("i", "if") "," NODE ("out", "show"),
+        "['in', 'i'], ['i:maybe', 'out']"), "i:bad-wire ~i:no-effect"},
+  {"wire-port-of-one", FLOW (SRC "," NODE ("out", "show"),
+        "['in:yes', 'out']"), "in:bad-wire ~in:no-effect"},
+
+  /* what nodes need */
+  {"needs-things-track", FLOW (SRC "," NODE ("t", "track") ","
+        NODE ("out", "show"), "['in', 't'], ['t', 'out']"),
+        "t:needs-things"},
+  {"needs-things-read", FLOW (SRC "," NODE ("r", "readtext") ","
+        NODE ("out", "show"), "['in', 'r'], ['r', 'out']"),
+        "r:needs-things"},
+  {"needs-things-crop", FLOW (SRC "," NODE ("c", "crop") ","
+        NODE ("d", "detect") "," NODE ("out", "show"),
+        "['in', 'c'], ['c', 'd'], ['d', 'out']"), "c:needs-things"},
+  {"needs-things", FLOW (SRC "," NODE ("n", "needthings") ","
+        NODE ("out", "show"), "['in', 'n'], ['n', 'out']"),
+        "n:needs-things"},
+  /* a Detect in another branch does not help */
+  {"needs-things-branch", FLOW (SRC "," NODE ("d", "detect") ","
+        NODE ("t", "track") "," NODE ("out", "show"),
+        "['in', 'd'], ['in', 't'], ['d', 'out'], ['t', 'out']"),
+        "t:needs-things"},
+  {"needs-id", FLOW (SRC "," NODE ("d", "detect") "," NODE ("n", "needid")
+        "," NODE ("out", "show"), "['in', 'd'], ['d', 'n'], ['n', 'out']"),
+        "n:needs-id"},
+  {"needs-text", FLOW (SRC "," NODE ("d", "detect") ","
+        NODE ("n", "needtext") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'n'], ['n', 'out']"), "n:needs-text"},
+
+  /* names and ids */
+  {"track-twice", FLOW (SRC "," NODE ("d", "detect") "," NODE ("a", "track")
+        "," NODE ("b", "track") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'a'], ['a', 'b'], ['b', 'out']"),
+        "b:track-twice"},
+  {"track-twice-branches", FLOW (SRC "," NODE ("d", "detect") ","
+        NODE ("a", "track") "," NODE ("b", "track") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'a'], ['d', 'b'], ['a', 'out'], ['b', 'out']"),
+        "b:track-twice"},
+  {"name-twice", FLOW (SRC "," NODE ("a", "maker") "," NODE ("b", "classify")
+        "," SET ("c", "classify", "") "," NODE ("out", "show"),
+        "['in', 'a'], ['a', 'b'], ['b', 'c'], ['c', 'out']"),
+        "c.name:name-twice"},
+  {"name-of-thing", FLOW (SRC "," SET ("b", "classify", "'name': 'score'")
+        "," NODE ("out", "show"), "['in', 'b'], ['b', 'out']"),
+        "b.name:name-twice"},
+  {"no-name", FLOW (SRC "," SET ("b", "classify", "'name': ''")
+        "," NODE ("out", "show"), "['in', 'b'], ['b', 'out']"),
+        "b.name:bad-setting"},
+  {"unknown-value", FLOW (SRC "," NODE ("d", "detect") ","
+        SET ("f", "filter", "'if': [{'f': 'text', 'op': '=', 'v': 'A'}]") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'f'], ['f', 'out']"),
+        "f.if:unknown-value"},
+  {"unknown-value-id", FLOW (SRC "," NODE ("d", "detect") ","
+        SET ("f", "filter", "'if': [{'f': 'id', 'op': '=', 'v': 3}]") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'f'], ['f', 'out']"),
+        "f.if:unknown-value"},
+  {"unknown-value-later", FLOW (SRC "," NODE ("d", "detect") ","
+        SET ("f", "filter", "'if': [{'f': 'label', 'op': '=', 'v': 'A'}]")
+        "," NODE ("c", "classify") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'f'], ['f', 'c'], ['c', 'out']"),
+        "f.if:unknown-value"},
+  /* If is about images: the label of each thing is none */
+  {"unknown-value-image", FLOW (SRC "," NODE ("d", "detect") ","
+        NODE ("c", "classify") ","
+        SET ("i", "if", "'if': [{'f': 'label', 'op': '=', 'v': 'A'}]") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'c'], ['c', 'i'], "
+        "['i:yes', 'out']"), "i.if:unknown-value"},
+  {"unknown-value-class", FLOW (SRC "," NODE ("d", "detect") ","
+        SET ("i", "if", "'if': [{'f': 'zebra', 'op': '>=', 'v': 1}]") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'i'], ['i:yes', 'out']"),
+        "i.if:unknown-value"},
+
+  /* settings */
+  {"unknown-setting", FLOW (SRC "," SET ("d", "detect", "'conf': 0.5") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'out']"),
+        "d.conf:unknown-setting"},
+  {"bad-number", FLOW (SRC "," SET ("d", "detect", "'s': 2, 'most': 1.5") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'out']"),
+        "d.s:bad-setting d.most:bad-setting"},
+  {"bad-pick", FLOW (SRC "," SET ("d", "detect", "'chip': 'tpu'") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'out']"),
+        "d.chip:bad-setting"},
+  {"bad-look", FLOW (SRC "," SET ("d", "detect", "'look': ['car', 'zebra']")
+        "," NODE ("out", "show"), "['in', 'd'], ['d', 'out']"),
+        "d.look:bad-setting"},
+  {"bad-look-type", FLOW (SRC "," SET ("d", "detect", "'look': 'car'") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'out']"),
+        "d.look:bad-setting"},
+  {"bad-rule", FLOW (SRC "," SET ("f", "filter", "'if': [{'f': 'score'}]")
+        "," NODE ("out", "show"), "['in', 'f'], ['f', 'out']"),
+        "f.if:bad-setting"},
+  {"bad-model-name", FLOW (SRC "," SET ("d", "detect", "'m': 'best'") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'out']"),
+        "d.m:bad-setting"},
+  {"bad-area", FLOW (SRC "," SET ("c", "crop", "'of': 'area'") ","
+        NODE ("d", "detect") "," NODE ("out", "show"),
+        "['in', 'c'], ['c', 'd'], ['d', 'out']"), "c.at:bad-setting"},
+  {"bad-on", FLOW (SRC "," NODE ("d", "detect") ","
+        SET ("r", "readtext", "'on': 'in'") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'r'], ['r', 'out']"), "r.on:bad-setting"},
+  {"no-file", FLOW (SET ("in", "source", "'v': ['nothing.mp4']") ","
+        NODE ("out", "show"), "['in', 'out']"), "in.v:bad-setting"},
+  {"no-files", FLOW (SET ("in", "source", "'v': []") "," NODE ("out",
+            "show"), "['in', 'out']"), "in.v:bad-setting"},
+  {"no-url", FLOW (SET ("in", "source", "'from': 'rtsp', 'url': ['me']") ","
+        NODE ("out", "show"), "['in', 'out']"), "in.url:bad-setting"},
+  {"camera-as-file", FLOW (SET ("in", "source", "'v': ['rtsp://a/b']") ","
+        NODE ("out", "show"), "['in', 'out']"), "in.v:bad-setting"},
+  {"not-yet", FLOW (SET ("in", "source", "'from': 'cam'") ","
+        NODE ("out", "show"), "['in', 'out']"),
+        "in.from:not-yet in.v:bad-setting"},
+  {"not-yet-model", FLOW (SRC "," SET ("d", "detect", "'m': 'face'") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'out']"), "d.m:not-yet"},
+
+  /* models */
+  {"model-missing", FLOW (SRC "," SET ("d", "detect", "'m': 'yolo'") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'out']"),
+        "d.m:model-missing"},
+  {"model-missing-own", FLOW (SRC "," SET ("d", "detect", "'m': {'file': "
+            "'x.mlpackage', 'kind': 'yolo'}") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'out']"), "d.m:model-missing"},
+  {"model-kind", FLOW (SRC "," SET ("d", "detect", "'m': {'file': "
+            "'fake.mlpackage'}") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'out']"), "d.m:model-kind"},
+  {"model-kind-file", FLOW (SRC "," SET ("d", "detect", "'m': {'file': "
+            "'clip.mp4', 'kind': 'detr'}") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'out']"), "d.m:model-kind"},
+  {"model-own", FLOW (SRC "," SET ("d", "detect", "'m': {'file': "
+            "'fake.mlpackage', 'kind': 'detr'}, 'look': ['anything']") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'out']"), ""},
+
+  /* Crop */
+  {"no-effect-crop", FLOW (SRC "," NODE ("d", "detect") ","
+        NODE ("c", "crop") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'c'], ['c', 'out']"), "~c:no-effect"},
+  {"no-effect", FLOW (SRC "," NODE ("d", "detect") "," NODE ("out", "show"),
+        "['in', 'd'], ['in', 'out']"), "~d:no-effect"},
+  {"crop-through-filter", FLOW (SRC "," NODE ("d", "detect") ","
+        NODE ("c", "crop") "," NODE ("f", "filter") "," NODE ("k", "classify")
+        "," NODE ("out", "show"), "['in', 'd'], ['d', 'c'], ['c', 'f'], "
+        "['f', 'k'], ['k', 'out']"), ""},
+  {"two-crops", FLOW (SRC "," NODE ("d", "detect") "," NODE ("c", "crop")
+        "," NODE ("k", "classify") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'c'], ['c', 'k'], ['d', 'k'], ['k', 'out']"),
+        "k:two-crops ~c:no-effect"},
+  {"which-detect", FLOW (SRC "," NODE ("d", "detect") "," NODE ("a",
+            "detect") "," NODE ("b", "detect") "," NODE ("r", "readtext") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'a'], ['d', 'b'], "
+        "['a', 'r'], ['b', 'r'], ['r', 'out']"), "r.on:bad-setting"},
+};
+
+static void
+test_check (gconstpointer data)
+{
+  guint i = GPOINTER_TO_UINT (data);
+  MLFlow *flow = flow_new ("%s", checks[i].json);
+  gchar *issues = issues_of (flow);
+
+  g_assert_cmpstr (issues, ==, checks[i].issues);
+  g_free (issues);
+  ml_flow_free (flow);
+}
+
+static void
+test_too_big (void)
+{
+  GString *nodes = g_string_new (SRC), *wires = g_string_new (NULL);
+  MLFlow *flow;
+  gchar *issues;
+
+  for (guint n = 63; n <= 64; n++) {    /* Source has a port, too */
+    g_string_assign (nodes, SRC);
+    g_string_truncate (wires, 0);
+    for (guint i = 0; i < n; i++) {
+      g_string_append_printf (nodes, ",{'id': 'f%u', 'type': 'filter'}", i);
+      if (i)
+        g_string_append_printf (wires, "['f%u', 'f%u'],", i - 1, i);
+    }
+    g_string_append (wires, "['in', 'f0']");
+    flow = flow_new (FLOW ("%s", "%s"), nodes->str, wires->str);
+    issues = issues_of (flow);
+    if (n == 63)
+      g_assert_false (g_str_has_prefix (issues, ":too-big"));
+    else
+      g_assert_true (g_str_has_prefix (issues, ":too-big"));
+    g_free (issues);
+    ml_flow_free (flow);
+  }
+  g_string_free (nodes, TRUE);
+  g_string_free (wires, TRUE);
+}
+
+/* ---- the pipeline ----------------------------------------------------------- */
+
+static gchar *
+describe (MLFlow *flow)
+{
+  GError *err = NULL;
+  gchar *text;
+
+  ml_flow_set_show (flow, ML_FLOW_SHOW_PICTURES, NULL);
+  text = ml_flow_describe (flow, &err);
+
+  g_assert_no_error (err);
+  return text;
+}
+
+#define HAS(text, part) \
+  G_STMT_START { \
+    if (!strstr (text, part)) \
+      g_error ("no %s in %s", part, text); \
+  } G_STMT_END
+
+static void
+test_describe (void)
+{
+  MLFlow *flow = flow_new (FLOW (SRC "," NODE ("car", "detect") ","
+          NODE ("t", "track") "," SET ("cut", "crop", "'pad': 5") ","
+          SET ("find", "detect", "'m': 'text', 'on': 1") ","
+          NODE ("out", "show"), "['in', 'car'], ['car', 't'], ['t', 'cut'], "
+          "['cut', 'find'], ['find', 'out'], ['t', 'out']"));
+  GError *err = NULL;
+  gchar *text;
+
+  g_assert_null (ml_flow_describe (flow, &err));        /* find.on */
+  g_assert_error (err, ML_FLOW_ERROR, ML_FLOW_ERROR_CHECK);
+  g_clear_error (&err);
+  ml_flow_free (flow);
+
+  flow = flow_new (FLOW (SRC "," NODE ("car", "detect") ","
+          NODE ("t", "track") "," SET ("cut", "crop", "'pad': 5") ","
+          SET ("find", "detect", "'m': 'text'") ","
+          NODE ("out", "show"), "['in', 'car'], ['car', 't'], ['t', 'cut'], "
+          "['cut', 'find'], ['find', 'out'], ['t', 'out']"));
+  text = describe (flow);
+  HAS (text, "mlstreammux name=in-MUX batch-size=1 width=1920 height=1080 "
+      "enable-padding=true ! mlnode name=in-BEGIN type=begin out-port=0");
+  HAS (text, "mlinfer name=car interval=0 ");
+  /* in the crops of each car: 1 image of 5, under the things of car */
+  HAS (text, "mlinfer name=find interval=4 ");
+  HAS (text, "\\\"operate-on-gie-id\\\":-1");
+  HAS (text, "\\\"unique-id\\\":3");
+  HAS (text, "crop-pad=5 in-marks=4 out-port=3");
+  HAS (text, "mlosd name=out ");
+  HAS (text, "upstream=15 in-marks=12");
+  g_free (text);
+  ml_flow_free (flow);
+
+  /* cameras: old pictures go */
+  flow = flow_new (FLOW (SET ("in", "source", "'from': 'rtsp', 'url': "
+              "['rtsp://10.0.0.1/a'], 'net': 'tcp', 'late': 100, 'size': "
+              "'720p'") "," NODE ("out", "show"), "['in', 'out']"));
+  text = describe (flow);
+  HAS (text, "rtsp-protocols=tcp latency=100 reconnect-interval=5 ! queue "
+      "leaky=downstream max-size-buffers=2");
+  HAS (text, "width=1280 height=720");
+  g_free (text);
+  ml_flow_free (flow);
+}
+
+static void
+test_passwords (void)
+{
+  MLFlow *flow = flow_new (FLOW (SET ("in", "source", "'from': 'rtsp', "
+              "'url': ['rtsp://me:secret@10.0.0.1/a', "
+              "'rtsp://me@10.0.0.2:554/b', 'rtsp://10.0.0.3/c']") ","
+          NODE ("out", "show"), "['in', 'out']"));
+  gchar *text;
+
+  text = describe (flow);
+  g_assert_null (strstr (text, "secret"));
+  HAS (text, "uri=\"rtsp://me@10.0.0.2:554/b\"");   /* there is none */
+  g_free (text);
+  ml_flow_set_password (flow, "10.0.0.2", "p@ss/word");
+  text = describe (flow);
+  g_assert_null (strstr (text, "p@ss"));
+  g_assert_null (strstr (text, "p%40ss"));
+  g_assert_null (strstr (text, "uri=\"rtsp://me@10.0.0.2:554/b\""));
+  HAS (text, "uri=rtsp://10.0.0.3/c");
+  g_free (text);
+  ml_flow_set_password (flow, "10.0.0.2", NULL);
+  g_setenv ("MLSTREAM_PASSWORD_10_0_0_2", "abc", TRUE);
+  text = describe (flow);
+  g_assert_null (strstr (text, "uri=\"rtsp://me@10.0.0.2:554/b\""));
+  g_unsetenv ("MLSTREAM_PASSWORD_10_0_0_2");
+  g_free (text);
+  ml_flow_free (flow);
+}
+
+/* The settings that the nodes really take are those in the catalog. */
+static void
+test_catalog (void)
+{
+  gchar *text = ml_flow_catalog ();
+  JsonNode *root = json_from_string (text, NULL);
+  JsonArray *nodes;
+  guint ready = 0, later = 0;
+
+  g_assert_nonnull (root);
+  nodes = json_object_get_array_member (json_node_get_object (root), "nodes");
+  for (guint i = 0; i < json_array_get_length (nodes); i++) {
+    JsonObject *n = json_array_get_object_element (nodes, i);
+    JsonArray *settings = json_object_get_array_member (n, "settings");
+    const gchar *type = json_object_get_string_member (n, "type");
+
+    g_assert_cmpstr (type, !=, "begin");
+    if (!json_object_get_boolean_member (n, "ready")) {
+      later++;
+      continue;
+    }
+    ready++;
+    for (guint k = 0; k < json_array_get_length (settings); k++) {
+      JsonObject *s = json_array_get_object_element (settings, k);
+      JsonObject *set = json_object_new ();
+      JsonNode *node = json_node_new (JSON_NODE_OBJECT);
+      const gchar *key = json_object_get_string_member (s, "key");
+      gchar *json, *issues, *bad;
+      MLFlow *flow;
+
+      /* its own default is allowed */
+      json_object_set_member (set, key,
+          json_node_copy (json_object_get_member (s, "default")));
+      json_node_take_object (node, set);
+      json = json_to_string (node, FALSE);
+      flow = flow_new ("{'version': 1, 'nodes': [{'id': 'x', 'type': '%s', "
+          "'set': %s}]}", type, json);
+      issues = issues_of (flow);
+      bad = g_strdup_printf ("x.%s:", key);
+      if (strstr (issues, bad) && !g_str_equal (type, "source"))
+        g_error ("%s: %s: %s", type, json, issues);
+      g_free (bad);
+      g_free (issues);
+      g_free (json);
+      ml_flow_free (flow);
+      json_node_unref (node);
+    }
+  }
+  g_assert_cmpuint (ready, >=, 9);
+  g_assert_cmpuint (later, >=, 10);
+  json_node_unref (root);
+  g_free (text);
+}
+
+/* ---- running ---------------------------------------------------------------- */
+
+typedef struct {
+  GMutex lock;
+  GCond cond;
+  GPtrArray *rows;              /* JsonObject */
+  GString *issues;
+  guint pictures, stats, ended;
+  gdouble delay;
+  MLFlowEnd why;
+} Log;
+
+static void
+on_rows (const gchar *node, const gchar *json, gpointer data)
+{
+  Log *log = data;
+  JsonNode *n = json_from_string (json, NULL);
+
+  g_assert_nonnull (n);
+  g_assert_cmpstr (json_object_get_string_member (json_node_get_object (n),
+          "node"), ==, node);
+  g_mutex_lock (&log->lock);
+  g_ptr_array_add (log->rows, json_node_dup_object (n));
+  g_cond_broadcast (&log->cond);
+  g_mutex_unlock (&log->lock);
+  json_node_unref (n);
+}
+
+static void
+on_picture (CVPixelBufferRef pb, gpointer data)
+{
+  Log *log = data;
+
+  g_assert_cmpuint (CVPixelBufferGetWidth (pb), ==, 1280);
+  g_mutex_lock (&log->lock);
+  log->pictures++;
+  g_mutex_unlock (&log->lock);
+}
+
+static void
+on_stats (const gchar *json, gpointer data)
+{
+  Log *log = data;
+  JsonNode *n = json_from_string (json, NULL);
+
+  g_assert_nonnull (n);
+  g_assert_true (json_object_has_member (json_node_get_object (n), "fps"));
+  g_assert_true (json_object_has_member (json_node_get_object (n), "ms"));
+  g_mutex_lock (&log->lock);
+  log->delay = json_object_get_double_member_with_default
+      (json_node_get_object (n), "delay", -1);
+  log->stats++;
+  g_mutex_unlock (&log->lock);
+  json_node_unref (n);
+}
+
+static void
+on_issue (const MLFlowIssue *x, gpointer data)
+{
+  Log *log = data;
+
+  g_test_message ("%s: %s", x->code, x->text);
+  g_mutex_lock (&log->lock);
+  g_string_append_printf (log->issues, "%s%s:%s", log->issues->len ? " " : "",
+      x->node ? x->node : "", x->code);
+  g_mutex_unlock (&log->lock);
+}
+
+static void
+on_ended (MLFlowEnd why, gpointer data)
+{
+  Log *log = data;
+
+  g_mutex_lock (&log->lock);
+  log->why = why;
+  log->ended++;
+  g_cond_broadcast (&log->cond);
+  g_mutex_unlock (&log->lock);
+}
+
+static const MLFlowCallbacks callbacks = {
+  on_rows, on_picture, on_stats, on_issue, on_ended
+};
+
+static void
+log_init (Log *log, MLFlow *flow)
+{
+  memset (log, 0, sizeof (*log));
+  g_mutex_init (&log->lock);
+  g_cond_init (&log->cond);
+  log->rows = g_ptr_array_new_with_free_func ((GDestroyNotify)
+      json_object_unref);
+  log->issues = g_string_new (NULL);
+  ml_flow_set_callbacks (flow, &callbacks, log);
+}
+
+static void
+log_clear (Log *log)
+{
+  g_ptr_array_unref (log->rows);
+  g_string_free (log->issues, TRUE);
+  g_mutex_clear (&log->lock);
+  g_cond_clear (&log->cond);
+}
+
+/* Until it has ended, or there are this many rows. */
+static void
+wait_for (Log *log, guint rows)
+{
+  gint64 until = g_get_monotonic_time () + 20 * G_TIME_SPAN_SECOND;
+
+  g_mutex_lock (&log->lock);
+  while (!log->ended && (!rows || log->rows->len < rows))
+    if (!g_cond_wait_until (&log->cond, &log->lock, until))
+      g_error ("nothing happens (%u rows, issues: %s)", log->rows->len,
+          log->issues->str);
+  g_mutex_unlock (&log->lock);
+}
+
+static JsonObject *
+row (Log *log, guint i)
+{
+  JsonObject *o;
+  g_mutex_lock (&log->lock);
+  g_assert_cmpuint (i, <, log->rows->len);
+  o = g_ptr_array_index (log->rows, i);
+  g_mutex_unlock (&log->lock);
+  return o;
+}
+
+static void
+start (MLFlow *flow)
+{
+  GError *err = NULL;
+  ml_flow_start (flow, &err);
+  g_assert_no_error (err);
+}
+
+static JsonObject *
+first_out (JsonObject *o)
+{
+  return json_array_get_object_element (json_object_get_array_member (o,
+          "out"), 0);
+}
+
+#define MAKER_FLOW(end) FLOW (SET ("in", "source", "'v': ['clip.mp4'], " \
+        "'end': '" end "', 'size': '720p'") "," NODE ("m", "maker") "," \
+    SET ("f", "filter", "'if': [{'f': 'size', 'op': '>=', 'v': 40}, " \
+        "{'f': 'word', 'op': '=', 'v': 'say \\'a\\'\\n'}]") "," \
+    SET ("i", "if", "'if': [{'f': 'number', 'op': '>=', 'v': 11}]") "," \
+    NODE ("out", "show"), "['in', 'm'], ['m', 'f'], ['f', 'i'], " \
+    "['i:yes', 'out']")
+
+/* 60 images, start to end. */
+static void
+test_run (void)
+{
+  MLFlow *flow = flow_new (MAKER_FLOW ("stop"));
+  Log log;
+  JsonObject *o, *r;
+  JsonArray *box;
+  guint n[5] = { 0 }, yes = 0;
+
+  log_init (&log, flow);
+  ml_flow_watch (flow, "*");
+  start (flow);
+  wait_for (&log, 0);
+  g_assert_false (ml_flow_is_running (flow));
+  g_assert_cmpstr (log.issues->str, ==, "");
+  g_assert_cmpint (log.why, ==, ML_FLOW_END_DONE);
+  for (guint i = 0; i < log.rows->len; i++) {
+    const gchar *id;
+    o = row (&log, i);
+    id = json_object_get_string_member (o, "node");
+    n[0] += g_str_equal (id, "in");
+    n[1] += g_str_equal (id, "m");
+    n[2] += g_str_equal (id, "f");
+    n[3] += g_str_equal (id, "i");
+    n[4] += g_str_equal (id, "out");
+    if (g_str_equal (id, "i"))
+      yes += g_str_equal (json_object_get_string_member (o, "port"), "yes");
+  }
+  for (guint i = 0; i < 4; i++)
+    g_assert_cmpuint (n[i], ==, 60);
+  /* number 1 to 10 went the other way */
+  g_assert_cmpuint (yes, ==, 50);
+  g_assert_cmpuint (n[4], ==, 50);
+
+  o = row (&log, 2);            /* f, image 0 */
+  g_assert_cmpstr (json_object_get_string_member (o, "node"), ==, "f");
+  g_assert_cmpint (json_object_get_int_member (o, "image"), ==, 0);
+  g_assert_cmpfloat (json_object_get_double_member (o, "video_time"), ==, 0);
+  g_assert_cmpint (json_object_get_int_member (json_object_get_object_member
+          (o, "values"), "number"), ==, 1);
+  r = first_out (o);
+  g_assert_cmpstr (json_object_get_string_member (r, "name"), ==, "thing");
+  g_assert_cmpint (json_object_get_int_member (r, "size"), ==, 50);
+  g_assert_cmpstr (json_object_get_string_member (r, "word"), ==,
+      "say \"a\"\n");
+  g_assert_false (json_object_has_member (r, "id"));
+  /* the clip is 320x240, shown in the middle of 1280x720 */
+  box = json_object_get_array_member (r, "box");
+  g_assert_cmpint (json_array_get_int_element (box, 1), ==, 7);
+  g_assert_cmpint (json_array_get_int_element (box, 2), ==, 17);
+  /* what m says is not there before m */
+  o = row (&log, 0);
+  g_assert_cmpstr (json_object_get_string_member (o, "node"), ==, "in");
+  g_assert_cmpuint (json_object_get_size (json_object_get_object_member (o,
+              "values")), ==, 0);
+  ml_flow_free (flow);
+  g_assert_cmpuint (log.ended, ==, 1);
+  log_clear (&log);
+}
+
+/* After the end it plays again, and everything counts from the start. */
+static void
+test_loop (void)
+{
+  MLFlow *flow = flow_new (MAKER_FLOW ("loop"));
+  GError *err = NULL;
+  Log log;
+
+  log_init (&log, flow);
+  ml_flow_watch (flow, "m");
+  start (flow);
+  g_assert_false (ml_flow_start (flow, &err));  /* it runs already */
+  g_assert_error (err, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED);
+  g_clear_error (&err);
+  wait_for (&log, 200);
+  g_assert_true (ml_flow_is_running (flow));
+  ml_flow_stop (flow);
+  g_assert_false (ml_flow_is_running (flow));
+  g_assert_cmpint (log.why, ==, ML_FLOW_END_STOPPED);
+  g_assert_cmpstr (log.issues->str, ==, "");
+  for (guint i = 0; i < 200; i++) {
+    JsonObject *o = row (&log, i);
+    g_assert_cmpint (json_object_get_int_member (o, "image"), ==, i % 60);
+    g_assert_cmpint (json_object_get_int_member
+        (json_object_get_object_member (o, "values"), "number"), ==,
+        i % 60 + 1);
+  }
+  ml_flow_stop (flow);          /* again: nothing */
+
+  /* and the same flow can start again */
+  log.ended = 0;
+  g_ptr_array_set_size (log.rows, 0);
+  start (flow);
+  g_assert_true (ml_flow_set (flow, "in", "{\"end\": \"stop\"}", &err));
+  g_assert_no_error (err);
+  wait_for (&log, 0);
+  g_assert_cmpint (log.why, ==, ML_FLOW_END_DONE);
+  ml_flow_free (flow);
+  log_clear (&log);
+}
+
+/* The same images each time: 15 of half a second. */
+static void
+test_part (void)
+{
+  MLFlow *flow = flow_new (MAKER_FLOW ("loop"));
+  GError *err = NULL;
+  Log log;
+
+  log_init (&log, flow);
+  ml_flow_watch (flow, "m");
+  for (guint k = 0; k < 3; k++) {
+    log.ended = 0;
+    g_ptr_array_set_size (log.rows, 0);
+    g_assert_true (ml_flow_test (flow, 0, 1, 1.5, &err));
+    g_assert_no_error (err);
+    wait_for (&log, 0);
+    g_assert_cmpint (log.why, ==, ML_FLOW_END_DONE);
+    g_assert_cmpuint (log.rows->len, ==, 15);
+    g_assert_cmpfloat_with_epsilon (json_object_get_double_member (row (&log,
+                0), "video_time"), 1.0, 0.002);
+    g_assert_cmpint (json_object_get_int_member (json_object_get_object_member
+            (row (&log, 0), "values"), "number"), ==, 1);
+  }
+  g_assert_cmpstr (log.issues->str, ==, "");
+
+  g_assert_false (ml_flow_test (flow, 0, 50, 51, &err));
+  g_assert_error (err, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED);
+  g_clear_error (&err);
+  g_assert_cmpstr (log.issues->str, ==, "in:failed");
+  g_assert_false (ml_flow_test (flow, 3, 0, 1, &err));  /* no such source */
+  g_assert_nonnull (err);
+  g_clear_error (&err);
+  g_assert_false (ml_flow_test (flow, 0, 2, 1, &err));
+  g_assert_nonnull (err);
+  g_clear_error (&err);
+  ml_flow_free (flow);
+  log_clear (&log);
+}
+
+/* Settings while it runs: at once, or after another start. */
+static void
+test_set (void)
+{
+  MLFlow *flow = flow_new (MAKER_FLOW ("loop"));
+  GError *err = NULL;
+  Log log;
+  gint wide = 0;
+
+  log_init (&log, flow);
+  ml_flow_watch (flow, "f");
+  start (flow);
+  wait_for (&log, 5);
+  g_assert_true (ml_flow_set (flow, "m", "{\"wide\": 80}", &err));
+  g_assert_no_error (err);
+  g_assert_false (ml_flow_needs_restart (flow));
+  for (guint i = 5; i < 400 && wide != 80; i++) {
+    wait_for (&log, i + 1);
+    wide = (gint) json_object_get_int_member (first_out (row (&log, i)),
+        "size");
+  }
+  g_assert_cmpint (wide, ==, 80);
+
+  /* wrong ones change nothing */
+  g_assert_false (ml_flow_set (flow, "m", "{\"wide\": 0}", &err));
+  g_assert_error (err, ML_FLOW_ERROR, ML_FLOW_ERROR_CHECK);
+  g_clear_error (&err);
+  g_assert_false (ml_flow_set (flow, "m", "{\"name\": \"other\"}", &err));
+  g_assert_error (err, ML_FLOW_ERROR, ML_FLOW_ERROR_CHECK);     /* f.if */
+  g_clear_error (&err);
+  g_assert_false (ml_flow_set (flow, "nobody", "{}", &err));
+  g_assert_error (err, ML_FLOW_ERROR, ML_FLOW_ERROR_UNKNOWN_NODE);
+  g_clear_error (&err);
+  g_assert_false (ml_flow_set (flow, "m", "3", &err));
+  g_assert_nonnull (err);
+  g_clear_error (&err);
+  g_assert_false (ml_flow_needs_restart (flow));
+
+  g_assert_true (ml_flow_set (flow, "in", "{\"size\": \"1080p\"}", &err));
+  g_assert_no_error (err);
+  g_assert_true (ml_flow_needs_restart (flow));
+  g_assert_true (ml_flow_is_running (flow));
+  g_assert_true (ml_flow_set (flow, "in", "{\"size\": \"720p\"}", &err));
+  g_assert_false (ml_flow_needs_restart (flow));
+  /* null: back to the default, 1080p */
+  g_assert_true (ml_flow_set (flow, "in", "{\"size\": null}", &err));
+  g_assert_true (ml_flow_needs_restart (flow));
+  ml_flow_stop (flow);
+  g_assert_false (ml_flow_needs_restart (flow));
+  g_assert_cmpstr (log.issues->str, ==, "");
+  ml_flow_free (flow);
+  log_clear (&log);
+}
+
+static void
+test_pictures (void)
+{
+  MLFlow *flow = flow_new (MAKER_FLOW ("stop"));
+  Log log;
+
+  log_init (&log, flow);
+  ml_flow_set_show (flow, ML_FLOW_SHOW_PICTURES, NULL);
+  start (flow);
+  wait_for (&log, 0);
+  g_assert_cmpstr (log.issues->str, ==, "");
+  g_assert_cmpuint (log.pictures, ==, 60);
+  g_assert_cmpuint (log.stats, >=, 1);  /* two seconds, as in the video */
+  g_assert_cmpuint (log.rows->len, ==, 0);      /* nobody asked */
+  ml_flow_free (flow);
+  log_clear (&log);
+}
+
+/* 8 cameras, 240 images a second, and a node that can do 25: the oldest go,
+ * so that the pictures are never old. */
+static void
+test_cameras (void)
+{
+  const gchar *exe = g_getenv ("RTSP_TEST_SERVER");
+  gchar *argv[] = { (gchar *) exe, "--port", "8597", "test", "test", "test",
+    "test", "test", "test", "test", "test", NULL
+  };
+  GPid pid;
+  MLFlow *flow;
+  Log log;
+  GString *urls = g_string_new (NULL);
+
+  if (!exe || !g_spawn_async (NULL, argv, NULL, G_SPAWN_STDOUT_TO_DEV_NULL |
+          G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &pid, NULL)) {
+    g_test_skip ("needs RTSP_TEST_SERVER");
+    g_string_free (urls, TRUE);
+    return;
+  }
+  g_usleep (2 * G_USEC_PER_SEC);
+  for (guint i = 0; i < 8; i++)
+    g_string_append_printf (urls, "%s'rtsp://127.0.0.1:8597/cam%u'", i ? ","
+        : "", i);
+  flow = flow_new (FLOW (SET ("in", "source", "'from': 'rtsp', 'url': [%s]")
+          "," NODE ("s", "slow") "," NODE ("out", "show"),
+          "['in', 's'], ['s', 'out']"), urls->str);
+  log_init (&log, flow);
+  ml_flow_watch (flow, "s");
+  start (flow);
+  for (guint i = 0; i < 14; i++) {
+    g_usleep (G_USEC_PER_SEC);
+    g_mutex_lock (&log.lock);
+    if (i == 6 || i == 13) {
+      g_test_message ("%u images, delay %g s", log.rows->len, log.delay);
+      g_assert_cmpfloat (log.delay, >=, 0);
+      g_assert_cmpfloat (log.delay, <, 2);
+      g_assert_cmpuint (log.rows->len, >, 0);
+    }
+    g_mutex_unlock (&log.lock);
+  }
+  ml_flow_stop (flow);
+  g_assert_cmpint (log.why, ==, ML_FLOW_END_STOPPED);
+  g_assert_cmpstr (log.issues->str, ==, "");
+
+  /* a camera runs for as long as the test says */
+  log.ended = 0;
+  g_assert_true (ml_flow_test (flow, 5, 0, 2, NULL));
+  g_ptr_array_set_size (log.rows, 0);
+  wait_for (&log, 0);
+  g_assert_cmpint (log.why, ==, ML_FLOW_END_DONE);
+  g_assert_cmpint (json_object_get_int_member (row (&log, 0), "source"), ==,
+      5);
+  ml_flow_free (flow);
+  log_clear (&log);
+  g_string_free (urls, TRUE);
+  kill (pid, SIGTERM);
+  g_spawn_close_pid (pid);
+}
+
+/* A file that is a video by name only. */
+static void
+test_broken (void)
+{
+  gchar *path = g_build_filename (tmp, "broken.mp4", NULL);
+  MLFlow *flow;
+  GError *err = NULL;
+  Log log;
+
+  g_assert_true (g_file_set_contents (path, "not a video at all", -1, NULL));
+  flow = flow_new (FLOW (SET ("in", "source", "'v': ['broken.mp4']") ","
+          NODE ("out", "show"), "['in', 'out']"));
+  log_init (&log, flow);
+  g_assert_false (ml_flow_start (flow, &err));
+  g_assert_error (err, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED);
+  g_assert_true (g_str_has_prefix (err->message, "in: source 0: "));
+  g_error_free (err);
+  g_assert_cmpstr (log.issues->str, ==, "in:failed");
+  g_assert_cmpuint (log.ended, ==, 0);
+  g_assert_false (ml_flow_is_running (flow));
+  ml_flow_free (flow);
+  log_clear (&log);
+  g_unlink (path);
+  g_free (path);
+}
+
+/* The wrong reader for a model is found when it runs. */
+static void
+test_model_kind (void)
+{
+  static const struct {
+    const gchar *file, *kind;
+    gboolean good;
+  } tries[] = {
+    {"yolov8n", "yolo", TRUE}, {"yolov8n", "detr", FALSE},
+    {"yolov8n-cls", "yolo", FALSE}, {"deim-n", "yolo", FALSE},
+    {"deim-n", "detr", TRUE},
+  };
+
+  if (!models) {
+    g_test_skip ("needs models/ (README: Exporting models)");
+    return;
+  }
+  g_setenv ("MLSTREAM_CONFIG_DIR", models, TRUE);
+  for (guint i = 0; i < G_N_ELEMENTS (tries); i++) {
+    MLFlow *flow = flow_new (FLOW (SRC "," SET ("d", "detect", "'m': "
+                "{'file': '%s/../models/%s.mlpackage', 'kind': '%s'}") ","
+            NODE ("out", "show"), "['in', 'd'], ['d', 'out']"), models,
+        tries[i].file, tries[i].kind);
+    Log log;
+
+    log_init (&log, flow);
+    ml_flow_set (flow, "in", "{\"end\": \"stop\"}", NULL);
+    if (ml_flow_start (flow, NULL)) {
+      wait_for (&log, 0);
+      g_assert_cmpint (log.why, ==, tries[i].good ? ML_FLOW_END_DONE :
+          ML_FLOW_END_ERROR);
+    }
+    g_assert_cmpstr (log.issues->str, ==, tries[i].good ? "" :
+        "d:model-kind");
+    ml_flow_free (flow);
+    log_clear (&log);
+  }
+  g_setenv ("MLSTREAM_CONFIG_DIR", tmp, TRUE);
+}
+
+/* ------------------------------------------------------------------------ */
+
+static void
+write_file (const gchar *name, const gchar *text)
+{
+  gchar *path = g_build_filename (tmp, name, NULL);
+  g_assert_true (g_file_set_contents (path, text, -1, NULL));
+  g_free (path);
+}
+
+static gboolean
+make_clip (void)
+{
+  gchar *text = g_strdup_printf ("videotestsrc num-buffers=60 ! "
+      "video/x-raw,width=320,height=240,framerate=30/1 ! vtenc_h264 "
+      "realtime=false ! h264parse ! mp4mux ! filesink location=\"%s/clip.mp4\"",
+      tmp);
+  GstElement *p = gst_parse_launch (text, NULL);
+  GstBus *bus = gst_element_get_bus (p);
+  GstMessage *msg;
+  gboolean ok;
+
+  gst_element_set_state (p, GST_STATE_PLAYING);
+  msg = gst_bus_timed_pop_filtered (bus, 20 * GST_SECOND, GST_MESSAGE_EOS |
+      GST_MESSAGE_ERROR);
+  ok = msg && GST_MESSAGE_TYPE (msg) == GST_MESSAGE_EOS;
+  gst_clear_message (&msg);
+  gst_element_set_state (p, GST_STATE_NULL);
+  gst_object_unref (bus);
+  gst_object_unref (p);
+  g_free (text);
+  return ok;
+}
+
+int
+main (int argc, char **argv)
+{
+  static const gchar *const configs[] = { "deim_n.ini", "ppocrv5_det.ini",
+    "ppocrv5_rec_en.ini", "yolov8n_cls.ini"
+  };
+  static const gchar *const files[] = { "clip.mp4", "fake.mlpackage",
+    "names.txt", "text_labels.txt", "yolov8n.ini"
+  };
+  const gchar *root = g_getenv ("MLSTREAM_ROOT");
+  gchar *path;
+  gboolean clip;
+  gint ret;
+
+  gst_init (&argc, &argv);
+  g_test_init (&argc, &argv, NULL);
+  ml_flow_node_register (maker_get_type ());
+  ml_flow_node_register (slow_get_type ());
+  ml_flow_node_register (needid_get_type ());
+  ml_flow_node_register (needtext_get_type ());
+  ml_flow_node_register (needthings_get_type ());
+
+  tmp = g_dir_make_tmp ("mlflow-XXXXXX", NULL);
+  for (guint i = 0; i < G_N_ELEMENTS (configs); i++)
+    write_file (configs[i], "[model]\nmodel-location=fake.mlpackage\n"
+        "labels-file=names.txt\n");
+  write_file ("yolov8n.ini", "[model]\nmodel-location=gone.mlpackage\n");
+  write_file ("names.txt", "car\ndog\n");
+  write_file ("text_labels.txt", "text\n");
+  write_file ("fake.mlpackage", "");
+  write_file ("clip.mp4", "");
+  g_setenv ("MLSTREAM_CONFIG_DIR", tmp, TRUE);
+  path = g_build_filename (root ? root : ".", "models", "deim-n.mlpackage",
+      NULL);
+  if (g_file_test (path, G_FILE_TEST_EXISTS))
+    models = g_build_filename (root ? root : ".", "configs", NULL);
+  g_free (path);
+
+  g_test_add_func ("/flow/bad-files", test_bad_files);
+  for (guint i = 0; i < G_N_ELEMENTS (checks); i++) {
+    path = g_strconcat ("/flow/check/", checks[i].name, NULL);
+    g_test_add_data_func (path, GUINT_TO_POINTER (i), test_check);
+    g_free (path);
+  }
+  g_test_add_func ("/flow/check/too-big", test_too_big);
+  g_test_add_func ("/flow/describe", test_describe);
+  g_test_add_func ("/flow/passwords", test_passwords);
+  g_test_add_func ("/flow/catalog", test_catalog);
+  /* on its own in the suite "core": only what needs no video */
+  clip = !g_getenv ("MLSTREAM_FLOW_NO_VIDEO") && make_clip ();
+  if (clip) {
+    g_test_add_func ("/flow/run", test_run);
+    g_test_add_func ("/flow/loop", test_loop);
+    g_test_add_func ("/flow/part", test_part);
+    g_test_add_func ("/flow/set", test_set);
+    g_test_add_func ("/flow/pictures", test_pictures);
+    g_test_add_func ("/flow/broken", test_broken);
+    g_test_add_func ("/flow/cameras", test_cameras);
+    g_test_add_func ("/flow/model-kind", test_model_kind);
+  }
+  ret = g_test_run ();
+
+  for (guint i = 0; i < G_N_ELEMENTS (configs) + G_N_ELEMENTS (files); i++) {
+    path = g_build_filename (tmp, i < G_N_ELEMENTS (configs) ? configs[i] :
+        files[i - G_N_ELEMENTS (configs)], NULL);
+    g_unlink (path);
+    g_free (path);
+  }
+  g_rmdir (tmp);
+  g_free (tmp);
+  g_free (models);
+  return ret;
+}

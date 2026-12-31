@@ -29,8 +29,15 @@ ml_parse_rtdetr (const MLTensor *outputs, guint n_outputs,
   t = &outputs[0];
   if (t->ndims != 3 || t->shape[0] != 1 || t->shape[2] < 5)
     return FALSE;
+  /* boxes on their own: another export */
+  for (guint i = 1; i < n_outputs; i++)
+    if (outputs[i].ndims == 3 && outputs[i].shape[2] == 4)
+      return FALSE;
   n = t->shape[1];
   k = t->shape[2];
+  /* a YOLO model: its anchors, with strides 8, 16 and 32 */
+  if (k > n && k == (gint64) net->width * net->height * 21 / 1024)
+    return FALSE;
   s_q = t->strides[1];
   s_a = t->strides[2];
   end2end = k == 6 && params->num_classes != 2;

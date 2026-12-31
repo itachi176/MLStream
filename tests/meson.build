@@ -44,6 +44,16 @@ foreach t : [
     suite : t[3])
 endforeach
 
+# Flows. Reading and checking them needs no video.
+test_flow = executable('test_flow', 'test_flow.c',
+  dependencies : [mlstreamflow_dep])
+flow_check_env = environment()
+flow_check_env.set('G_DEBUG', 'fatal-criticals')
+flow_check_env.set('MLSTREAM_FLOW_NO_VIDEO', '1')
+test('test_flow_check', test_flow, env : flow_check_env, suite : 'core')
+test('test_flow', test_flow, env : test_env, timeout : 240, suite : 'media',
+  depends : [gstmlstream, rtsp_test_server])
+
 # Metal preprocessing is internal to the plugin: build its source in.
 test('test_preprocess', executable('test_preprocess',
     'test_preprocess.c', '../plugins/mlstream/mlpreprocess.m',
@@ -102,3 +112,9 @@ test('test_mlstream_app', find_program('bash'),
   args : [files('test_mlstream_app.sh'), mlstream_app.full_path()],
   env : test_env, timeout : 120, suite : 'media',
   depends : [gstmlstream, mlstream_app, rtsp_test_server])
+
+# mlstream-flow
+test('test_mlstream_flow', find_program('bash'),
+  args : [files('test_mlstream_flow.sh'), mlstream_flow.full_path()],
+  env : test_env, timeout : 120, suite : 'media',
+  depends : [gstmlstream, mlstream_flow])

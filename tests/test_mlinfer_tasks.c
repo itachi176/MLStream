@@ -475,6 +475,16 @@ write_config (const gchar *body)
 
 /* More properties for mlinfer; ' stands for \". */
 static const gchar *infer_props = "";
+/* A seek to the first image before the start, and one after the last. */
+static gboolean play_twice;
+
+static void
+seek_to_start (GstElement *pipe, guint frames)
+{
+  g_assert_true (gst_element_seek (pipe, 1.0, GST_FORMAT_TIME,
+          GST_SEEK_FLAG_FLUSH, GST_SEEK_TYPE_SET, 0, GST_SEEK_TYPE_SET,
+          gst_util_uint64_scale (frames, GST_SECOND, 30)));
+}
 
 static guint
 run (const gchar *config_body, guint frames, CheckFunc check, gpointer data)
@@ -482,16 +492,18 @@ run (const gchar *config_body, guint frames, CheckFunc check, gpointer data)
   gchar **parts = g_strsplit (infer_props, "'", -1);
   gchar *props = g_strjoinv ("\\\"", parts);
   gchar *path = write_config (config_body);
-  gchar *desc = g_strdup_printf ("videotestsrc num-buffers=%u ! "
+  gchar *desc = g_strdup_printf ("videotestsrc num-buffers=%d ! "
       "video/x-raw,format=NV12,width=320,height=240,framerate=30/1 ! "
       "mlupload ! m.sink_0 mlstreammux name=m width=320 height=240 ! "
       "identity name=inj ! mlinfer name=infer config-file=%s %s ! "
-      "appsink name=sink sync=false", frames, path, props);
+      "appsink name=sink sync=false", play_twice ? -1 : (gint) frames, path,
+      props);
   GError *err = NULL;
   GstElement *pipe = gst_parse_launch (desc, &err), *inj, *sink;
   GstBus *bus;
   GstPad *pad;
   GstSample *s;
+  gboolean again = play_twice;
   guint n = 0;
 
   g_strfreev (parts);
@@ -504,6 +516,11 @@ run (const gchar *config_body, guint frames, CheckFunc check, gpointer data)
   gst_object_unref (inj);
   sink = gst_bin_get_by_name (GST_BIN (pipe), "sink");
   bus = gst_element_get_bus (pipe);
+  if (again) {
+    gst_element_set_state (pipe, GST_STATE_PAUSED);
+    gst_element_get_state (pipe, NULL, NULL, 5 * GST_SECOND);
+    seek_to_start (pipe, frames);
+  }
   gst_element_set_state (pipe, GST_STATE_PLAYING);
   for (gint idle = 0; idle < 100;) {
     GstMessage *m;
@@ -514,6 +531,10 @@ run (const gchar *config_body, guint frames, CheckFunc check, gpointer data)
       n++;
       gst_sample_unref (s);
       idle = 0;
+      if (again && n == frames) {
+        again = FALSE;
+        seek_to_start (pipe, frames);
+      }
       continue;
     }
     if (gst_app_sink_is_eos (GST_APP_SINK (sink)))
@@ -594,6 +615,29 @@ test_secondary_classifier (void)
 
 /* Text recognition reuses its results the same way. The fake scores read as
  * one CTC step: class 1 = line 0 of the labels. */
+static void
+check_turn (MLFrameMeta *f, gpointer data)
+{
+  MLObjectMeta *o = ml_frame_meta_get_object (f, 0);
+
+  /* one image in five, from the first on */
+  g_assert_cmpuint (ml_object_meta_get_num_classifications (o), ==,
+      f->frame_num % 5 == 0);
+  g_assert_cmpint (f->frame_num, ==, (*(gint *) data)++ % 18);
+}
+
+/* After a seek the interval begins again. */
+static void
+test_seek (void)
+{
+  gint n = 0;
+
+  play_twice = TRUE;
+  g_assert_cmpuint (run (SECONDARY "interval=4\n[classifier]\nthreshold=0.5\n",
+          18, check_turn, &n), ==, 36);
+  play_twice = FALSE;
+}
+
 static void
 test_secondary_ctc (void)
 {
@@ -1118,6 +1162,7 @@ main (int argc, char **argv)
   g_test_add_func ("/tasks/ctc", test_ctc_task);
   g_test_add_func ("/tasks/config-values", test_config_values);
   g_test_add_func ("/tasks/secondary-classifier", test_secondary_classifier);
+  g_test_add_func ("/tasks/seek", test_seek);
   g_test_add_func ("/tasks/secondary-ctc", test_secondary_ctc);
   g_test_add_func ("/tasks/primary-classifier", test_primary_classifier);
   g_test_add_func ("/tasks/secondary-detector", test_secondary_detector);

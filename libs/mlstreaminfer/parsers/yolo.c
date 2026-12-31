@@ -20,12 +20,16 @@ ml_parse_yolo (const MLTensor *outputs, guint n_outputs,
   gint64 d1, d2, s_attr, s_anchor, n_attr, n_anchor;
   guint nc;
 
-  (void) net;
   if (n_outputs < 1)
     return FALSE;
   t = &outputs[0];
   if (t->ndims != 3 || t->shape[0] != 1)
     return FALSE;
+  /* Boxes on their own, [1, N, 4]: a DETR model, which would be read as
+   * nonsense. */
+  for (guint i = 0; n_outputs > 1 && i < n_outputs; i++)
+    if (outputs[i].ndims == 3 && outputs[i].shape[2] == 4)
+      return FALSE;
 
   /* [1, 4+C, N] is the export default; accept [1, N, 4+C] too. With a
    * known class count the attribute axis is the one of size 4+C; otherwise
@@ -51,6 +55,10 @@ ml_parse_yolo (const MLTensor *outputs, guint n_outputs,
     s_anchor = t->strides[1];
   }
   if (n_attr < 5)
+    return FALSE;
+  /* There is an anchor for every 32x32 pixels and finer. Fewer: the queries
+   * of a DETR model, whose boxes would be read as nonsense. */
+  if (n_anchor < (gint64) (net->width / 32) * (net->height / 32))
     return FALSE;
 
   nc = (guint) (n_attr - 4);

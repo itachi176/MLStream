@@ -231,6 +231,14 @@ ml_flow_rules_free (MLFlowRules *self)
   g_free (self);
 }
 
+void
+ml_flow_rules_reads (const MLFlowRules *self, GPtrArray *names)
+{
+  for (guint i = 0; i < self->rules->len; i++)
+    g_ptr_array_add (names, g_strdup (g_quark_to_string (g_array_index
+                (self->rules, Rule, i).name)));
+}
+
 /* Measured numbers are not exact: 0.7 is stored as 0.69999999. */
 static gboolean
 same_number (gdouble a, gdouble b)

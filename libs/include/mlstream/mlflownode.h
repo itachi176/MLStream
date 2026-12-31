@@ -28,6 +28,9 @@ typedef enum {
   ML_FLOW_ERROR_BAD_SETTING,
   ML_FLOW_ERROR_UNKNOWN_SETTING,
   ML_FLOW_ERROR_UNKNOWN_NODE,
+  ML_FLOW_ERROR_BAD_FILE,       /* not a flow file */
+  ML_FLOW_ERROR_CHECK,          /* the flow has errors (ml_flow_check) */
+  ML_FLOW_ERROR_FAILED,         /* it did not start */
 } MLFlowError;
 
 /* ---- description of a node ---------------------------------------------- */
@@ -43,6 +46,7 @@ typedef enum {
 typedef struct {
   const gchar *value;
   const gchar *label;
+  gboolean later;               /* planned: an error for now */
 } MLFlowOption;
 
 /* The only description of a setting: values are checked against it, and an
@@ -51,11 +55,23 @@ typedef struct {
   const gchar *key;             /* NULL ends the list */
   const gchar *label;
   MLFlowSettingType type;
-  const gchar *def;             /* default, as JSON: "3", "\"all\"", "[]" */
-  gdouble min, max, step;       /* NUMBER */
+  /* default, as JSON: "3", "\"all\"", "[]"; "null": the node decides */
+  const gchar *def;
+  gdouble min, max, step;       /* NUMBER; step >= 1: whole numbers */
   const gchar *unit;
   const MLFlowOption *options;  /* PICK; ends with a NULL value */
+  const gchar *only;            /* "from=file": used with this value only */
+  gboolean more;                /* rarely changed: under "More settings" */
+  gboolean restart;             /* a running flow must start again for it */
 } MLFlowSetting;
+
+typedef enum {
+  ML_FLOW_NODE_NEEDS_THINGS = 1 << 0,   /* a Detect before it */
+  ML_FLOW_NODE_NEEDS_ID = 1 << 1,       /* a Track */
+  ML_FLOW_NODE_NEEDS_TEXT = 1 << 2,     /* a Read text */
+  ML_FLOW_NODE_ABOUT_IMAGE = 1 << 3,    /* decides for whole images */
+  ML_FLOW_NODE_IS_OUTPUT = 1 << 4,      /* shows, saves or sends */
+} MLFlowNodeFlags;
 
 typedef struct {
   const gchar *type;            /* "filter", as in the flow file */
@@ -63,7 +79,18 @@ typedef struct {
   const gchar *say;             /* one line on what it does */
   const gchar *const *ports;    /* names of the output ports; NULL: one */
   const MLFlowSetting *settings;
+  const gchar *group;           /* "Rule", for the list of nodes in an app */
+  MLFlowNodeFlags flags;
+  /* "line" or "zone": Show draws the settings `name` and `at` */
+  const gchar *shape;
 } MLFlowNodeInfo;
+
+/* A value that a node makes. */
+typedef struct {
+  gchar *name;
+  MLValueType type;
+  gboolean on_image;            /* of the image, not of a row */
+} MLFlowValueInfo;
 
 guint ml_flow_node_info_get_n_ports (const MLFlowNodeInfo *info);
 
@@ -90,7 +117,7 @@ void ml_flow_frame_pass_rows (MLFlowFrame *frame, guint out);
 /* A value by name: of the row (built in: name, score, x, y, width, height,
  * id, in pixels of the source), else of its parent, else of the frame. Only
  * what nodes before this one made. With `of_parent` the search starts at the
- * parent. */
+ * parent. "text score" is how sure the value "text" is. */
 gboolean ml_flow_frame_get_value (const MLFlowFrame *frame,
     const MLObjectMeta *row, GQuark name, gboolean of_parent,
     MLValue *value);
@@ -150,6 +177,10 @@ struct _MLFlowNodeClass {
   /* No more pictures. Results still held become rows of frames added to
    * `late`, marked by the node with `port`. */
   void (*finish) (MLFlowNode *self, MLBatchMeta *late, guint port);
+  /* With the settings it has: the values it makes (ml_flow_values_add) and
+   * the names of those it reads (gchar *). For the check of a flow. */
+  void (*gives) (MLFlowNode *self, GArray *values);
+  void (*reads) (MLFlowNode *self, GPtrArray *names);
 
   /*< private >*/
   gpointer _reserved[8];
@@ -165,8 +196,15 @@ void ml_flow_node_process (MLFlowNode *self, MLFlowFrame *frame);
 void ml_flow_node_reset (MLFlowNode *self, guint source_id);
 void ml_flow_node_finish (MLFlowNode *self, MLBatchMeta *late, guint port);
 
+void ml_flow_node_gives (MLFlowNode *self, GArray *values);
+void ml_flow_node_reads (MLFlowNode *self, GPtrArray *names);
+void ml_flow_values_add (GArray *values, const gchar *name, MLValueType type,
+    gboolean on_image);
+
 /* Factory. The name is that of the class's info. */
 void ml_flow_node_register (GType type);
+/* NULL: no such node. */
+const MLFlowNodeInfo *ml_flow_node_find_info (const gchar *type);
 MLFlowNode *ml_flow_node_new (const gchar *type, GError **error);
 gchar **ml_flow_node_list (void);
 
@@ -179,6 +217,8 @@ typedef struct _MLFlowRules MLFlowRules;
 MLFlowRules *ml_flow_rules_new (JsonNode *list, gboolean any, gboolean rows,
     GError **error);
 void ml_flow_rules_free (MLFlowRules *rules);
+/* Adds the names of the values that are tested. */
+void ml_flow_rules_reads (const MLFlowRules *rules, GPtrArray *names);
 /* row NULL: about the whole frame. No rules: TRUE. */
 gboolean ml_flow_rules_match (const MLFlowRules *rules,
     const MLFlowFrame *frame, const MLObjectMeta *row);
@@ -187,6 +227,9 @@ gboolean ml_flow_rules_match (const MLFlowRules *rules,
 
 GType ml_flow_filter_get_type (void);
 GType ml_flow_if_get_type (void);
+/* Not for flow files: right after the muxer, it marks every image as coming
+ * from Source. */
+GType ml_flow_begin_get_type (void);
 
 G_END_DECLS
 

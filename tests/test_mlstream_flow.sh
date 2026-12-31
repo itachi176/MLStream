@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# mlstream-flow: messages and exit codes, rows, a recording, Ctrl+C. What
+# flows do is in test_flow.c. Nodes without models only.
+#
+#   tests/test_mlstream_flow.sh <mlstream-flow>
+set -euo pipefail
+
+APP=$1
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+fails=0
+
+ok()   { echo "ok - $1"; }
+fail() { echo "not ok - $1"; fails=$((fails + 1)); }
+check() { if eval "$2"; then ok "$1"; else fail "$1"; cat "$TMP/err"; fi; }
+run() {   # exit code in $code, output in $TMP/out and $TMP/err
+  code=0
+  "$APP" "$@" > "$TMP/out" 2> "$TMP/err" || code=$?
+}
+
+gst-launch-1.0 -q videotestsrc num-buffers=60 ! \
+  video/x-raw,width=320,height=240,framerate=30/1 ! \
+  vtenc_h264 realtime=false ! h264parse ! \
+  mp4mux ! filesink location="$TMP/my clip.mp4"
+
+flow() {   # at the end, more nodes, more wires
+  cat <<JSON
+{"version": 1, "nodes": [
+  {"id": "cam", "type": "source",
+   "set": {"v": ["my clip.mp4"], "end": "$1", "size": "720p"}},
+  {"id": "any", "type": "if"},
+  {"id": "screen", "type": "show"}$2],
+ "wires": [["cam", "any"], ["any:yes", "screen"]$3], "ui": {}}
+JSON
+}
+flow stop "" "" > "$TMP/flow.json"
+flow loop "" "" > "$TMP/loop.json"
+flow stop ', {"id": "t", "type": "track", "set": {"age": -1}}' \
+  ', ["cam", "t"]' > "$TMP/bad.json"
+
+run "$TMP/flow.json" --check
+check "check" '[[ $code == 0 ]] && grep -qx ok "$TMP/err"'
+run "$TMP/bad.json" --check
+check "check: setting" \
+  '[[ $code == 1 ]] && grep -q "error: t: age: .*\[bad-setting\]" "$TMP/err"'
+check "check: needs" 'grep -q "error: t: .*\[needs-things\]" "$TMP/err"'
+check "check: warning" 'grep -q "warning: t: .*\[no-effect\]" "$TMP/err"'
+run "$TMP/bad.json" --no-window
+check "bad flow does not run" '[[ $code == 1 && ! -s "$TMP/out" ]]'
+run "$TMP/none.json"
+check "no file" '[[ $code == 1 ]] && grep -q none.json "$TMP/err"'
+run
+check "no argument" '[[ $code == 2 ]]'
+run --catalog
+check "catalog" '[[ $code == 0 ]] && grep -q "\"type\":\"detect\"" "$TMP/out"'
+
+run "$TMP/flow.json" --no-window --rows
+check "rows of all nodes" \
+  '[[ $code == 0 && $(grep -c "\"node\":\"cam\"" "$TMP/out") == 60 &&
+     $(grep -c "\"node\":\"any\".*\"port\":\"yes\"" "$TMP/out") == 60 ]]'
+check "done" 'grep -qx done "$TMP/err"'
+run "$TMP/flow.json" --rows=any --test 0.5-1
+check "test of a part" '[[ $code == 0 && $(wc -l < "$TMP/out") -eq 15 ]]'
+run "$TMP/flow.json" --test 5-1
+check "bad range" '[[ $code == 2 ]]'
+run "$TMP/flow.json" --test 5-6
+check "behind the end" \
+  '[[ $code == 1 && $(grep -c "ends after 2.0 s" "$TMP/err") == 1 ]]'
+
+run "$TMP/loop.json" --record "$TMP/out.mp4"
+check "record" '[[ $code == 0 ]]'
+n=$(gst-launch-1.0 -v filesrc location="$TMP/out.mp4" ! qtdemux ! h264parse ! \
+  fakesink silent=false 2>/dev/null | grep -c "chain   \*\*\*" || true)
+check "recorded once, 60 images ($n)" '[[ $n == 60 ]]'
+
+# the same pipeline without us
+run "$TMP/flow.json" --describe --no-window
+check "describe" '[[ $code == 0 ]] && eval "$(cat "$TMP/out")" > "$TMP/err" 2>&1'
+
+"$APP" "$TMP/loop.json" --no-window > "$TMP/out" 2> "$TMP/err" & pid=$!
+sleep 3
+kill -INT $pid
+code=0; wait $pid || code=$?
+check "Ctrl+C" '[[ $code == 0 ]] && grep -qx stopped "$TMP/err"'
+
+exit $((fails > 0))

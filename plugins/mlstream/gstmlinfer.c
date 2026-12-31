@@ -814,6 +814,25 @@ pass_on (GstMLInfer *self, MLFrameMeta *f, guint n_before)
   }
 }
 
+/* After a seek everything starts again, also the turn of the interval. */
+static gboolean
+gst_ml_infer_sink_event (GstBaseTransform *trans, GstEvent *event)
+{
+  GstMLInfer *self = GST_ML_INFER (trans);
+
+  if (GST_EVENT_TYPE (event) == GST_EVENT_FLUSH_STOP) {
+    g_mutex_lock (&self->cache_lock);
+    if (self->cache)
+      g_hash_table_remove_all (self->cache);
+    if (self->last_frame)
+      g_hash_table_remove_all (self->last_frame);
+    g_mutex_unlock (&self->cache_lock);
+    self->batch_counter = 0;
+  }
+  return GST_BASE_TRANSFORM_CLASS (gst_ml_infer_parent_class)->sink_event
+      (trans, event);
+}
+
 static GstFlowReturn
 gst_ml_infer_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
 {
@@ -1090,6 +1109,7 @@ gst_ml_infer_class_init (GstMLInferClass *klass)
   trans_class->passthrough_on_same_caps = FALSE;
   trans_class->start = GST_DEBUG_FUNCPTR (gst_ml_infer_start);
   trans_class->stop = GST_DEBUG_FUNCPTR (gst_ml_infer_stop);
+  trans_class->sink_event = GST_DEBUG_FUNCPTR (gst_ml_infer_sink_event);
   trans_class->transform_ip = GST_DEBUG_FUNCPTR (gst_ml_infer_transform_ip);
 }
 

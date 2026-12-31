@@ -7,7 +7,15 @@ before 1.0 the API and ABI may change between minor versions.
 
 ### Added
 
-- Groundwork for flows (nodes wired together, `docs/FLOW_CONTRACT.md`):
+- `mlstream-flow flow.json`: checks and runs a flow, nodes wired together in a
+  JSON file (`configs/flow_plates.json`). It says what is wrong with a flow
+  before it runs, prints what goes into and comes out of every node
+  (`--rows`), runs a part of one video (`--test 5-7`), plays videos again and
+  again without loading the models again, and with cameras drops the oldest
+  pictures when the models cannot keep up (8 cameras, RT-DETR-L: 0.7 s
+  behind at most; it was 26 s after 44 s, and growing)
+- The same for programs: `mlstream/mlflow.h` in `libmlstreamflow`
+- Groundwork for flows:
   - named values on objects and frames (`ml_object_meta_set_number()`,
     `_set_text()`, `_set_image()`, `_get_value()`, the same for frames) and
     marks (`ml_object_meta_mark()`, `ml_frame_meta_mark()`,
@@ -107,6 +115,11 @@ before 1.0 the API and ABI may change between minor versions.
 
 ### Fixed
 
+- After a seek, `mlstreammux` gave out times outside of the new segment, and
+  the sinks dropped every picture; `mlinfer` went on with its `interval` and
+  its cached results from before
+- The parsers `yolo` and `rtdetr` refuse the output of the other family. It
+  was read as nonsense: no boxes, or wrong ones
 - `mltracker` behind two models with different `interval`s: the objects of the
   slower model lost their tracks on the images that only the other one looked
   at, and got no id at all

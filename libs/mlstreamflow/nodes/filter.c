@@ -27,7 +27,8 @@ static const MLFlowSetting settings[] = {
   {NULL}
 };
 static const MLFlowNodeInfo info = {
-  "filter", "Filter", "Keep things that pass a test", NULL, settings
+  "filter", "Filter", "Keep things that pass a test", NULL, settings,
+  .group = "Rule"
 };
 
 static gboolean
@@ -58,6 +59,13 @@ filter_process (MLFlowNode *node, MLFlowFrame *frame)
 }
 
 static void
+filter_reads (MLFlowNode *node, GPtrArray *names)
+{
+  if (((MLFlowFilter *) node)->rules)
+    ml_flow_rules_reads (((MLFlowFilter *) node)->rules, names);
+}
+
+static void
 filter_finalize (GObject *object)
 {
   ml_flow_rules_free (((MLFlowFilter *) object)->rules);
@@ -71,6 +79,7 @@ ml_flow_filter_class_init (MLFlowFilterClass *klass)
   klass->parent_class.info = &info;
   klass->parent_class.configure = filter_configure;
   klass->parent_class.process = filter_process;
+  klass->parent_class.reads = filter_reads;
 }
 
 static void

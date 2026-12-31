@@ -45,6 +45,7 @@ classifiers and result outputs (MQTT, recording) are not there yet; see
 - [Quick start](#quick-start)
 - [Install](#install)
 - [Config files: mlstream-app](#config-files-mlstream-app)
+- [Flows: mlstream-flow](#flows-mlstream-flow)
 - [Python](#python)
 - [GStreamer pipelines](#gstreamer-pipelines)
 - [Elements](#elements)
@@ -178,7 +179,7 @@ What goes where with the default prefix `~/.local`:
 |---|---|
 | GStreamer plugin | `~/.local/share/gstreamer-1.0/plugins` (scanned by GStreamer, no `GST_PLUGIN_PATH` needed) |
 | Libraries, headers, pkg-config | `~/.local/lib`, `~/.local/include/mlstream`, `~/.local/lib/pkgconfig` |
-| Tools | `~/.local/bin/mlstream-app`, `~/.local/bin/mlstream-dump`, `~/.local/bin/rtsp-test-server` |
+| Tools | `~/.local/bin/mlstream-app`, `~/.local/bin/mlstream-flow`, `~/.local/bin/mlstream-dump`, `~/.local/bin/rtsp-test-server` |
 | Python package | `~/.local/lib/mlstream/python`, made importable for Homebrew's Python through a `.pth` file in its user site-packages |
 
 With another prefix the plugin is installed to `<prefix>/lib/gstreamer-1.0`:
@@ -302,6 +303,71 @@ own. Without `[tiled-display]` only `fakesink` can take the batches.
 
 Passwords in `uri` are not printed (see [Camera passwords](#camera-passwords)),
 except by `--dry-run`: its output is a command to run.
+
+## Flows: mlstream-flow
+
+A flow is a pipeline drawn as nodes and wires, kept in a JSON file. It can
+do what the INI file cannot: branches, tests on what was found, a model that
+looks inside the boxes of another one. This one finds cars, gives them ids
+and reads what is written on the near ones (`configs/flow_plates.json`):
+
+```
+Source -> Detect cars -> Track -> Filter width >= 120 -> Crop -> Detect text -> Read text -> Show
+```
+
+```sh
+build/tools/mlstream-flow configs/flow_plates.json              # run it, in a window
+build/tools/mlstream-flow configs/flow_plates.json --check      # what is wrong with it?
+build/tools/mlstream-flow configs/flow_plates.json --test 5-7 --rows=read   # two seconds, what "read" gets and gives
+build/tools/mlstream-flow configs/flow_plates.json --record out.mp4
+build/tools/mlstream-flow configs/flow_plates.json --describe   # the same for gst-launch-1.0
+build/tools/mlstream-flow --catalog                             # all nodes and settings, as JSON
+```
+
+```json
+{"version": 1,
+ "nodes": [
+   {"id": "cam",   "type": "source", "set": {"v": ["street.mp4"], "end": "stop"}},
+   {"id": "car",   "type": "detect", "set": {"m": "deim", "look": ["car"]}},
+   {"id": "big",   "type": "filter", "set": {"if": [{"f": "width", "op": ">=", "v": 100}]}},
+   {"id": "screen","type": "show"}],
+ "wires": [["cam", "car"], ["car", "big"], ["big", "screen"]]}
+```
+
+| Node | Does | Main settings |
+|---|---|---|
+| `source` | up to 16 videos or cameras | `from` `file` or `rtsp`; `v` files, `url` addresses; `end` `loop` or `stop`; `size` |
+| `detect` | finds things | `m` `deim`, `yolo`, `text` or `{"file": "my.mlpackage", "kind": "yolo"}` (`detr` for RT-DETR, D-FINE, DEIM); `s` score; `look` names; `n` runs on one image of n |
+| `classify` | says what kind | `m` `yolo` or `{"file": ...}`; `name` of the value it makes (`label`) |
+| `readtext` | reads text | `rows` `1`, `2`, `auto`; makes the value `text` |
+| `track` | gives ids | `how` `ByteTrack`, `SORT`, `IOU`; `age`; `hits` |
+| `crop` | the next model looks inside each thing, or at an area | `of` `each` or `area`; `pad` |
+| `filter` | keeps things that pass tests | `if`, a list of `{"f", "op", "v"}` |
+| `if` | sends whole images to `yes` or `no` | the same, on numbers like `things` or `car` |
+| `show` | draws and shows | `draw`, `thick`, `fps` |
+
+A wire from an `if` starts at one of its outputs: `["any:yes", "screen"]`.
+Paths are relative to the file. More nodes are planned; `--catalog` marks
+them `"ready": false`.
+
+With `--rows` every line is one image at one node (boxes: x, y, width, height
+in pixels of the video; the parent gets its `id` when Track is sure of it):
+
+```json
+{"node": "read", "source": 0, "image": 0, "video_time": 5, "ran": true, "values": {},
+ "in":  [{"name": "text", "box": [950, 515, 13, 11], "score": 0.7238, "parent": {"name": "car"}}, ...],
+ "out": [{"name": "text", "box": [950, 515, 13, 11], "score": 0.7238, "text": "J", "text score": 0.8096, "parent": {"name": "car"}}, ...]}
+```
+
+Do not write camera passwords into the file: with `rtsp://me@192.168.1.20/...`
+the password comes from `MLSTREAM_PASSWORD_192_168_1_20`, or
+`MLSTREAM_PASSWORD` for all cameras.
+
+In a program: `mlstream/mlflow.h` (`ml_flow_new_from_file()`,
+`ml_flow_check()`, `ml_flow_start()`, callbacks for rows and pictures). Your
+own node is a subclass of `MLFlowNode` (`mlstream/mlflownode.h`). The config
+files of the named models are looked for next to the library, or in
+`MLSTREAM_CONFIG_DIR`.
 
 ## Python
 
@@ -726,6 +792,7 @@ runs them in a pipeline.
 | `tools/fetch_deepstream_samples.sh` | download DeepStream's sample videos (no Docker) |
 | `tools/export_yolo.sh` | export an Ultralytics YOLO model to Core ML |
 | `build/tools/mlstream-app` | run a pipeline from an INI config, like `deepstream-app -c` ([details](#config-files-mlstream-app)) |
+| `build/tools/mlstream-flow` | check and run a flow, nodes wired together in a JSON file ([details](#flows-mlstream-flow)) |
 | `build/tools/mlstream-dump` | run a pipeline, print its metadata as JSON lines |
 | `build/tools/rtsp-test-server` | fake RTSP cameras: `rtsp-test-server test video.mp4` serves `rtsp://127.0.0.1:8554/cam0`, `/cam1`; also with a wrong clock, a password or UDP blocked (`--help`) |
 | `tools/bench_pipeline.sh` | end-to-end throughput, N streams |
@@ -834,7 +901,7 @@ libs/mlstreaminfer/      inference ABI: tensors, NMS, base classes + factories
   mlinfertask.c          MLInferTask (abstract) and its registry
   tasks/                 one file per kind of model: detector.c, classifier.c
   parsers/               one file per detector output format: yolo.c
-libs/mlstreamflow/       nodes of a flow: MLFlowNode and its registry
+libs/mlstreamflow/       flows: reading, checking, running; nodes in nodes/
   nodes/                 one file per node: filter.c, if.c
 plugins/mlstream/        the GStreamer plugin (all ml* elements)
   backends/              one file per runtime: coreml.m

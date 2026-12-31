@@ -102,7 +102,7 @@ typedef struct {
 } Run;
 
 static void
-run_start (Run *r, const gchar *src_props)
+run_start_in (Run *r, const gchar *src_props, GstState state)
 {
   GError *err = NULL;
   gchar *desc = g_strdup_printf ("mlurisrcbin name=src %s ! m.sink_0 "
@@ -115,8 +115,14 @@ run_start (Run *r, const gchar *src_props)
   r->pipe = gst_parse_launch (desc, &err);
   g_assert_no_error (err);
   r->sink = gst_bin_get_by_name (GST_BIN (r->pipe), "sink");
-  gst_element_set_state (r->pipe, GST_STATE_PLAYING);
+  gst_element_set_state (r->pipe, state);
   g_free (desc);
+}
+
+static void
+run_start (Run *r, const gchar *src_props)
+{
+  run_start_in (r, src_props, GST_STATE_PLAYING);
 }
 
 /* Everything an application can print of a message. */
@@ -323,6 +329,78 @@ test_file_uri (void)
   g_free (props);
   g_free (uri);
   g_free (clip);
+}
+
+/* Into the middle of a file, as a player does. (With sound: if the pictures
+ * are lost, the demuxer waits for the sound that nobody plays yet.) */
+static void
+test_seek (void)
+{
+  gchar *path = g_build_filename (tmp_dir, "sound.mp4", NULL);
+  gchar *desc = g_strdup_printf ("mp4mux name=mux ! filesink location=%s "
+      "videotestsrc num-buffers=240 ! video/x-raw,width=320,height=240,"
+      "framerate=30/1 ! vtenc_h264 realtime=false ! h264parse ! queue ! mux. "
+      "audiotestsrc num-buffers=375 samplesperbuffer=1024 ! audio/x-raw,"
+      "rate=48000 ! avenc_aac ! aacparse ! queue ! mux.", path);
+  GError *err = NULL;
+  GstElement *enc = gst_parse_launch (desc, &err);
+  gchar *uri, *props;
+  GstBus *bus;
+  GstMessage *m;
+  Run r;
+
+  g_free (desc);
+  if (err) {
+    g_test_skip (err->message);
+    g_error_free (err);
+    gst_clear_object (&enc);
+    g_free (path);
+    return;
+  }
+  gst_element_set_state (enc, GST_STATE_PLAYING);
+  bus = gst_element_get_bus (enc);
+  m = gst_bus_timed_pop_filtered (bus, 30 * GST_SECOND,
+      GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+  g_assert_true (m && GST_MESSAGE_TYPE (m) == GST_MESSAGE_EOS);
+  gst_message_unref (m);
+  gst_object_unref (bus);
+  gst_element_set_state (enc, GST_STATE_NULL);
+  gst_object_unref (enc);
+
+  uri = gst_filename_to_uri (path, NULL);
+  props = g_strdup_printf ("uri=%s", uri);
+  /* at the end, and before anything was played */
+  for (guint paused = 0; paused < 2; paused++) {
+    run_start_in (&r, props, paused ? GST_STATE_PAUSED : GST_STATE_PLAYING);
+    if (paused) {
+      gst_element_get_state (r.pipe, NULL, NULL, 10 * GST_SECOND);
+    } else {
+      run_pull (&r, 1000, 20);
+      g_assert_true (r.eos);
+      r.eos = FALSE;
+    }
+    g_assert_true (gst_element_seek (r.pipe, 1.0, GST_FORMAT_TIME,
+            GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE, GST_SEEK_TYPE_SET,
+            5 * GST_SECOND, GST_SEEK_TYPE_SET, 7 * GST_SECOND));
+    gst_element_set_state (r.pipe, GST_STATE_PLAYING);
+    r.last_pts = GST_CLOCK_TIME_NONE;
+    r.frames = 0;
+    /* (the sink says "end" until the muxer has passed on the flush) */
+    for (guint i = 0; i < 100 && r.frames < 58; i++) {
+      g_usleep (20000);
+      run_pull (&r, 1000, 2);
+    }
+    g_assert_cmpuint (r.frames, >=, 58);
+    g_assert_cmpuint (r.frames, <=, 62);
+    g_assert_cmpuint (r.pts_back, ==, 0);
+    if (!paused)
+      run_stop (&r);
+  }
+  run_stop (&r);
+  g_unlink (path);
+  g_free (props);
+  g_free (uri);
+  g_free (path);
 }
 
 static void
@@ -883,6 +961,7 @@ main (int argc, char **argv)
   tmp_dir = g_dir_make_tmp ("mlurisrcbin-test-XXXXXX", NULL);
 
   g_test_add_func ("/urisrcbin/file-uri", test_file_uri);
+  g_test_add_func ("/urisrcbin/seek", test_seek);
   g_test_add_func ("/urisrcbin/rtsp", test_rtsp);
   g_test_add_func ("/urisrcbin/reconnect-after-server-restart",
       test_reconnect_after_server_restart);

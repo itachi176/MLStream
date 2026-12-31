@@ -515,8 +515,16 @@ gst_ml_streammux_aggregate (GstAggregator *agg, gboolean timeout)
   GST_BUFFER_DURATION (out) = duration;
 
   if (GST_CLOCK_TIME_IS_VALID (min_rt)) {
+    GstSegment *seg = &GST_AGGREGATOR_PAD (agg->srcpad)->segment;
+    GstClockTime pts;
+
+    /* The same number, unless a seek has set another start. */
     GST_OBJECT_LOCK (self);
-    GST_AGGREGATOR_PAD (agg->srcpad)->segment.position = min_rt +
+    pts = gst_segment_position_from_running_time (seg, GST_FORMAT_TIME,
+        min_rt);
+    if (GST_CLOCK_TIME_IS_VALID (pts))
+      GST_BUFFER_PTS (out) = pts;
+    seg->position = GST_BUFFER_PTS (out) +
         (GST_CLOCK_TIME_IS_VALID (duration) ? duration : 0);
     GST_OBJECT_UNLOCK (self);
   }
@@ -619,6 +627,14 @@ gst_ml_streammux_start (GstAggregator *agg)
   self->rr_start = 0;
   self->last_pts = GST_CLOCK_TIME_NONE;
   return TRUE;
+}
+
+/* A seek: time starts again. */
+static GstFlowReturn
+gst_ml_streammux_flush (GstAggregator *agg)
+{
+  gst_ml_streammux_start (agg);
+  return GST_FLOW_OK;
 }
 
 static gboolean
@@ -761,6 +777,7 @@ gst_ml_streammux_class_init (GstMLStreamMuxClass *klass)
   agg_class->negotiated_src_caps =
       GST_DEBUG_FUNCPTR (gst_ml_streammux_negotiated_src_caps);
   agg_class->get_next_time = gst_ml_streammux_get_next_time;
+  agg_class->flush = GST_DEBUG_FUNCPTR (gst_ml_streammux_flush);
   agg_class->start = GST_DEBUG_FUNCPTR (gst_ml_streammux_start);
   agg_class->stop = GST_DEBUG_FUNCPTR (gst_ml_streammux_stop);
 

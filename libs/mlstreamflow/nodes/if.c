@@ -32,7 +32,8 @@ static const MLFlowSetting settings[] = {
   {NULL}
 };
 static const MLFlowNodeInfo info = {
-  "if", "If", "Go one way or the other", ports, settings
+  "if", "If", "Go one way or the other", ports, settings,
+  .group = "Rule", .flags = ML_FLOW_NODE_ABOUT_IMAGE
 };
 
 static gboolean
@@ -62,6 +63,13 @@ if_process (MLFlowNode *node, MLFlowFrame *frame)
 }
 
 static void
+if_reads (MLFlowNode *node, GPtrArray *names)
+{
+  if (((MLFlowIf *) node)->rules)
+    ml_flow_rules_reads (((MLFlowIf *) node)->rules, names);
+}
+
+static void
 if_finalize (GObject *object)
 {
   ml_flow_rules_free (((MLFlowIf *) object)->rules);
@@ -75,6 +83,7 @@ ml_flow_if_class_init (MLFlowIfClass *klass)
   klass->parent_class.info = &info;
   klass->parent_class.configure = if_configure;
   klass->parent_class.process = if_process;
+  klass->parent_class.reads = if_reads;
 }
 
 static void
