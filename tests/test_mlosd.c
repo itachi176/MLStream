@@ -132,6 +132,184 @@ expect (GstSample *s, guint x, guint y, RGB want, const gchar *what)
         got.r, got.g, got.b, want.r, want.g, want.b);
 }
 
+/* ---- as a node of a flow ------------------------------------------------ */
+
+/* Box A has mark 1 and values, box B has none; the frame has mark 1. */
+static GstPadProbeReturn
+mark_box_a (GstPad *pad, GstPadProbeInfo *info, gpointer data)
+{
+  MLBatchMeta *b = ml_buffer_get_batch_meta (GST_PAD_PROBE_INFO_BUFFER (info));
+  MLFrameMeta *f = ml_batch_meta_get_frame (b, 0);
+  MLObjectMeta *o = ml_frame_meta_get_object (f, 0);
+  MLClassification c = { 4, 0, 0.5f, "WWWWWWWWWWWW" };
+
+  (void) pad;
+  (void) data;
+  ml_frame_meta_mark (f, 1);
+  ml_object_meta_mark (o, 1);
+  ml_object_meta_add_classification (o, &c);
+  ml_object_meta_set_text (o, g_quark_from_string ("text"), 2, "WWWWWWWW",
+      0.9f);
+  ml_frame_meta_set_number (f, g_quark_from_string ("Gate in"), 3, 1234567);
+  return GST_PAD_PROBE_OK;
+}
+
+/* One black source of 320x240 through mux and mltiler (WxH, 2 tiles across)
+ * or without mltiler (tiler NULL). ' stands for \". */
+static GstSample *
+render_flow (const gchar *osd_props, const gchar *mux_size,
+    const gchar *tiler)
+{
+  gchar **parts = g_strsplit (osd_props, "'", -1);
+  gchar *props = g_strjoinv ("\\\"", parts);
+  gchar *desc = g_strdup_printf ("videotestsrc num-buffers=2 pattern=black ! "
+      "video/x-raw,format=NV12,width=%d,height=%d,framerate=30/1 ! mlupload ! "
+      "m.sink_0 mlstreammux name=m enable-padding=true %s ! %s"
+      "video/x-raw(memory:MLPixelBuffer),format=BGRA ! "
+      "mlosd name=osd border-width=2 %s ! appsink name=sink sync=false", W, H,
+      mux_size, tiler ? tiler : "", props);
+  GError *err = NULL;
+  GstElement *pipe = gst_parse_launch (desc, &err), *sink;
+  GstSample *last = NULL, *s;
+
+  g_assert_no_error (err);
+  add_probe (pipe, "osd", "sink", add_objects, NULL);
+  add_probe (pipe, "osd", "sink", mark_box_a, NULL);
+  sink = gst_bin_get_by_name (GST_BIN (pipe), "sink");
+  if (gst_element_set_state (pipe, GST_STATE_PLAYING) !=
+      GST_STATE_CHANGE_FAILURE)
+    while ((s = gst_app_sink_try_pull_sample (GST_APP_SINK (sink),
+                10 * GST_SECOND))) {
+      if (last)
+        gst_sample_unref (last);
+      last = s;
+    }
+  gst_element_set_state (pipe, GST_STATE_NULL);
+  gst_object_unref (sink);
+  gst_object_unref (pipe);
+  g_strfreev (parts);
+  g_free (props);
+  g_free (desc);
+  return last;
+}
+
+/* How far right the label of box A goes. */
+static guint
+label_end (GstSample *s)
+{
+  guint end = 0;
+
+  for (guint x = 0; x < W; x++) {
+    RGB p = px (s, x, (guint) box_a.top - 2);
+    if (p.r > 200 && ABS ((gint) p.g - class2.g) < 12)
+      end = x;
+  }
+  return end;
+}
+
+static void
+test_marks_and_values (void)
+{
+  const gchar *size = "width=320 height=240";
+  guint x = (guint) box_a.left, y = (guint) (box_a.top + 40), plain, cls;
+  guint bx = (guint) box_b.left, by = (guint) (box_b.top + 20);
+  GstSample *s = render_flow ("", size, NULL);
+
+  expect (s, bx, by, class0, "B without in-marks");
+  cls = label_end (s);
+  gst_sample_unref (s);
+  s = render_flow ("in-marks=2", size, NULL);
+  expect (s, x, y, class2, "A, marked");
+  expect (s, bx, by, black, "B, not marked");
+  gst_sample_unref (s);
+  s = render_flow ("in-marks=4", size, NULL);   /* nor is the frame */
+  expect (s, x, y, black, "A, other mark");
+  gst_sample_unref (s);
+
+  /* no values from upstream: the plain label, without the classification */
+  s = render_flow ("display-values=true upstream=1", size, NULL);
+  plain = label_end (s);
+  g_assert_cmpuint (plain, <, 160);
+  g_assert_cmpuint (cls, >, plain + 40);
+  gst_sample_unref (s);
+  s = render_flow ("display-values=true upstream=4", size, NULL);
+  g_assert_cmpuint (label_end (s), >, plain + 40);
+  gst_sample_unref (s);
+}
+
+#define SHAPES "shapes=\"[{'type':'line','name':'Gate','at':" \
+    "{'*':[[0.25,0.75],[0.75,0.75]]}},{'type':'zone','name':'','at':" \
+    "{'*':[[0.5,0.1],[0.9,0.1],[0.9,0.5],[0.5,0.5]]}}]\" display-bbox=false"
+
+static const RGB line_color = { 255, 204, 0 };
+static const RGB zone_edge = { 0, 204, 255 };
+
+/* (x, y): where 0..1 of the source's picture is on the surface */
+static void
+check_shapes (GstSample *s, gdouble left, gdouble top, gdouble w, gdouble h)
+{
+#define AT(px, py) (guint) (left + (px) * w), (guint) (top + (py) * h)
+  RGB fill = { 0, 31, 38 };
+
+  expect (s, AT (0.7, 0.75), line_color, "line");
+  expect (s, AT (0.2, 0.75), black, "left of the line");
+  expect (s, AT (0.5, 0.75 + 12.0 / h), line_color, "arrow: down is in");
+  expect (s, AT (0.5, 0.75 - 12.0 / h), black, "no arrow on the other side");
+  expect (s, AT (0.9, 0.3), zone_edge, "zone, right edge");
+  expect (s, AT (0.7, 0.4), fill, "in the zone");
+  expect (s, AT (0.95, 0.3), black, "out of the zone");
+}
+
+/* Where the text of the line ends. */
+static guint
+gate_text_end (GstSample *s)
+{
+  guint end = 0;
+
+  for (guint x = 80; x < W; x++)
+    for (guint y = 184; y < 198; y++) {
+      RGB p = px (s, x, y);
+      if (p.r > 200 && p.g > 200 && p.b > 200)
+        end = x;
+    }
+  return end;
+}
+
+static void
+test_shapes (void)
+{
+  GstSample *s = render_flow (SHAPES " display-text=false",
+      "width=320 height=240", NULL);
+
+  check_shapes (s, 0, 0, 320, 240);
+  gst_sample_unref (s);
+  /* 4:3 in 640x240: bars of 160 left and right */
+  s = render_flow (SHAPES " display-text=false", "width=640 height=240", NULL);
+  check_shapes (s, 160, 0, 320, 240);
+  gst_sample_unref (s);
+  /* and squeezed into the left half of 640x480 */
+  s = render_flow (SHAPES " display-text=false", "width=640 height=240",
+      "mltiler rows=1 columns=2 width=640 height=480 ! ");
+  check_shapes (s, 80, 0, 160, 480);
+  gst_sample_unref (s);
+
+  /* the name, and its number when it comes from upstream */
+  s = render_flow (SHAPES " upstream=1", "width=320 height=240", NULL);
+  g_assert_cmpuint (gate_text_end (s), >, 90);
+  g_assert_cmpuint (gate_text_end (s), <, 125);
+  gst_sample_unref (s);
+  s = render_flow (SHAPES " upstream=8", "width=320 height=240", NULL);
+  g_assert_cmpuint (gate_text_end (s), >, 150);
+  gst_sample_unref (s);
+
+  /* wrong ones: an error at start */
+  g_assert_null (render_flow ("shapes=\"{}\"", "width=320 height=240", NULL));
+  g_assert_null (render_flow ("shapes=\"[{'type':'ring'}]\"",
+          "width=320 height=240", NULL));
+  g_assert_null (render_flow ("shapes=\"[{'type':'line','name':'x','at':"
+          "{'*':[[0,0]]}}]\"", "width=320 height=240", NULL));
+}
+
 /* Label: some pixel in the strip just above the box has the class colour. */
 static gboolean
 label_drawn (GstSample *s, const MLRect *r, RGB c)
@@ -293,5 +471,7 @@ main (int argc, char **argv)
   g_test_add_func ("/osd/shared-surface", test_shared_surface);
   g_test_add_func ("/osd/invalid-label", test_invalid_label);
   g_test_add_func ("/osd/fps-overlay", test_fps_overlay);
+  g_test_add_func ("/osd/marks-and-values", test_marks_and_values);
+  g_test_add_func ("/osd/shapes", test_shapes);
   return g_test_run ();
 }

@@ -18,6 +18,8 @@ GST_DEBUG_CATEGORY_STATIC (ml_meta_debug);
 #define MARKS_OBJ(o) (*(guint64 *) &(o)->_reserved[2])
 #define MARKS_FRAME(f) (*(guint64 *) &(f)->_reserved[2])
 #define RAN_FRAME(f) (*(guint64 *) &(f)->_reserved[3])
+/* width << 32 | height; 0: pipeline_width and pipeline_height */
+#define PICTURE_FRAME(f) (*(guint64 *) &(f)->_reserved[4])
 G_STATIC_ASSERT (sizeof (gpointer) == sizeof (guint64));
 
 /* Bound on idle structs kept around; excess is freed. */
@@ -791,17 +793,45 @@ ml_frame_meta_get_marks (const MLFrameMeta *frame)
 }
 
 void
-ml_frame_meta_set_ran (MLFrameMeta *frame, guint port)
+ml_frame_meta_set_ran (MLFrameMeta *frame, guint id)
 {
-  g_return_if_fail (frame != NULL && port < 64);
-  RAN_FRAME (frame) |= ML_PORT_MASK (port);
+  g_return_if_fail (frame != NULL && id < 64);
+  RAN_FRAME (frame) |= ML_PORT_MASK (id);
 }
 
 gboolean
-ml_frame_meta_has_ran (const MLFrameMeta *frame, guint64 ports)
+ml_frame_meta_has_ran (const MLFrameMeta *frame, guint64 ids)
 {
   g_return_val_if_fail (frame != NULL, FALSE);
-  return (RAN_FRAME (frame) & ports) != 0;
+  return (RAN_FRAME (frame) & ids) != 0;
+}
+
+guint64
+ml_frame_meta_get_ran (const MLFrameMeta *frame)
+{
+  g_return_val_if_fail (frame != NULL, 0);
+  return RAN_FRAME (frame);
+}
+
+void
+ml_frame_meta_get_picture_size (const MLFrameMeta *frame, guint *width,
+    guint *height)
+{
+  g_return_if_fail (frame != NULL && width != NULL && height != NULL);
+  *width = frame->pipeline_width;
+  *height = frame->pipeline_height;
+  if (PICTURE_FRAME (frame)) {
+    *width = (guint) (PICTURE_FRAME (frame) >> 32);
+    *height = (guint) PICTURE_FRAME (frame);
+  }
+}
+
+void
+ml_frame_meta_set_picture_size (MLFrameMeta *frame, guint width,
+    guint height)
+{
+  g_return_if_fail (frame != NULL);
+  PICTURE_FRAME (frame) = (guint64) width << 32 | height;
 }
 
 /* ------------------------------------------------------------------------ */

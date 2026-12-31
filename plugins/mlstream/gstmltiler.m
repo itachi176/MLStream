@@ -655,6 +655,7 @@ gst_ml_tiler_transform (GstBaseTransform *trans, GstBuffer *inbuf,
         i--) {
       MLFrameMeta *f = ml_batch_meta_get_frame (out_batch, i);
       MLTileRect t;
+      guint w, h;
 
       if (!tile_for_source (&layout, f->source_id, &t)) {
         ml_batch_meta_remove_frame (out_batch, f);
@@ -666,6 +667,8 @@ gst_ml_tiler_transform (GstBaseTransform *trans, GstBuffer *inbuf,
         map_rect (&o->detector_rect, f, &t);
       }
       f->batch_id = 0;
+      ml_frame_meta_get_picture_size (f, &w, &h);
+      ml_frame_meta_set_picture_size (f, w, h);
       f->pipeline_width = layout.width;
       f->pipeline_height = layout.height;
       f->surface_rect = (MLRect) { t.x, t.y, t.w, t.h };

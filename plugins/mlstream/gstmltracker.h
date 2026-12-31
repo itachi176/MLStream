@@ -16,6 +16,8 @@ struct _GstMLTracker {
 
   /* properties (object lock), applied when the element starts */
   MLTrackerParams params;
+  guint64 in_marks;             /* 0: every object */
+  gint out_port;                /* -1: no marks */
 
   /* streaming thread */
   MLTrackerCore *core;
@@ -23,6 +25,7 @@ struct _GstMLTracker {
   GArray *dets;                 /* MLTrackerDet scratch */
   GPtrArray *objs;              /* MLObjectMeta* matching dets */
   GArray *out;                  /* MLTrackerOut scratch */
+  guint64 reporting;            /* models that say when they looked */
 };
 
 G_END_DECLS

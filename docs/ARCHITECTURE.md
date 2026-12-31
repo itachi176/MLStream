@@ -299,10 +299,11 @@ in objects created by name from the model config file:
   attaching a clean aperture to the shared source buffer, so secondary
   needs `scaler=metal`.
 - **Per-track cache** (`classifier` and `ctc`, `secondary-reinfer-interval`
-  N > 0): (source, object_id) -> classifications and the frame they were
+  N > 0): (source, detector, object_id) -> classifications and the frame they were
   computed on. A tracked object reuses them for N frames, also on batches
   skipped by `interval`; untracked objects are always inferred. Entries
-  not seen for 1024 batches are dropped. 8 streams with tracker and
+  not seen for 1024 batches are dropped, and those of a source that starts
+  again. 8 streams with tracker and
   YOLOv8n-cls on vehicles: 631 frames/s with N=15, 260 with N=0, 738
   without the classifier.
 - **Classification meta**: `MLClassification` (component, class, confidence,
@@ -526,6 +527,20 @@ elements stay one straight chain, whatever the shape of the flow:
   file per node in `libs/mlstreamflow/nodes/`. The base class checks settings
   against the node's own description of them (`MLFlowNodeInfo`) and lets one
   call at a time into the node, so settings can change while it runs.
+- `mlinfer`, `mltracker` and `mlosd` are nodes too (`in-marks`, `out-port`;
+  all off by default, then nothing changes). What a model did not find must
+  not look like what it did not look for: `mlinfer` notes on each frame which
+  models ran (`ml_frame_meta_set_ran()`, by `unique-id`), and `mltracker`
+  predicts the objects of those that did not. This also holds without a flow:
+  two detectors at different `interval`s can share a tracker.
+- Places (`roi`, `shapes`, later lines and zones) are in 0..1 of the source's
+  own picture (`MLFlowPlaces`), so they survive scaling, padding and tiling.
+  `mltiler` keeps the size of the picture before tiling for this
+  (`ml_frame_meta_get_picture_size()`).
+- Two lines of text (`text-rows=auto`): an object under 3 times as wide as
+  high is read whole and as two halves; two lines count as sure as the less
+  sure one, and the surer reading wins. Three inputs instead of one, on tracked
+  objects only once in `secondary-reinfer-interval` frames.
 - `mlnode` runs one node. At EOS a node may still hold results that no
   picture can carry: they go downstream before EOS in the event
   `ml-late-rows`, as a buffer with metadata and no memory.

@@ -17,12 +17,20 @@
  * display-fps: per-source frame rate (new frames of that source reaching
  * mlosd, measured over 1 s windows) in the top-left corner of the frame's
  * area (MLFrameMeta.surface_rect, i.e. its tile after mltiler).
+ *
+ * In a flow (docs/FLOW_CONTRACT.md) it draws the frames and objects that have
+ * a mark of in-marks, the values that the nodes in `upstream` left on them
+ * (display-values), and the lines and zones of the flow (shapes) with their
+ * numbers. The places of shapes are on the source's own picture: they stay
+ * right whatever mlstreammux and mltiler make of its size.
  */
 #include "gstmlosd.h"
 
+#include <math.h>
 #include <string.h>
 
 #include <mlstream/mlbatchmeta.h>
+#include <mlstream/mlflownode.h>
 #include <mlstream/mlpixelbuffermemory.h>
 
 GST_DEBUG_CATEGORY_STATIC (gst_ml_osd_debug);
@@ -35,6 +43,10 @@ enum {
   PROP_BORDER_WIDTH,
   PROP_TEXT_SIZE,
   PROP_DISPLAY_FPS,
+  PROP_DISPLAY_VALUES,
+  PROP_SHAPES,
+  PROP_IN_MARKS,
+  PROP_UPSTREAM,
 };
 
 #define DEFAULT_DISPLAY_BBOX TRUE
@@ -42,6 +54,7 @@ enum {
 #define DEFAULT_BORDER_WIDTH 2.0
 #define DEFAULT_TEXT_SIZE 12.0
 #define DEFAULT_DISPLAY_FPS FALSE
+#define DEFAULT_DISPLAY_VALUES FALSE
 #define FPS_WINDOW_US G_USEC_PER_SEC
 
 #define CAPS GST_VIDEO_CAPS_MAKE_WITH_FEATURES \
@@ -89,11 +102,142 @@ set_rgb (CGContextRef ctx, const guint8 c[3], gboolean fill)
         1.0);
 }
 
+/* ---- what to draw -------------------------------------------------------- */
+
+/* A line or a zone of a flow, with the numbers that its node left on the
+ * frame. */
+typedef struct {
+  gboolean line;                /* else a zone */
+  gchar *name;
+  MLFlowPlaces *at;
+  GQuark in, out;               /* values: "Gate in", "Gate out"; a zone only
+                                 * has "in Area 1" */
+} MLOsdShape;
+
+/* One batch: a copy of the properties. */
+typedef struct {
+  gboolean bbox, text, fps, values;
+  gdouble border, size;
+  guint64 in_marks, upstream;
+  GPtrArray *shapes;
+} DrawOptions;
+
+static void
+shape_free (gpointer p)
+{
+  MLOsdShape *s = p;
+
+  g_free (s->name);
+  ml_flow_places_unref (s->at);
+  g_free (s);
+}
+
+static MLOsdShape *
+shape_new (JsonNode *n, GError **error)
+{
+  JsonObject *o = JSON_NODE_HOLDS_OBJECT (n) ? json_node_get_object (n) :
+      NULL;
+  const gchar *type = o ? json_object_get_string_member_with_default (o,
+      "type", "") : "";
+  const gchar *name = o ? json_object_get_string_member_with_default (o,
+      "name", "") : "";
+  gboolean line = g_str_equal (type, "line");
+  MLFlowPlaces *at;
+  MLOsdShape *s;
+  gchar *q;
+
+  if (!line && !g_str_equal (type, "zone")) {
+    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_BAD_SETTING,
+        "expected {\"type\": \"line\" or \"zone\", \"name\": ..., "
+        "\"at\": ...}");
+    return NULL;
+  }
+  at = ml_flow_places_new (json_object_get_member (o, "at"), line ? 2 : 3,
+      line ? 2 : 20, error);
+  if (!at)
+    return NULL;
+  s = g_new0 (MLOsdShape, 1);
+  s->line = line;
+  s->name = g_strdup (name);
+  s->at = at;
+  q = line ? g_strconcat (name, " in", NULL) : g_strconcat ("in ", name,
+      NULL);
+  s->in = g_quark_from_string (q);
+  g_free (q);
+  if (line) {
+    q = g_strconcat (name, " out", NULL);
+    s->out = g_quark_from_string (q);
+    g_free (q);
+  }
+  return s;
+}
+
+/* json NULL or empty: *shapes NULL. */
+static gboolean
+read_shapes (const gchar *json, GPtrArray **shapes, GError **error)
+{
+  JsonNode *root;
+  GError *err = NULL;
+  GPtrArray *list;
+
+  *shapes = NULL;
+  if (!json || !*json)
+    return TRUE;
+  root = json_from_string (json, &err);
+  list = g_ptr_array_new_with_free_func (shape_free);
+  if (!err && (!root || !JSON_NODE_HOLDS_ARRAY (root)))
+    g_set_error (&err, ML_FLOW_ERROR, ML_FLOW_ERROR_BAD_SETTING,
+        "expected a list");
+  for (guint i = 0; !err && i < json_array_get_length (json_node_get_array
+          (root)); i++) {
+    MLOsdShape *s = shape_new (json_array_get_element (json_node_get_array
+            (root), i), &err);
+    if (s)
+      g_ptr_array_add (list, s);
+  }
+  if (root)
+    json_node_unref (root);
+  if (err) {
+    g_ptr_array_unref (list);
+    g_propagate_prefixed_error (error, err, "shapes: ");
+    return FALSE;
+  }
+  *shapes = list;
+  return TRUE;
+}
+
+/* The values that the nodes before this one left on an object: a result of a
+ * model as "30A12345 0.97", the rest as "speed: 3.5". */
+static void
+append_values (GString *text, const MLObjectMeta *o, guint64 upstream)
+{
+  guint n = ml_object_meta_get_num_values (o);
+
+  for (guint i = 0; i < n; i++) {
+    MLValue v, last;
+
+    ml_object_meta_get_nth_value (o, i, &v);
+    /* one per name: the one that a node would get */
+    if (v.type == ML_VALUE_IMAGE || (upstream && !(upstream &
+                ML_PORT_MASK (v.node))) || !ml_object_meta_get_value (o,
+            v.name, upstream, &last) || last.node != v.node)
+      continue;
+    if (v.type == ML_VALUE_NUMBER)
+      g_string_append_printf (text, " | %s: %g", g_quark_to_string (v.name),
+          v.number);
+    else if (v.score < 1.0f)
+      g_string_append_printf (text, " | %s %.2f", v.text, v.score);
+    else
+      g_string_append_printf (text, " | %s: %s", g_quark_to_string (v.name),
+          v.text);
+  }
+}
+
 /* Label: filled box in the class colour above the object's top-left
  * corner (inside the box when there is no room above), black text. */
 static void
 draw_label (GstMLOsd *self, CGContextRef ctx, const MLObjectMeta *o,
-    const guint8 color[3], guint surf_w)
+    const guint8 color[3], guint surf_w, const DrawOptions *opt)
 {
   gchar text[4 * ML_MAX_LABEL_SIZE];
   CFStringRef str;
@@ -114,8 +258,16 @@ draw_label (GstMLOsd *self, CGContextRef ctx, const MLObjectMeta *o,
         o->object_id, o->confidence);
   else
     g_snprintf (text, sizeof (text), "%s %.2f", name, o->confidence);
-  /* secondary classifiers: "car #3 0.91 | minivan 0.72" */
-  for (guint i = 0; i < ml_object_meta_get_num_classifications (o); i++) {
+  if (opt->values) {
+    GString *s = g_string_new (text);
+    append_values (s, o, opt->upstream);
+    g_strlcpy (text, s->str, sizeof (text));
+    g_string_free (s, TRUE);
+  }
+  /* secondary classifiers: "car #3 0.91 | minivan 0.72" (in a flow their
+   * results are values) */
+  for (guint i = 0; !opt->values &&
+      i < ml_object_meta_get_num_classifications (o); i++) {
     const MLClassification *c = ml_object_meta_get_classification (o, i);
     gsize len = strlen (text);
     if (c->label[0])
@@ -257,16 +409,94 @@ draw_frame_fps (GstMLOsd *self, CGContextRef ctx, const MLFrameMeta *f,
   draw_text_box (self, ctx, text, x + 4, y + 4);
 }
 
+/* " in 3", if the frame has this number. */
+static void
+append_total (GString *text, const MLFrameMeta *f, GQuark name,
+    guint64 upstream, const gchar *what)
+{
+  MLValue v;
+
+  if (name && ml_frame_meta_get_value (f, name, upstream, &v) &&
+      v.type == ML_VALUE_NUMBER)
+    g_string_append_printf (text, "%s%g", what, v.number);
+}
+
+static void
+draw_shape (GstMLOsd *self, CGContextRef ctx, const MLFrameMeta *f,
+    const MLOsdShape *s, const DrawOptions *opt)
+{
+  guint n;
+  const MLFlowPoint *p = ml_flow_places_get (s->at, f->source_id, &n);
+  MLFlowPoint a, b;
+  CGFloat width = MAX (opt->border, 1.0) * 1.5, top;
+  GString *text;
+
+  if (!p)
+    return;
+  a = b = ml_flow_point_to_frame (f, p[0]);
+  top = a.y;
+  CGContextBeginPath (ctx);
+  CGContextMoveToPoint (ctx, a.x, a.y);
+  for (guint i = 1; i < n; i++) {
+    b = ml_flow_point_to_frame (f, p[i]);
+    CGContextAddLineToPoint (ctx, b.x, b.y);
+  }
+  CGContextSetLineWidth (ctx, width);
+  if (s->line) {
+    /* an arrow in the middle, from left to right as seen from the first
+     * point: "in" */
+    CGFloat dx = b.x - a.x, dy = b.y - a.y, len = hypot (dx, dy);
+    CGFloat mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, l = 8 * width;
+
+    CGContextSetRGBStrokeColor (ctx, 1.0, 0.8, 0.0, 1.0);
+    if (len >= 1.0) {
+      dx /= len;
+      dy /= len;
+      CGContextMoveToPoint (ctx, mx, my);
+      CGContextAddLineToPoint (ctx, mx - dy * l, my + dx * l);
+      CGContextMoveToPoint (ctx, mx - dy * l * 0.6 - dx * l * 0.3,
+          my + dx * l * 0.6 - dy * l * 0.3);
+      CGContextAddLineToPoint (ctx, mx - dy * l, my + dx * l);
+      CGContextAddLineToPoint (ctx, mx - dy * l * 0.6 + dx * l * 0.3,
+          my + dx * l * 0.6 + dy * l * 0.3);
+    }
+    CGContextStrokePath (ctx);
+  } else {
+    CGContextClosePath (ctx);
+    CGContextSetRGBStrokeColor (ctx, 0.0, 0.8, 1.0, 1.0);
+    CGContextSetRGBFillColor (ctx, 0.0, 0.8, 1.0, 0.15);
+    CGContextDrawPath (ctx, kCGPathFillStroke);
+  }
+  if (!opt->text)
+    return;
+  text = g_string_new (s->name);
+  append_total (text, f, s->in, opt->upstream, s->line ? "  in " : ": ");
+  append_total (text, f, s->out, opt->upstream, "  out ");
+  if (text->len)
+    draw_text_box (self, ctx, text->str, a.x + width, top + width);
+  g_string_free (text, TRUE);
+}
+
+static gboolean
+frame_came_in (const MLFrameMeta *f, const DrawOptions *opt)
+{
+  return !opt->in_marks || ml_frame_meta_has_mark (f, opt->in_marks);
+}
+
 static void
 draw_frame_objects (GstMLOsd *self, CGContextRef ctx, const MLFrameMeta *f,
-    gboolean bbox, gboolean text, gdouble border, guint surf_w)
+    const DrawOptions *opt, guint surf_w)
 {
+  gdouble border = opt->border;
+
   for (guint k = 0; k < ml_frame_meta_get_num_objects (f); k++) {
     const MLObjectMeta *o = ml_frame_meta_get_object (f, k);
     guint8 color[3];
 
+    if (opt->in_marks && !ml_object_meta_has_mark (o, opt->in_marks))
+      continue;
     ml_osd_class_color (o->class_id, color);
-    if (bbox && border > 0) {
+    if (opt->bbox && border > 0) {
       set_rgb (ctx, color, FALSE);
       CGContextSetLineWidth (ctx, border);
       /* stroke inside the box so it stays within the object */
@@ -274,43 +504,31 @@ draw_frame_objects (GstMLOsd *self, CGContextRef ctx, const MLFrameMeta *f,
                   o->rect.top, o->rect.width, o->rect.height), border / 2,
               border / 2));
     }
-    if (text)
-      draw_label (self, ctx, o, color, surf_w);
+    if (opt->text)
+      draw_label (self, ctx, o, color, surf_w, opt);
   }
 }
 
 static GstFlowReturn
-gst_ml_osd_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
+draw_batch (GstMLOsd *self, GstBuffer *buf, MLBatchMeta *batch,
+    const DrawOptions *opt)
 {
-  GstMLOsd *self = GST_ML_OSD (trans);
-  MLBatchMeta *batch = ml_buffer_get_batch_meta (buf);
-  gboolean bbox, text, fps;
-  gdouble border, size;
   guint n_mem;
   const MLOsdFps *frame_fps[ML_MAX_BATCH_SIZE] = { NULL };
   gint64 now = g_get_monotonic_time ();
-
-  if (!batch)
-    return GST_FLOW_OK;
-
-  GST_OBJECT_LOCK (self);
-  bbox = self->display_bbox;
-  text = self->display_text;
-  border = self->border_width;
-  size = self->text_size;
-  fps = self->display_fps;
-  GST_OBJECT_UNLOCK (self);
 
   /* Count every frame, drawn or not, so the rate is right when toggled. */
   for (guint i = 0; i < ml_batch_meta_get_num_frames (batch) &&
       i < ML_MAX_BATCH_SIZE; i++)
     frame_fps[i] = fps_tick (self, ml_batch_meta_get_frame (batch, i), now);
 
-  if ((text || fps) && (!self->font || self->font_size != size)) {
+  if ((opt->text || opt->fps) && (!self->font ||
+          self->font_size != opt->size)) {
     if (self->font)
       CFRelease (self->font);
-    self->font = CTFontCreateWithName (CFSTR ("Helvetica-Bold"), size, NULL);
-    self->font_size = size;
+    self->font = CTFontCreateWithName (CFSTR ("Helvetica-Bold"), opt->size,
+        NULL);
+    self->font_size = opt->size;
   }
 
   /* One context per surface; draw every frame that lives on it. */
@@ -323,7 +541,8 @@ gst_ml_osd_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
     for (guint i = 0; i < ml_batch_meta_get_num_frames (batch) && !any; i++) {
       const MLFrameMeta *f = ml_batch_meta_get_frame (batch, i);
       any = f->batch_id == surface &&
-          (fps || ml_frame_meta_get_num_objects (f) > 0);
+          (opt->fps || (frame_came_in (f, opt) && (opt->shapes ||
+                      ml_frame_meta_get_num_objects (f) > 0)));
     }
     if (!any || !pb)
       continue;
@@ -362,8 +581,12 @@ gst_ml_osd_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
       const MLFrameMeta *f = ml_batch_meta_get_frame (batch, i);
       if (f->batch_id != surface)
         continue;
-      draw_frame_objects (self, ctx, f, bbox, text, border, (guint) w);
-      if (fps && i < ML_MAX_BATCH_SIZE)
+      if (frame_came_in (f, opt)) {
+        for (guint k = 0; opt->shapes && k < opt->shapes->len; k++)
+          draw_shape (self, ctx, f, g_ptr_array_index (opt->shapes, k), opt);
+        draw_frame_objects (self, ctx, f, opt, (guint) w);
+      }
+      if (opt->fps && i < ML_MAX_BATCH_SIZE)
         draw_frame_fps (self, ctx, f, frame_fps[i]);
     }
 
@@ -375,7 +598,86 @@ gst_ml_osd_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
   return GST_FLOW_OK;
 }
 
+static GstFlowReturn
+gst_ml_osd_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
+{
+  GstMLOsd *self = GST_ML_OSD (trans);
+  MLBatchMeta *batch = ml_buffer_get_batch_meta (buf);
+  DrawOptions opt;
+  GstFlowReturn ret;
+
+  if (!batch)
+    return GST_FLOW_OK;
+
+  GST_OBJECT_LOCK (self);
+  opt = (DrawOptions) {
+    .bbox = self->display_bbox, .text = self->display_text,
+    .fps = self->display_fps, .values = self->display_values,
+    .border = self->border_width, .size = self->text_size,
+    .in_marks = self->in_marks, .upstream = self->upstream,
+    .shapes = self->shapes ? g_ptr_array_ref (self->shapes) : NULL,
+  };
+  GST_OBJECT_UNLOCK (self);
+  ret = draw_batch (self, buf, batch, &opt);
+  g_clear_pointer (&opt.shapes, g_ptr_array_unref);
+  return ret;
+}
+
 /* ------------------------------------------------------------------------ */
+
+/* Wrong ones: an error at start, a warning while running (the old ones
+ * stay). */
+static void
+set_shapes (GstMLOsd *self, const gchar *json)
+{
+  GPtrArray *shapes = NULL, *old = NULL;
+  GError *err = NULL;
+  gboolean ok = read_shapes (json, &shapes, &err);
+
+  GST_OBJECT_LOCK (self);
+  if (ok || !self->running) {
+    old = self->shapes;
+    self->shapes = shapes;
+    g_free (self->shapes_json);
+    self->shapes_json = g_strdup (json);
+  }
+  GST_OBJECT_UNLOCK (self);
+  g_clear_pointer (&old, g_ptr_array_unref);
+  if (err && self->running)
+    GST_ELEMENT_WARNING (self, RESOURCE, SETTINGS, ("%s", err->message),
+        ("shapes not changed"));
+  g_clear_error (&err);
+}
+
+static gboolean
+gst_ml_osd_start (GstBaseTransform *trans)
+{
+  GstMLOsd *self = GST_ML_OSD (trans);
+  GPtrArray *shapes = NULL;
+  GError *err = NULL;
+  gchar *json;
+
+  GST_OBJECT_LOCK (self);
+  json = g_strdup (self->shapes_json);
+  self->running = TRUE;
+  GST_OBJECT_UNLOCK (self);
+  if (!read_shapes (json, &shapes, &err)) {
+    GST_ELEMENT_ERROR (self, RESOURCE, SETTINGS, ("%s", err->message),
+        (NULL));
+    g_error_free (err);
+    self->running = FALSE;
+  }
+  g_clear_pointer (&shapes, g_ptr_array_unref);
+  g_free (json);
+  return self->running;
+}
+
+static gboolean
+gst_ml_osd_stop (GstBaseTransform *trans)
+{
+  GST_ML_OSD (trans)->running = FALSE;
+  return TRUE;
+}
 
 static void
 gst_ml_osd_set_property (GObject *object, guint prop_id, const GValue *value,
@@ -383,6 +685,10 @@ gst_ml_osd_set_property (GObject *object, guint prop_id, const GValue *value,
 {
   GstMLOsd *self = GST_ML_OSD (object);
 
+  if (prop_id == PROP_SHAPES) {
+    set_shapes (self, g_value_get_string (value));
+    return;
+  }
   GST_OBJECT_LOCK (self);
   switch (prop_id) {
     case PROP_DISPLAY_BBOX:
@@ -399,6 +705,15 @@ gst_ml_osd_set_property (GObject *object, guint prop_id, const GValue *value,
       break;
     case PROP_DISPLAY_FPS:
       self->display_fps = g_value_get_boolean (value);
+      break;
+    case PROP_DISPLAY_VALUES:
+      self->display_values = g_value_get_boolean (value);
+      break;
+    case PROP_IN_MARKS:
+      self->in_marks = g_value_get_uint64 (value);
+      break;
+    case PROP_UPSTREAM:
+      self->upstream = g_value_get_uint64 (value);
       break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -429,6 +744,18 @@ gst_ml_osd_get_property (GObject *object, guint prop_id, GValue *value,
     case PROP_DISPLAY_FPS:
       g_value_set_boolean (value, self->display_fps);
       break;
+    case PROP_DISPLAY_VALUES:
+      g_value_set_boolean (value, self->display_values);
+      break;
+    case PROP_SHAPES:
+      g_value_set_string (value, self->shapes_json);
+      break;
+    case PROP_IN_MARKS:
+      g_value_set_uint64 (value, self->in_marks);
+      break;
+    case PROP_UPSTREAM:
+      g_value_set_uint64 (value, self->upstream);
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
   }
@@ -443,6 +770,8 @@ gst_ml_osd_finalize (GObject *object)
   if (self->font)
     CFRelease (self->font);
   g_hash_table_destroy (self->fps_stats);
+  g_free (self->shapes_json);
+  g_clear_pointer (&self->shapes, g_ptr_array_unref);
   if (self->colorspace)
     CGColorSpaceRelease (self->colorspace);
   G_OBJECT_CLASS (gst_ml_osd_parent_class)->finalize (object);
@@ -480,6 +809,25 @@ gst_ml_osd_class_init (GstMLOsdClass *klass)
       g_param_spec_boolean ("display-fps", "Display FPS",
           "Per-source frame rate in the top-left corner of each frame/tile",
           DEFAULT_DISPLAY_FPS, flags));
+  g_object_class_install_property (gobject_class, PROP_DISPLAY_VALUES,
+      g_param_spec_boolean ("display-values", "Display values",
+          "Labels show the named values of a flow (text, zone, ...) instead "
+          "of the classifications", DEFAULT_DISPLAY_VALUES, flags));
+  g_object_class_install_property (gobject_class, PROP_SHAPES,
+      g_param_spec_string ("shapes", "Shapes",
+          "Lines and zones to draw, places in 0..1 of the source's picture: "
+          "[{\"type\":\"line\",\"name\":\"Gate\","
+          "\"at\":{\"*\":[[0.1,0.5],[0.9,0.5]]}}]; the arrow of a line shows "
+          "\"in\"", NULL, flags));
+  g_object_class_install_property (gobject_class, PROP_IN_MARKS,
+      g_param_spec_uint64 ("in-marks", "In marks",
+          "Draw frames and objects with one of these marks (bit N: output "
+          "port N of an earlier node of a flow; 0: everything)", 0,
+          G_MAXUINT64, 0, flags));
+  g_object_class_install_property (gobject_class, PROP_UPSTREAM,
+      g_param_spec_uint64 ("upstream", "Upstream",
+          "Output ports of all nodes before this one: only their values are "
+          "drawn (0: every value)", 0, G_MAXUINT64, 0, flags));
 
   gst_element_class_add_static_pad_template (element_class, &sink_template);
   gst_element_class_add_static_pad_template (element_class, &src_template);
@@ -490,6 +838,8 @@ gst_ml_osd_class_init (GstMLOsdClass *klass)
 
   trans_class->passthrough_on_same_caps = FALSE;
   trans_class->transform_ip = GST_DEBUG_FUNCPTR (gst_ml_osd_transform_ip);
+  trans_class->start = GST_DEBUG_FUNCPTR (gst_ml_osd_start);
+  trans_class->stop = GST_DEBUG_FUNCPTR (gst_ml_osd_stop);
 }
 
 static void
@@ -500,6 +850,7 @@ gst_ml_osd_init (GstMLOsd *self)
   self->border_width = DEFAULT_BORDER_WIDTH;
   self->text_size = DEFAULT_TEXT_SIZE;
   self->display_fps = DEFAULT_DISPLAY_FPS;
+  self->display_values = DEFAULT_DISPLAY_VALUES;
   self->fps_stats = g_hash_table_new_full (g_direct_hash, g_direct_equal,
       NULL, g_free);
   self->colorspace = CGColorSpaceCreateWithName (kCGColorSpaceSRGB);

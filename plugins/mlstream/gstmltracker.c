@@ -14,7 +14,12 @@
  *     are, object_id = ML_UNTRACKED_OBJECT_ID; nothing is removed;
  *   - on frames mlinfer skipped (interval), objects are added at the
  *     predicted position of every active track, so boxes and ids stay on
- *     screen and downstream analytics see every frame.
+ *     screen and downstream analytics see every frame. Several models can
+ *     feed one tracker, each at its own interval: only the tracks of those
+ *     that skipped the frame are predicted.
+ *
+ * In a flow (docs/FLOW_CONTRACT.md) it tracks the objects that have a mark
+ * of in-marks and marks what goes on, predicted objects too, with out-port.
  *
  * Track state is per source; it is reset when a source's frame numbers go
  * back (stream restarted) and on flush.
@@ -36,6 +41,8 @@ enum {
   PROP_MAX_AGE,
   PROP_MIN_HITS,
   PROP_CLASS_AGNOSTIC,
+  PROP_IN_MARKS,
+  PROP_OUT_PORT,
 };
 
 static GstStaticPadTemplate sink_template = GST_STATIC_PAD_TEMPLATE ("sink",
@@ -66,13 +73,42 @@ gst_ml_tracker_algorithm_get_type (void)
   return type;
 }
 
+typedef struct {
+  GstMLTracker *self;
+  const MLFrameMeta *frame;
+  gboolean in;                  /* the frame came to this node */
+} Looked;
+
+static gboolean
+model_looked (gint component_id, gpointer user_data)
+{
+  const Looked *l = user_data;
+  const GstMLTracker *self = l->self;
+
+  if (!l->in)
+    return FALSE;
+  for (guint i = 0; i < self->dets->len; i++)
+    if (g_array_index (self->dets, MLTrackerDet, i).component_id ==
+        component_id)
+      return TRUE;
+  if (component_id >= 0 && component_id < 64 &&
+      (self->reporting & ML_PORT_MASK (component_id)))
+    return ml_frame_meta_has_ran (l->frame, ML_PORT_MASK (component_id));
+  /* objects from elsewhere, e.g. added in Python */
+  return l->frame->infer_done || ml_frame_meta_get_num_objects (l->frame) > 0;
+}
+
 static void
 track_frame (GstMLTracker *self, MLFrameMeta *f)
 {
   guint n = ml_frame_meta_get_num_objects (f);
   gpointer last;
   gint64 next;
-  gboolean has_dets = f->infer_done || n > 0;
+  Looked looked = { self, f,
+    !self->in_marks || ml_frame_meta_has_mark (f, self->in_marks)
+  };
+
+  self->reporting |= ml_frame_meta_get_ran (f);
 
   /* frame numbers going back: the source restarted */
   if (g_hash_table_lookup_extended (self->last_frame,
@@ -87,9 +123,13 @@ track_frame (GstMLTracker *self, MLFrameMeta *f)
 
   g_array_set_size (self->dets, 0);
   g_ptr_array_set_size (self->objs, 0);
-  for (guint i = 0; i < n; i++) {
+  for (guint i = 0; looked.in && i < n; i++) {
     MLObjectMeta *o = ml_frame_meta_get_object (f, i);
     MLTrackerDet d;
+    if (self->in_marks && !ml_object_meta_has_mark (o, self->in_marks))
+      continue;
+    if (self->out_port >= 0)
+      ml_object_meta_mark (o, self->out_port);
     if (o->parent)              /* secondary results ride on their parent */
       continue;
     d.rect = o->detector_rect.width > 0 ? o->detector_rect : o->rect;
@@ -101,9 +141,13 @@ track_frame (GstMLTracker *self, MLFrameMeta *f)
     g_ptr_array_add (self->objs, o);
   }
 
-  ml_tracker_core_update (self->core, f->source_id,
-      (MLTrackerDet *) self->dets->data, self->dets->len, has_dets,
-      self->out);
+  ml_tracker_core_update_models (self->core, f->source_id,
+      (MLTrackerDet *) self->dets->data, self->dets->len, model_looked,
+      &looked, self->out);
+  if (!looked.in)               /* tracks only get older */
+    return;
+  if (self->out_port >= 0)
+    ml_frame_meta_mark (f, self->out_port);
 
   for (guint i = 0; i < self->out->len; i++) {
     const MLTrackerOut *t = &g_array_index (self->out, MLTrackerOut, i);
@@ -120,7 +164,7 @@ track_frame (GstMLTracker *self, MLFrameMeta *f)
       }
       continue;
     }
-    /* predicted object on a frame without detections */
+    /* predicted object: its model skipped the frame */
     o = ml_batch_meta_acquire_object (f->batch);
     o->unique_component_id = t->component_id;
     o->class_id = t->class_id;
@@ -130,6 +174,8 @@ track_frame (GstMLTracker *self, MLFrameMeta *f)
     o->rect = t->rect;
     o->detector_rect = (MLRect) { 0, 0, 0, 0 };
     ml_object_meta_set_label (o, t->label);
+    if (self->out_port >= 0)
+      ml_object_meta_mark (o, self->out_port);
     ml_frame_meta_add_object (f, o);
   }
 }
@@ -157,6 +203,7 @@ gst_ml_tracker_start (GstBaseTransform *trans)
   p = self->params;
   GST_OBJECT_UNLOCK (self);
   self->core = ml_tracker_core_new (&p);
+  self->reporting = 0;
   g_hash_table_remove_all (self->last_frame);
   return TRUE;
 }
@@ -215,6 +262,12 @@ gst_ml_tracker_set_property (GObject *object, guint prop_id,
     case PROP_CLASS_AGNOSTIC:
       self->params.class_agnostic = g_value_get_boolean (value);
       break;
+    case PROP_IN_MARKS:
+      self->in_marks = g_value_get_uint64 (value);
+      break;
+    case PROP_OUT_PORT:
+      self->out_port = g_value_get_int (value);
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
   }
@@ -252,6 +305,12 @@ gst_ml_tracker_get_property (GObject *object, guint prop_id, GValue *value,
       break;
     case PROP_CLASS_AGNOSTIC:
       g_value_set_boolean (value, self->params.class_agnostic);
+      break;
+    case PROP_IN_MARKS:
+      g_value_set_uint64 (value, self->in_marks);
+      break;
+    case PROP_OUT_PORT:
+      g_value_set_int (value, self->out_port);
       break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -322,6 +381,15 @@ gst_ml_tracker_class_init (GstMLTrackerClass *klass)
       g_param_spec_boolean ("class-agnostic", "Class agnostic",
           "Match detections to tracks of any class of the same model",
           d.class_agnostic, flags));
+  g_object_class_install_property (gobject_class, PROP_IN_MARKS,
+      g_param_spec_uint64 ("in-marks", "In marks",
+          "Track the objects with one of these marks (bit N: output port N "
+          "of an earlier node of a flow; 0: every object)", 0, G_MAXUINT64,
+          0, flags));
+  g_object_class_install_property (gobject_class, PROP_OUT_PORT,
+      g_param_spec_int ("out-port", "Out port",
+          "Mark what goes on with this output port, unique in the flow (-1: "
+          "no marks)", -1, 63, -1, flags));
 
   gst_element_class_add_static_pad_template (element_class, &sink_template);
   gst_element_class_add_static_pad_template (element_class, &src_template);
@@ -341,6 +409,7 @@ static void
 gst_ml_tracker_init (GstMLTracker *self)
 {
   ml_tracker_params_init (&self->params);
+  self->out_port = -1;
   self->last_frame = g_hash_table_new (g_direct_hash, g_direct_equal);
   self->dets = g_array_new (FALSE, FALSE, sizeof (MLTrackerDet));
   self->objs = g_ptr_array_new ();

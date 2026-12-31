@@ -83,6 +83,7 @@ json_glib_dep = dependency('json-glib-1.0', version : '>= 1.6')
 mlstreamflow_lib = shared_library('mlstreamflow',
   'mlstreamflow/mlflownode.c',
   'mlstreamflow/mlflowrules.c',
+  'mlstreamflow/mlflowplaces.c',
   'mlstreamflow/nodes/filter.c',
   'mlstreamflow/nodes/if.c',
   include_directories : mlstream_inc,

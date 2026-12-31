@@ -5,6 +5,7 @@
 #include <gst/base/gstbasetransform.h>
 #include <gst/video/video.h>
 #include <mlstream/mlbatchmeta.h>
+#include <mlstream/mlflownode.h>
 #include <mlstream/mlinfer.h>
 #include <mlstream/mlinferbackend.h>
 #include <mlstream/mlinfertask.h>
@@ -25,6 +26,16 @@ struct _GstMLInfer {
   /* properties */
   gchar *config_file;
   gint interval_override;       /* -1 = use config */
+  gchar *overrides;             /* JSON, over config_file; NULL */
+  /* a node of a flow */
+  guint64 in_marks;             /* 0: everything */
+  gint out_port;                /* -1: no marks, no values */
+  gchar *value_name;            /* NULL: no value */
+  /* object lock: can change while running */
+  gchar *roi;                   /* JSON; NULL: the whole picture */
+  MLFlowPlaces *roi_places;     /* the same, read; NULL when stopped */
+  gdouble crop_pad;             /* percent */
+  gboolean running;
 
   /* state (READY..PLAYING) */
   MLInferConfig config;
@@ -46,6 +57,7 @@ struct _GstMLInfer {
   gboolean use_cache;
   GMutex cache_lock;
   GHashTable *cache;            /* CacheKey* -> CacheEntry* */
+  GHashTable *last_frame;       /* source_id -> last frame_num */
 };
 
 G_END_DECLS

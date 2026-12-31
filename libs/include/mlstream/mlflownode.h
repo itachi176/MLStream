@@ -103,6 +103,30 @@ gboolean ml_flow_frame_get_total (const MLFlowFrame *frame, GQuark name,
  * scaled with enable-padding. */
 MLRect ml_flow_rect_to_source (const MLFrameMeta *frame, const MLRect *rect);
 
+/* ---- places on the picture ----------------------------------------------- */
+
+/* 0..1 of the width and height of the source's own picture. */
+typedef struct {
+  gfloat x, y;
+} MLFlowPoint;
+
+/* Points for each source (lines, zones, crop areas), as in a flow file:
+ *   {"*": [[0.1, 0.5], [0.9, 0.5]], "2": [[0, 0.3], [1, 0.4]]}
+ * "*" is for the sources without points of their own. */
+typedef struct _MLFlowPlaces MLFlowPlaces;
+
+MLFlowPlaces *ml_flow_places_new (JsonNode *at, guint min_points,
+    guint max_points, GError **error);
+MLFlowPlaces *ml_flow_places_ref (MLFlowPlaces *places);
+void ml_flow_places_unref (MLFlowPlaces *places);
+/* NULL: this source has none. */
+const MLFlowPoint *ml_flow_places_get (const MLFlowPlaces *places,
+    guint source_id, guint *n_points);
+
+/* In pixels of the surface the frame is on, also after mltiler. */
+MLFlowPoint ml_flow_point_to_frame (const MLFrameMeta *frame,
+    MLFlowPoint point);
+
 /* ---- the class ---------------------------------------------------------- */
 
 #define ML_TYPE_FLOW_NODE (ml_flow_node_get_type ())

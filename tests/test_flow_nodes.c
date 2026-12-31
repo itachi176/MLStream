@@ -4,6 +4,7 @@
  *   - registry and settings: defaults, unknown and wrong ones
  *   - rules: every comparison, missing values, parent, frame
  *   - Filter and If on their own
+ *   - places on the picture: reading them, where they are on a frame
  *   - mlnode in a pipeline: branches and joins by marks, only values from
  *     upstream, settings changed while running, late rows before EOS, restart
  *     of a source, errors at start
@@ -237,6 +238,90 @@ test_rules (void)
   g_assert_false (match (&fr, NULL, "label", "=", "\"open\"", FALSE));
 
   g_ptr_array_unref (fr.rows);
+  gst_buffer_unref (buf);
+}
+
+/* ---- places on the picture ------------------------------------------------- */
+
+static void
+assert_point (const MLFrameMeta *f, gfloat px, gfloat py, gfloat x, gfloat y)
+{
+  MLFlowPoint p = ml_flow_point_to_frame (f, (MLFlowPoint) { px, py });
+
+  g_assert_cmpfloat_with_epsilon (p.x, x, 0.01f);
+  g_assert_cmpfloat_with_epsilon (p.y, y, 0.01f);
+}
+
+static void
+test_places (void)
+{
+  static const struct { const gchar *json, *part; } wrong[] = {
+    {"[[0,0],[1,1]]", "each source"}, {"{}", "each source"},
+    {"{\"*\":[[0,0]]}", "2 to 3 points"}, {"{\"*\":3}", "2 to 3 points"},
+    {"{\"*\":[[0,0],[1,1],[0,1],[1,0]]}", "2 to 3 points"},
+    {"{\"*\":[[0,0],[1.01,1]]}", "point 2"},
+    {"{\"*\":[[0,-0.1],[1,1]]}", "point 1"},
+    {"{\"*\":[[0,0],[1]]}", "point 2"}, {"{\"*\":[[0,0],[\"1\",1]]}", "from 0"},
+    {"{\"front\":[[0,0],[1,1]]}", "\"front\""},
+    {"{\"*\":[[0,0],[1,1]],\"-1\":[[0,0],[1,1]]}", "\"-1\""},
+  };
+  GError *err = NULL;
+  JsonNode *n;
+  MLFlowPlaces *pl;
+  GstBuffer *buf = make_scene (0);
+  MLFrameMeta *f = ml_batch_meta_get_frame (ml_buffer_get_batch_meta (buf), 0);
+  const MLFlowPoint *p;
+  MLRect r;
+  guint count, w, h;
+
+  for (guint i = 0; i < G_N_ELEMENTS (wrong); i++) {
+    n = json_from_string (wrong[i].json, NULL);
+    g_assert_null (ml_flow_places_new (n, 2, 3, &err));
+    g_assert_error (err, ML_FLOW_ERROR, ML_FLOW_ERROR_BAD_SETTING);
+    if (!strstr (err->message, wrong[i].part))
+      g_error ("%s: \"%s\" is not in \"%s\"", wrong[i].json, wrong[i].part,
+          err->message);
+    g_clear_error (&err);
+    json_node_unref (n);
+  }
+
+  n = json_from_string ("{\"*\":[[0,0.5],[1,0.25]],"
+      "\"2\":[[0,0],[1,0],[1,1]]}", NULL);
+  pl = ml_flow_places_new (n, 2, 3, &err);
+  json_node_unref (n);
+  g_assert_no_error (err);
+  p = ml_flow_places_get (pl, 0, &count);
+  g_assert_cmpuint (count, ==, 2);
+  g_assert_cmpfloat (p[1].y, ==, 0.25f);
+  ml_flow_places_get (pl, 2, &count);
+  g_assert_cmpuint (count, ==, 3);
+  ml_flow_places_unref (pl);
+  n = json_from_string ("{\"1\":[[0,0],[1,1]]}", NULL);
+  pl = ml_flow_places_new (n, 2, 2, NULL);
+  json_node_unref (n);
+  g_assert_null (ml_flow_places_get (pl, 0, &count));
+  g_assert_cmpuint (count, ==, 0);
+  ml_flow_places_unref (pl);
+
+  /* 4:3 in the middle of 1280x720: 960 wide from x = 160 */
+  assert_point (f, 0, 0, 160, 0);
+  assert_point (f, 1, 1, 1120, 720);
+  assert_point (f, 0.5f, 0.25f, 640, 180);
+  r = ml_flow_rect_to_source (f, &(MLRect) { 640, 180, 15, 15 });
+  g_assert_cmpfloat_with_epsilon (r.left, 320, 0.01f);
+  g_assert_cmpfloat_with_epsilon (r.top, 120, 0.01f);
+
+  /* the right half of a tiled 1920x1080: the picture is stretched into it */
+  ml_frame_meta_get_picture_size (f, &w, &h);
+  ml_frame_meta_set_picture_size (f, w, h);
+  f->pipeline_width = 1920;
+  f->pipeline_height = 1080;
+  f->surface_rect = (MLRect) { 960, 0, 960, 1080 };
+  ml_frame_meta_get_picture_size (f, &w, &h);
+  g_assert_cmpuint (w, ==, 1280);
+  g_assert_cmpuint (h, ==, 720);
+  assert_point (f, 0, 0, 960 + 120, 0);
+  assert_point (f, 1, 1, 960 + 840, 1080);
   gst_buffer_unref (buf);
 }
 
@@ -566,6 +651,7 @@ main (int argc, char **argv)
   ml_flow_node_register (counter_get_type ());
   g_test_add_func ("/flow/settings", test_settings);
   g_test_add_func ("/flow/rules", test_rules);
+  g_test_add_func ("/flow/places", test_places);
   g_test_add_func ("/flow/branches", test_branches);
   g_test_add_func ("/flow/late-rows-and-restart", test_late_rows_and_restart);
   g_test_add_func ("/flow/errors-at-start", test_errors_at_start);

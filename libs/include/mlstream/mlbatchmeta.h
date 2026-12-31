@@ -259,9 +259,21 @@ void ml_frame_meta_mark (MLFrameMeta *frame, guint port);
 gboolean ml_frame_meta_has_mark (const MLFrameMeta *frame, guint64 ports);
 guint64 ml_frame_meta_get_marks (const MLFrameMeta *frame);
 
-/* Which models looked at this frame. infer_done only says that one did. */
-void ml_frame_meta_set_ran (MLFrameMeta *frame, guint port);
-gboolean ml_frame_meta_has_ran (const MLFrameMeta *frame, guint64 ports);
+/* Which models looked at this frame (infer_done only says that one did), by
+ * mlinfer's unique-id, 0..63: the unique_component_id of its objects. */
+void ml_frame_meta_set_ran (MLFrameMeta *frame, guint id);
+gboolean ml_frame_meta_has_ran (const MLFrameMeta *frame, guint64 ids);
+guint64 ml_frame_meta_get_ran (const MLFrameMeta *frame);
+
+/* ---- Size of the picture ------------------------------------------------- */
+
+/* Resolution at muxer output, also after mltiler (pipeline_width and
+ * pipeline_height are those of the whole surface then). */
+void ml_frame_meta_get_picture_size (const MLFrameMeta *frame, guint *width,
+    guint *height);
+/* For elements that put the frame on another surface. */
+void ml_frame_meta_set_picture_size (MLFrameMeta *frame, guint width,
+    guint height);
 
 /* ---- Diagnostics ------------------------------------------------------- */
 

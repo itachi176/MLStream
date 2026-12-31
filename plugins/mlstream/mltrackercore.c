@@ -41,6 +41,7 @@ typedef struct {
   gint component_id;
   gchar label[ML_MAX_LABEL_SIZE];
   gboolean matched;             /* scratch, current frame */
+  gboolean looked;              /* the same: its model saw this frame */
 } Track;
 
 typedef struct {
@@ -352,8 +353,9 @@ match_round (MLTrackerCore *core, Source *src, const MLTrackerDet *dets,
 }
 
 void
-ml_tracker_core_update (MLTrackerCore *core, guint source_id,
-    const MLTrackerDet *dets, guint n, gboolean has_detections, GArray *out)
+ml_tracker_core_update_models (MLTrackerCore *core, guint source_id,
+    const MLTrackerDet *dets, guint n, MLTrackerRanFunc ran,
+    gpointer user_data, GArray *out)
 {
   const MLTrackerParams *P = &core->p;
   Source *src = get_source (core, source_id);
@@ -367,26 +369,7 @@ ml_tracker_core_update (MLTrackerCore *core, guint source_id,
       track_predict (t);
     t->since_update++;
     t->matched = FALSE;
-  }
-
-  if (!has_detections) {
-    /* report the active tracks where they are expected to be (IOU: where
-     * they were last seen) */
-    for (guint i = 0; i < src->tracks->len; i++) {
-      Track *t = g_ptr_array_index (src->tracks, i);
-      MLTrackerOut o;
-      if (t->state != TRACK_ACTIVE)
-        continue;
-      o.det_index = -1;
-      o.id = t->id;
-      o.rect = track_rect (t);
-      o.score = t->score;
-      o.class_id = t->class_id;
-      o.label = t->label;
-      o.component_id = t->component_id;
-      g_array_append_val (out, o);
-    }
-    goto age;
+    t->looked = ran (t->component_id, user_data);
   }
 
   det_track = g_newa (gint, MAX (n, 1));
@@ -419,6 +402,8 @@ ml_tracker_core_update (MLTrackerCore *core, guint source_id,
       } else if (t->state == TRACK_LOST) {
         t->state = TRACK_ACTIVE;
       }
+    } else if (!t->looked) {
+      continue;                 /* nothing is known: neither lost nor dead */
     } else if (t->state == TRACK_TENTATIVE) {
       g_ptr_array_remove_index (src->tracks, i);
       /* det_track indices past i shifted: fix them */
@@ -464,10 +449,42 @@ ml_tracker_core_update (MLTrackerCore *core, guint source_id,
     g_array_append_val (out, o);
   }
 
-age:
+  /* where the active tracks of the other models are expected to be (IOU:
+   * where they were last seen) */
+  for (guint i = 0; i < src->tracks->len; i++) {
+    Track *t = g_ptr_array_index (src->tracks, i);
+    MLTrackerOut o;
+    if (t->matched || t->looked || t->state != TRACK_ACTIVE)
+      continue;
+    o.det_index = -1;
+    o.id = t->id;
+    o.rect = track_rect (t);
+    o.score = t->score;
+    o.class_id = t->class_id;
+    o.label = t->label;
+    o.component_id = t->component_id;
+    g_array_append_val (out, o);
+  }
+
   for (guint i = src->tracks->len; i-- > 0;) {
     Track *t = g_ptr_array_index (src->tracks, i);
     if (t->since_update > P->max_age)
       g_ptr_array_remove_index (src->tracks, i);
   }
+}
+
+static gboolean
+same_answer (gint component_id, gpointer user_data)
+{
+  (void) component_id;
+  return GPOINTER_TO_INT (user_data);
+}
+
+void
+ml_tracker_core_update (MLTrackerCore *core, guint source_id,
+    const MLTrackerDet *dets, guint n, gboolean has_detections, GArray *out)
+{
+  ml_tracker_core_update_models (core, source_id, dets,
+      has_detections ? n : 0, same_answer,
+      GINT_TO_POINTER (has_detections != FALSE), out);
 }

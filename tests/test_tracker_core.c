@@ -398,6 +398,73 @@ test_models_apart (void)
   }
 }
 
+/* The answer of ran() for model N is bit N. */
+static gboolean
+ran_bit (gint component_id, gpointer user_data)
+{
+  return (GPOINTER_TO_UINT (user_data) >> component_id) & 1;
+}
+
+/* A person (model 1) and a text (model 3), each model on its own images: the
+ * silence of one says nothing about the objects of the other. */
+static void
+test_models_take_turns (void)
+{
+  const MLTrackerAlgorithm algorithms[] = { ML_TRACKER_BYTETRACK,
+    ML_TRACKER_SORT, ML_TRACKER_IOU
+  };
+
+  for (guint a = 0; a < G_N_ELEMENTS (algorithms); a++) {
+    MLTrackerParams p;
+    MLTrackerCore *c;
+    GArray *out = g_array_new (FALSE, FALSE, sizeof (MLTrackerOut));
+
+    ml_tracker_params_init (&p);
+    p.algorithm = algorithms[a];
+    c = ml_tracker_core_new (&p);
+    for (gint f = 0; f < 60; f++) {
+      MLTrackerDet d[2] = {
+        det (100 + 2 * f, 100, 60, 120, 0.9f, 0),
+        det (400, 100 + f, 90, 30, 0.8f, 0),
+      };
+      gboolean person = f % 5 == 0, text = f % 2 == 0;
+      guint n = 0, seen = 0;
+      MLTrackerDet in[2];
+
+      d[1].component_id = 3;
+      if (person)
+        in[n++] = d[0];
+      if (text)
+        in[n++] = d[1];
+      ml_tracker_core_update_models (c, 0, in, n, ran_bit,
+          GUINT_TO_POINTER ((person ? 2 : 0) | (text ? 8 : 0)), out);
+      if (f < 6)                /* until both have their id */
+        continue;
+      g_assert_cmpuint (out->len, ==, 2);
+      for (guint i = 0; i < 2; i++) {
+        const MLTrackerOut *o = &g_array_index (out, MLTrackerOut, i);
+        const MLTrackerDet *truth = o->component_id == 1 ? &d[0] : &d[1];
+
+        seen |= 1u << o->component_id;
+        /* detections first, in their order */
+        g_assert_cmpint (o->det_index, ==, i < n ? (gint) i : -1);
+        g_assert_cmpuint (o->id, ==, o->component_id == 1 ? 2 : 1);
+        if (f > 20)
+          g_assert_cmpfloat (ml_rect_iou (&o->rect, &truth->rect), >, 0.6f);
+      }
+      g_assert_cmpuint (seen, ==, 2 | 8);
+    }
+    /* the person's model looks and finds nobody: only that one is lost */
+    ml_tracker_core_update_models (c, 0, NULL, 0, ran_bit,
+        GUINT_TO_POINTER (2), out);
+    g_assert_cmpuint (out->len, ==, 1);
+    g_assert_cmpint (g_array_index (out, MLTrackerOut, 0).component_id, ==,
+        3);
+    g_array_unref (out);
+    ml_tracker_core_free (c);
+  }
+}
+
 int
 main (int argc, char **argv)
 {
@@ -410,6 +477,7 @@ main (int argc, char **argv)
   g_test_add_func ("/tracker/low-score-round", test_low_score_round);
   g_test_add_func ("/tracker/classes-and-sources", test_classes_and_sources);
   g_test_add_func ("/tracker/models-apart", test_models_apart);
+  g_test_add_func ("/tracker/models-take-turns", test_models_take_turns);
   g_test_add_func ("/tracker/many-objects", test_many_objects);
   g_test_add_func ("/tracker/sort-and-iou", test_sort_and_iou);
   return g_test_run ();

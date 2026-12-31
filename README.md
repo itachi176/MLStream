@@ -478,6 +478,9 @@ Main properties (`gst-inspect-1.0 <element>` lists all of them):
 | | `sync-inputs` | true | keep each source's frame rate when they differ |
 | `mlinfer` | `config-file` | | model config, see below |
 | | `interval` | -1 | batches to skip between inferences, -1 = from config |
+| | `overrides` | | keys that replace those of the config file, as JSON: `{"detector":{"threshold":0.4}}` |
+| | `roi` | | look at one part of the picture only, two corners per source: `{"*":[[0.2,0.5],[0.8,1]]}`, 0 to 1 of the source's own picture (needs `enable-padding=true` when `mlstreammux` changes its shape) |
+| | `crop-pad` | 0 | secondary: look this much around each object, % on each side |
 | `mltracker` | `algorithm` | bytetrack | `bytetrack`, `sort` or `iou`, see below |
 | | `max-age` | 30 | frames an object may be missing and keep its id |
 | | `min-hits` | 2 | detections in a row before an object gets its id |
@@ -489,6 +492,7 @@ Main properties (`gst-inspect-1.0 <element>` lists all of them):
 | | `show-source` | -1 | show only this source, full frame |
 | `mlosd` | `display-bbox`, `display-text`, `display-fps` | true, true, false | what to draw |
 | | `border-width`, `text-size` | 2, 12 | |
+| | `shapes` | | lines and zones to draw, as JSON (`gst-inspect-1.0 mlosd`) |
 
 Sources keep their tile: source `k` is always tile `k`. A source slower than
 the others keeps its last frame, boxes included, until its next one. A stream
@@ -573,6 +577,8 @@ nms-iou=0.45
 max-detections=300
 # keep only these classes
 # filter-classes=0;2
+# or by name, as in the labels
+# filter-class-names=person;car
 ```
 
 Comments need a line of their own: after a value they are part of it. A

@@ -25,6 +25,9 @@
 static const gfloat fake_scores[3] = { 0.1f, 0.7f, 0.2f };
 static const gchar *fake_labels[] = { "a", "b", "c", NULL };
 static gint fake_inputs;        /* images predicted, all instances */
+/* scores for each input in turn, over and over; 0 of them: fake_scores */
+static gfloat fake_script[6][3];
+static guint fake_script_len;
 
 typedef struct {
   MLInferBackend parent;
@@ -75,9 +78,12 @@ fake_predict (MLInferBackend *b, const CVPixelBufferRef *inputs, guint n,
   (void) err;
   g_assert_true (((FakeBackend *) b)->loaded);
   g_assert_cmpuint (n, >=, 1);
-  g_atomic_int_add (&fake_inputs, (gint) n);
-  for (guint i = 0; i < n; i++)
+  for (guint i = 0; i < n; i++) {
+    guint k = (guint) g_atomic_int_add (&fake_inputs, 1);
+    if (fake_script_len)
+      t.data = fake_script[k % fake_script_len];
     func (i, &t, 1, user_data);
+  }
   return TRUE;
 }
 
@@ -416,6 +422,9 @@ test_config_values (void)
 /* Objects injected on every frame, as a detector + tracker would leave
  * them (unique-id 1): 0 = car 128x96 tracked id 1, 1 = person (other
  * class), 2 = tiny car, 3 = square car 64x64 at (200, 100), id 4. */
+/* to change what inject() made */
+static void (*inject_more) (MLFrameMeta *f);
+
 static GstPadProbeReturn
 inject (GstPad *pad, GstPadProbeInfo *info, gpointer data)
 {
@@ -445,6 +454,8 @@ inject (GstPad *pad, GstPadProbeInfo *info, gpointer data)
     ml_frame_meta_add_object (f, o);
   }
   f->infer_done = TRUE;
+  if (inject_more)
+    inject_more (f);
   return GST_PAD_PROBE_OK;
 }
 
@@ -462,15 +473,20 @@ write_config (const gchar *body)
   return path;
 }
 
+/* More properties for mlinfer; ' stands for \". */
+static const gchar *infer_props = "";
+
 static guint
 run (const gchar *config_body, guint frames, CheckFunc check, gpointer data)
 {
+  gchar **parts = g_strsplit (infer_props, "'", -1);
+  gchar *props = g_strjoinv ("\\\"", parts);
   gchar *path = write_config (config_body);
   gchar *desc = g_strdup_printf ("videotestsrc num-buffers=%u ! "
       "video/x-raw,format=NV12,width=320,height=240,framerate=30/1 ! "
       "mlupload ! m.sink_0 mlstreammux name=m width=320 height=240 ! "
-      "identity name=inj ! mlinfer config-file=%s ! appsink name=sink "
-      "sync=false", frames, path);
+      "identity name=inj ! mlinfer name=infer config-file=%s %s ! "
+      "appsink name=sink sync=false", frames, path, props);
   GError *err = NULL;
   GstElement *pipe = gst_parse_launch (desc, &err), *inj, *sink;
   GstBus *bus;
@@ -478,6 +494,8 @@ run (const gchar *config_body, guint frames, CheckFunc check, gpointer data)
   GstSample *s;
   guint n = 0;
 
+  g_strfreev (parts);
+  g_free (props);
   g_assert_no_error (err);
   inj = gst_bin_get_by_name (GST_BIN (pipe), "inj");
   pad = gst_element_get_static_pad (inj, "src");
@@ -666,6 +684,425 @@ test_bad_configs (void)
     g_assert_cmpuint (run (bad[i], 3, check_nothing, NULL), ==, 0);
 }
 
+/* ---- as a node of a flow ------------------------------------------------ */
+
+static GQuark
+q (const gchar *s)
+{
+  return g_quark_from_string (s);
+}
+
+/* Port 0: images 0, 4, 8, 12 with cars 1 and 3 and the person. */
+static void
+mark_some (MLFrameMeta *f)
+{
+  if (f->frame_num % 4)
+    return;
+  ml_frame_meta_mark (f, 0);
+  for (guint i = 0; i < 3; i++)
+    ml_object_meta_mark (ml_frame_meta_get_object (f, i), 0);
+}
+
+static void
+check_unmarked (MLFrameMeta *f, gpointer data)
+{
+  (void) data;
+  g_assert_cmpuint (ml_frame_meta_get_marks (f), ==, 0);
+  g_assert_cmpuint (ml_frame_meta_get_num_values (f), ==, 0);
+  for (guint i = 0; i < ml_frame_meta_get_num_objects (f); i++) {
+    MLObjectMeta *o = ml_frame_meta_get_object (f, i);
+    g_assert_cmpuint (ml_object_meta_get_marks (o), ==, 0);
+    g_assert_cmpuint (ml_object_meta_get_num_values (o), ==, 0);
+  }
+}
+
+static void
+check_flow_classifier (MLFrameMeta *f, gpointer data)
+{
+  gboolean in = f->frame_num % 4 == 0;
+  /* interval=1 counts the images that came in: runs on 0 and 8 */
+  gboolean ran = f->frame_num % 8 == 0;
+
+  (void) data;
+  g_assert_cmpuint (ml_frame_meta_get_marks (f), ==, in ? 1 | 1 << 5 : 0);
+  g_assert_true (ml_frame_meta_has_ran (f, ML_PORT_MASK (2)) == ran);
+  for (guint i = 0; i < ml_frame_meta_get_num_objects (f); i++) {
+    MLObjectMeta *o = ml_frame_meta_get_object (f, i);
+    MLValue v;
+    gboolean has = ml_object_meta_get_value (o, q ("kind"), 0, &v);
+
+    /* everything that came in goes on, looked at or not */
+    g_assert_true (ml_object_meta_has_mark (o, 1 << 5) == (in && i < 3));
+    g_assert_true (has == (ran && i == 0));
+    g_assert_cmpuint (ml_object_meta_get_num_classifications (o), ==, has);
+    if (has) {
+      g_assert_cmpstr (v.text, ==, "b");
+      g_assert_cmpfloat_with_epsilon (v.score, 0.7f, 1e-6);
+      g_assert_cmpuint (v.node, ==, 5);
+    }
+  }
+}
+
+static void
+test_marks_and_values (void)
+{
+  run (SECONDARY "[classifier]\nthreshold=0.5\n", 4, check_unmarked, NULL);
+
+  inject_more = mark_some;
+  infer_props = "in-marks=1 out-port=5 value-name=kind interval=1";
+  g_atomic_int_set (&fake_inputs, 0);
+  g_assert_cmpuint (run (SECONDARY "[classifier]\nthreshold=0.5\n", 16,
+          check_flow_classifier, NULL), ==, 16);
+  g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 2);
+  inject_more = NULL;
+  infer_props = "";
+}
+
+static void
+check_flow_frame (MLFrameMeta *f, gpointer data)
+{
+  MLValue v;
+
+  (void) data;
+  g_assert_true (ml_frame_meta_get_value (f, q ("scene"), ML_PORT_MASK (3),
+          &v));
+  g_assert_cmpstr (v.text, ==, "b");
+  for (guint i = 0; i < 4; i++)
+    g_assert_cmpuint (ml_object_meta_get_num_values (ml_frame_meta_get_object
+            (f, i)), ==, 0);
+}
+
+/* The camera's own picture is twice as large: the tiny car is 24x20 there. */
+static void
+large_source (MLFrameMeta *f)
+{
+  f->source_width = 640;
+  f->source_height = 480;
+}
+
+static void
+test_sizes (void)
+{
+#define SMALL "[inference]\nnetwork-type=classifier\nprocess-mode=secondary\n" \
+    "unique-id=2\ninput-object-min-width=20\ninput-object-min-height=20\n"
+  inject_more = large_source;
+  g_atomic_int_set (&fake_inputs, 0);
+  run (SMALL, 5, check_nothing, NULL);
+  g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 5 * 3);
+  infer_props = "out-port=0";   /* in a flow: pixels of the source */
+  g_atomic_int_set (&fake_inputs, 0);
+  run (SMALL, 5, check_nothing, NULL);
+  g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 5 * 4);
+  inject_more = NULL;
+  infer_props = "";
+}
+
+/* data: the region expected, in the 320x240 picture */
+static void
+check_region (MLFrameMeta *f, gpointer data)
+{
+  const MLRect *r = data;
+  MLObjectMeta *o;
+
+  g_assert_cmpuint (ml_frame_meta_get_num_objects (f), ==, 5);
+  o = ml_frame_meta_get_object (f, 4);
+  g_assert_null (o->parent);
+  g_assert_cmpfloat_with_epsilon (o->rect.left, r->left, 0.01f);
+  g_assert_cmpfloat_with_epsilon (o->rect.top, r->top, 0.01f);
+  g_assert_cmpfloat_with_epsilon (o->rect.width, r->width, 0.01f);
+  g_assert_cmpfloat_with_epsilon (o->rect.height, r->height, 0.01f);
+}
+
+/* data: the padding in percent */
+static void
+check_padded (MLFrameMeta *f, gpointer data)
+{
+  gfloat pad = *(gfloat *) data / 100;
+  guint children = 0;
+
+  for (guint i = 0; i < ml_frame_meta_get_num_objects (f); i++) {
+    MLObjectMeta *o = ml_frame_meta_get_object (f, i);
+    const MLRect *p = o->parent ? &o->parent->rect : NULL;
+    gfloat x0, x1;
+
+    if (!p)
+      continue;
+    children++;
+    x0 = MAX (p->left - pad * p->width, 0);     /* stays in the picture */
+    x1 = MIN (p->left + p->width + pad * p->width, 320);
+    g_assert_cmpfloat_with_epsilon (o->rect.left, x0, 0.01f);
+    g_assert_cmpfloat_with_epsilon (o->rect.width, x1 - x0, 0.01f);
+  }
+  g_assert_cmpuint (children, ==, 4);
+}
+
+#define WHOLE "[inference]\nnetwork-type=detector\n[parser]\nname=whole\n"
+
+static void
+test_where_to_look (void)
+{
+  MLRect all = { 0, 0, 320, 240 }, part = { 32, 60, 128, 120 };
+  gfloat pad = 20;
+
+  infer_props = "out-port=3 value-name=scene";
+  g_assert_cmpuint (run ("[inference]\nnetwork-type=classifier\n", 3,
+          check_flow_frame, NULL), ==, 3);
+  infer_props = "";
+  g_assert_cmpuint (run (WHOLE, 3, check_region, &all), ==, 3);
+  /* corners in any order; for another source: the whole picture */
+  infer_props = "roi=\"{'*':[[0.5,0.25],[0.1,0.75]]}\"";
+  g_assert_cmpuint (run (WHOLE, 3, check_region, &part), ==, 3);
+  infer_props = "roi=\"{'0':[[0.1,0.25],[0.5,0.75]],'*':[[0,0],[1,1]]}\"";
+  g_assert_cmpuint (run (WHOLE, 3, check_region, &part), ==, 3);
+  infer_props = "roi=\"{'1':[[0.1,0.25],[0.5,0.75]]}\"";
+  g_assert_cmpuint (run (WHOLE, 3, check_region, &all), ==, 3);
+  infer_props = "crop-pad=20";
+  g_assert_cmpuint (run ("[inference]\nnetwork-type=detector\n"
+          "process-mode=secondary\nunique-id=3\n[parser]\nname=whole\n", 3,
+          check_padded, &pad), ==, 3);
+  infer_props = "";
+}
+
+static void
+check_labels (MLFrameMeta *f, gpointer data)
+{
+  guint found = 0;
+
+  for (guint i = 0; i < ml_frame_meta_get_num_objects (f); i++)
+    found += ml_frame_meta_get_object (f, i)->unique_component_id == 9;
+  g_assert_cmpuint (found, ==, *(guint *) data);
+}
+
+static void
+test_overrides (void)
+{
+  guint one = 1, none = 0;
+
+  /* a detector by the file, a secondary classifier by the overrides */
+  infer_props = "overrides=\"{'inference':{'network-type':'classifier',"
+      "'process-mode':'secondary','unique-id':2,'operate-on-class-ids':[2],"
+      "'input-object-min-width':32},'classifier':{'threshold':0.5},"
+      "'preprocess':{'scaler':null}}\"";
+  g_assert_cmpuint (run ("[inference]\nnetwork-type=detector\n"
+          "[preprocess]\nscaler=vt\n", 3, check_secondary, "b"), ==, 3);
+
+  /* classes by name: the fake labels are a, b, c, and a is found */
+  infer_props = "overrides=\"{'inference':{'unique-id':9},"
+      "'detector':{'filter-class-names':['c','a']}}\"";
+  g_assert_cmpuint (run (WHOLE, 3, check_labels, &one), ==, 3);
+  infer_props = "overrides=\"{'inference':{'unique-id':9},"
+      "'detector':{'filter-class-names':['c']}}\"";
+  g_assert_cmpuint (run (WHOLE, 3, check_labels, &none), ==, 3);
+  infer_props = "";
+}
+
+/* What one input reads as: class 1 is "a", 2 is "b", 0 is nothing. */
+static void
+script (guint i, guint cls, gfloat score)
+{
+  for (guint k = 0; k < 3; k++)
+    fake_script[i][k] = k == cls ? score : 0.1f;
+}
+
+typedef struct {
+  const gchar *text;            /* of the square car; NULL: none */
+  gfloat score;
+} Reading;
+
+static void
+check_reading (MLFrameMeta *f, gpointer data)
+{
+  const Reading *r = data;
+  MLObjectMeta *o = ml_frame_meta_get_object (f, 3);
+  const MLClassification *c;
+
+  g_assert_cmpuint (ml_frame_meta_get_num_objects (f), ==, 4);
+  g_assert_cmpuint (ml_object_meta_get_num_classifications (o), ==,
+      r->text != NULL);
+  if (!r->text)
+    return;
+  c = ml_object_meta_get_classification (o, 0);
+  g_assert_cmpstr (c->label, ==, r->text);
+  g_assert_cmpfloat_with_epsilon (c->confidence, r->score, 1e-6);
+  g_assert_cmpint (c->unique_component_id, ==, 2);
+}
+
+static void
+only_square_car (MLFrameMeta *f)
+{
+  for (guint i = 0; i < 3; i++)
+    ml_frame_meta_get_object (f, i)->unique_component_id = 7;
+}
+
+static void
+test_text_rows (void)
+{
+#define ROWS(n) SECONDARY_AS ("ctc") "text-rows=" n "\n"
+  Reading two = { "a b", 0.6f }, one = { "b", 0.7f }, none = { NULL, 0 };
+
+  inject_more = only_square_car;
+  fake_script_len = 3;          /* whole, top, bottom */
+  script (0, 2, 0.55f);
+  script (1, 1, 0.9f);
+  script (2, 2, 0.6f);          /* two lines: as sure as the worse one */
+  g_atomic_int_set (&fake_inputs, 0);
+  g_assert_cmpuint (run (ROWS ("auto"), 4, check_reading, &two), ==, 4);
+  g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 12);
+  script (0, 2, 0.7f);
+  g_atomic_int_set (&fake_inputs, 0);
+  g_assert_cmpuint (run (ROWS ("auto"), 4, check_reading, &one), ==, 4);
+  script (2, 0, 0.9f);          /* nothing on the lower line */
+  g_atomic_int_set (&fake_inputs, 0);
+  g_assert_cmpuint (run (ROWS ("auto"), 4, check_reading, &one), ==, 4);
+
+  /* tracked: read once in 10 images */
+  script (0, 2, 0.55f);
+  script (2, 2, 0.6f);
+  g_atomic_int_set (&fake_inputs, 0);
+  g_assert_cmpuint (run (ROWS ("auto") "secondary-reinfer-interval=10\n", 20,
+          check_reading, &two), ==, 20);
+  g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 6);
+
+  fake_script_len = 2;          /* top, bottom */
+  script (0, 1, 0.9f);
+  script (1, 2, 0.6f);
+  g_atomic_int_set (&fake_inputs, 0);
+  g_assert_cmpuint (run (ROWS ("2"), 4, check_reading, &two), ==, 4);
+  g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 8);
+  script (1, 0, 0.9f);
+  g_atomic_int_set (&fake_inputs, 0);
+  g_assert_cmpuint (run (ROWS ("2"), 4, check_reading, &none), ==, 4);
+
+  fake_script_len = 0;
+  inject_more = NULL;
+}
+
+/* More crops than fit into one run, some of them cut in two. */
+static void
+many_cars (MLFrameMeta *f)
+{
+  only_square_car (f);
+  for (guint i = 0; i < 9; i++) {
+    MLObjectMeta *o = ml_batch_meta_acquire_object (f->batch);
+    o->unique_component_id = 1;
+    o->class_id = 2;
+    o->rect = (MLRect) { 10, 10, i % 2 ? 200 : 60, 40 };
+    ml_frame_meta_add_object (f, o);
+  }
+}
+
+static void
+check_many (MLFrameMeta *f, gpointer data)
+{
+  (void) data;
+  for (guint i = 3; i < 13; i++) {
+    MLObjectMeta *o = ml_frame_meta_get_object (f, i);
+    g_assert_cmpuint (ml_object_meta_get_num_classifications (o), ==, 1);
+    g_assert_cmpstr (ml_object_meta_get_classification (o, 0)->label, ==,
+        "a");
+  }
+}
+
+static void
+test_text_rows_many (void)
+{
+  guint frames0, objects0, frames1, objects1;
+  GstBuffer *buf = gst_buffer_new ();
+  MLBatchMeta *b = ml_buffer_add_batch_meta (buf, 1);
+  MLFrameMeta *f = ml_batch_meta_acquire_frame (b);
+
+  /* enough in the pool for all pictures at once: no new ones are made */
+  ml_batch_meta_add_frame (b, f);
+  for (guint i = 0; i < 2000; i++)
+    ml_frame_meta_add_object (f, ml_batch_meta_acquire_object (b));
+  gst_buffer_unref (buf);
+  inject_more = many_cars;
+  ml_meta_pool_get_stats (&frames0, &objects0);
+  g_atomic_int_set (&fake_inputs, 0);
+  g_assert_cmpuint (run (ROWS ("auto"), 10, check_many, NULL), ==, 10);
+  g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 10 * (6 * 3 + 4));
+  /* the objects of the readings went back to the pool */
+  ml_meta_pool_get_stats (&frames1, &objects1);
+  g_assert_cmpuint (objects1, ==, objects0);
+  inject_more = NULL;
+}
+
+/* Car 1 of another model is another car; and after a restart ids mean new
+ * objects. */
+static void
+same_id_other_model (MLFrameMeta *f)
+{
+  MLObjectMeta *o = ml_frame_meta_get_object (f, 3);
+  o->object_id = 1;
+  o->unique_component_id = 6;
+}
+
+static void
+check_two_cars (MLFrameMeta *f, gpointer data)
+{
+  (void) data;
+  for (guint i = 0; i < 4; i += 3)
+    g_assert_cmpstr (ml_object_meta_get_classification
+        (ml_frame_meta_get_object (f, i), 0)->label, ==, i ? "c" : "b");
+}
+
+static void
+restart (MLFrameMeta *f)
+{
+  if (f->frame_num >= 5)
+    f->frame_num -= 5;
+  /* new ids 1 and 4 come only after the image at which the old were read */
+  if (GST_CLOCK_TIME_IS_VALID (f->pts) && f->pts > 160 * GST_MSECOND)
+    f->frame_num += 1;
+}
+
+static void
+test_cache_keys (void)
+{
+  inject_more = same_id_other_model;
+  fake_script_len = 2;
+  script (0, 1, 0.8f);
+  script (1, 2, 0.9f);
+  g_atomic_int_set (&fake_inputs, 0);
+  run ("[inference]\nnetwork-type=classifier\nprocess-mode=secondary\n"
+      "unique-id=2\noperate-on-class-ids=2\ninput-object-min-width=32\n"
+      "secondary-reinfer-interval=100\n", 10, check_two_cars, NULL);
+  g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 2);
+
+  inject_more = restart;
+  g_atomic_int_set (&fake_inputs, 0);
+  run (SECONDARY "secondary-reinfer-interval=100\n", 10, check_nothing, NULL);
+  g_assert_cmpint (g_atomic_int_get (&fake_inputs), ==, 4);
+  inject_more = NULL;
+  fake_script_len = 0;
+}
+
+static void
+test_bad_properties (void)
+{
+  const struct {
+    const gchar *props, *body;
+  } bad[] = {
+    {"overrides=\"[1]\"", WHOLE}, {"overrides=\"{'model':3}\"", WHOLE},
+    {"overrides=\"{'model':{'x':{}}}\"", WHOLE},
+    {"overrides=\"{'detector':{'filter-classes':[1.5]}}\"", WHOLE},
+    {"overrides=\"{'inference':{'interval':'often'}}\"", WHOLE},
+    {"overrides=\"{'detector':{'filter-class-names':['a','zebra']}}\"", WHOLE},
+    {"value-name=x", WHOLE}, {"roi=\"{'*':[[0,0]]}\"", WHOLE},
+    {"roi=\"{\"", WHOLE},
+    {"roi=\"{'*':[[0,0],[1,1]]}\"", WHOLE "[preprocess]\nscaler=vt\n"},
+    {"", "[inference]\nnetwork-type=ctc\ntext-rows=2\n"},
+    {"", ROWS ("3")}, {"", SECONDARY "text-rows=2\n"},
+  };
+
+  for (guint i = 0; i < G_N_ELEMENTS (bad); i++) {
+    infer_props = bad[i].props;
+    if (run (bad[i].body, 3, check_nothing, NULL) != 0)
+      g_error ("accepted: %s %s", bad[i].props, bad[i].body);
+  }
+  infer_props = "";
+}
+
 int
 main (int argc, char **argv)
 {
@@ -685,5 +1122,13 @@ main (int argc, char **argv)
   g_test_add_func ("/tasks/primary-classifier", test_primary_classifier);
   g_test_add_func ("/tasks/secondary-detector", test_secondary_detector);
   g_test_add_func ("/tasks/bad-configs", test_bad_configs);
+  g_test_add_func ("/tasks/marks-and-values", test_marks_and_values);
+  g_test_add_func ("/tasks/where-to-look", test_where_to_look);
+  g_test_add_func ("/tasks/sizes", test_sizes);
+  g_test_add_func ("/tasks/overrides", test_overrides);
+  g_test_add_func ("/tasks/text-rows", test_text_rows);
+  g_test_add_func ("/tasks/text-rows-many", test_text_rows_many);
+  g_test_add_func ("/tasks/cache-keys", test_cache_keys);
+  g_test_add_func ("/tasks/bad-properties", test_bad_properties);
   return g_test_run ();
 }

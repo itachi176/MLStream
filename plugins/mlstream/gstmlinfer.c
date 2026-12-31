@@ -19,7 +19,14 @@
  * CROP_BATCH. For classifiers and text recognition (ctc), results of tracked
  * objects are reused for secondary-reinfer-interval frames (and on batches
  * skipped by interval), so they cost per new object, not per object per
- * frame.
+ * frame. text-rows=2|auto reads an object with two lines of text, like the
+ * plate of a motorbike, as two inputs.
+ *
+ * In a flow (docs/FLOW_CONTRACT.md) the element is one node: it looks at the
+ * frames and objects that have a mark of in-marks, marks what goes on (what
+ * came in and what it found) with out-port, and with value-name leaves its
+ * result as a named value too. overrides replaces keys of the config file,
+ * roi and crop-pad say where to look.
  *
  * Preprocess: the input region is letterboxed (or stretched) into a pooled
  * image of the model's input size, either on the GPU (scaler=metal,
@@ -35,6 +42,7 @@
 #include "gstmlinfer.h"
 
 #include <dispatch/dispatch.h>
+#include <string.h>
 
 #include <mlstream/mlbatchmeta.h>
 
@@ -50,7 +58,17 @@ enum {
   PROP_0,
   PROP_CONFIG_FILE,
   PROP_INTERVAL,
+  PROP_OVERRIDES,
+  PROP_IN_MARKS,
+  PROP_OUT_PORT,
+  PROP_VALUE_NAME,
+  PROP_ROI,
+  PROP_CROP_PAD,
 };
+
+#define DEFAULT_CROP_PAD 0.0
+/* text-rows=auto: wider objects have one line */
+#define TWO_ROWS_MAX_RATIO 3.0f
 
 #define CAPS GST_VIDEO_CAPS_MAKE_WITH_FEATURES \
     (ML_CAPS_FEATURE_MEMORY_PIXEL_BUFFER, "{ NV12, BGRA }")
@@ -72,8 +90,11 @@ task_is_cacheable (MLInferTask *task)
       g_type_is_a (G_OBJECT_TYPE (task), ML_TYPE_CTC_TASK);
 }
 
+/* Trackers of two branches both count from 1: the model that found the object
+ * is part of the key. */
 typedef struct {
   guint source_id;
+  gint component_id;
   guint64 object_id;
 } CacheKey;
 
@@ -83,18 +104,28 @@ typedef struct {
   GArray *cls;                  /* MLClassification of this component */
 } CacheEntry;
 
+static CacheKey
+cache_key (const MLFrameMeta *f, const MLObjectMeta *o)
+{
+  return (CacheKey) { .source_id = f->source_id,
+    .component_id = o->unique_component_id, .object_id = o->object_id
+  };
+}
+
 static guint
 cache_key_hash (gconstpointer p)
 {
   const CacheKey *k = p;
-  return (guint) (k->object_id * 2654435761u) ^ k->source_id;
+  return (guint) (k->object_id * 2654435761u) ^ k->source_id ^
+      ((guint) k->component_id << 16);
 }
 
 static gboolean
 cache_key_equal (gconstpointer a, gconstpointer b)
 {
   const CacheKey *x = a, *y = b;
-  return x->source_id == y->source_id && x->object_id == y->object_id;
+  return x->source_id == y->source_id && x->object_id == y->object_id &&
+      x->component_id == y->component_id;
 }
 
 static void
@@ -109,7 +140,7 @@ cache_entry_free (gpointer p)
 static gboolean
 cache_apply (GstMLInfer *self, MLFrameMeta *f, MLObjectMeta *o)
 {
-  CacheKey key = { f->source_id, o->object_id };
+  CacheKey key = cache_key (f, o);
   CacheEntry *e;
   gboolean hit = FALSE;
 
@@ -133,7 +164,7 @@ cache_apply (GstMLInfer *self, MLFrameMeta *f, MLObjectMeta *o)
 static void
 cache_store (GstMLInfer *self, MLFrameMeta *f, MLObjectMeta *o)
 {
-  CacheKey key = { f->source_id, o->object_id };
+  CacheKey key = cache_key (f, o);
   CacheEntry *e;
 
   g_mutex_lock (&self->cache_lock);
@@ -160,6 +191,27 @@ cache_entry_idle (gpointer key, gpointer value, gpointer data)
   (void) key;
   return ((CacheEntry *) value)->seen_batch + CACHE_MAX_IDLE <
       *(guint64 *) data;
+}
+
+static gboolean
+cache_entry_of_source (gpointer key, gpointer value, gpointer data)
+{
+  (void) value;
+  return ((CacheKey *) key)->source_id == GPOINTER_TO_UINT (data);
+}
+
+/* A source whose frame numbers go back has started again, and so have the ids
+ * of its objects. */
+static void
+check_restart (GstMLInfer *self, const MLFrameMeta *f)
+{
+  gpointer key = GUINT_TO_POINTER (f->source_id), last;
+
+  if (g_hash_table_lookup_extended (self->last_frame, key, NULL, &last) &&
+      f->frame_num < (gint64) GPOINTER_TO_SIZE (last))
+    g_hash_table_foreach_remove (self->cache, cache_entry_of_source, key);
+  g_hash_table_insert (self->last_frame, key,
+      GSIZE_TO_POINTER ((gsize) MAX (f->frame_num, 0)));
 }
 
 /* ------------------------------------------------------------------------ */
@@ -196,7 +248,49 @@ release_resources (GstMLInfer *self)
   }
   if (self->cache)
     g_hash_table_remove_all (self->cache);
+  if (self->last_frame)
+    g_hash_table_remove_all (self->last_frame);
   ml_infer_config_clear (&self->config);
+}
+
+/* The names in [detector] filter-class-names must be the model's. */
+static gboolean
+check_class_names (GstMLInfer *self, GError **error)
+{
+  gchar **names = g_key_file_get_string_list (self->config.kf, "detector",
+      "filter-class-names", NULL, NULL);
+  gboolean ok = TRUE;
+
+  for (gchar **s = names; ok && s && *s; s++) {
+    g_strstrip (*s);
+    ok = self->labels && g_strv_contains ((const gchar * const *)
+        self->labels, *s);
+    if (!ok)
+      g_set_error (error, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
+          "[detector] filter-class-names: this model has no class '%s'", *s);
+  }
+  g_strfreev (names);
+  return ok;
+}
+
+/* json NULL or empty: no region, *places NULL. */
+static gboolean
+read_roi (const gchar *json, MLFlowPlaces **places, GError **error)
+{
+  JsonNode *root;
+  GError *err = NULL;
+
+  *places = NULL;
+  if (!json || !*json)
+    return TRUE;
+  root = json_from_string (json, &err);
+  if (!err)
+    *places = ml_flow_places_new (root, 2, 2, &err);
+  if (root)
+    json_node_unref (root);
+  if (err)
+    g_propagate_prefixed_error (error, err, "roi: ");
+  return *places != NULL;
 }
 
 static gboolean
@@ -206,6 +300,8 @@ gst_ml_infer_start (GstBaseTransform *trans)
   GError *err = NULL;
   GstVideoFormat in_fmt;
   MLInferInputInfo info;
+  MLFlowPlaces *places = NULL;
+  gchar *roi;
   gint64 t0 = g_get_monotonic_time ();
 
   if (!self->config_file) {
@@ -213,13 +309,26 @@ gst_ml_infer_start (GstBaseTransform *trans)
         ("config-file property not set"));
     return FALSE;
   }
-  if (!ml_infer_config_load (&self->config, self->config_file, &err))
+  if (!ml_infer_config_load (&self->config, self->config_file,
+          self->overrides, &err))
     goto error;
 
   if (self->config.process_mode == ML_PROCESS_SECONDARY &&
       !self->config.metal_scaler) {
     g_set_error (&err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
         "process-mode=secondary needs scaler=metal (object crops)");
+    goto error;
+  }
+  if (self->config.text_rows != ML_TEXT_ROWS_1 &&
+      (self->config.process_mode != ML_PROCESS_SECONDARY ||
+          !g_str_equal (self->config.network_type, "ctc"))) {
+    g_set_error (&err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
+        "text-rows needs network-type=ctc and process-mode=secondary");
+    goto error;
+  }
+  if (self->value_name && self->out_port < 0) {
+    g_set_error (&err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
+        "value-name needs out-port");
     goto error;
   }
 
@@ -241,6 +350,8 @@ gst_ml_infer_start (GstBaseTransform *trans)
     self->labels = g_strdupv ((gchar **) ml_infer_backend_get_labels
         (self->backend));
   }
+  if (!check_class_names (self, &err))
+    goto error;
 
   /* results cache: classifiers and text recognition on tracked objects */
   self->use_cache = self->config.process_mode == ML_PROCESS_SECONDARY &&
@@ -287,6 +398,23 @@ gst_ml_infer_start (GstBaseTransform *trans)
   self->warned_no_meta = FALSE;
   self->warned_task = 0;
 
+  GST_OBJECT_LOCK (self);
+  roi = g_strdup (self->roi);
+  self->running = read_roi (roi, &places, &err);
+  if (self->running && places && !self->config.metal_scaler)
+    self->running = FALSE;
+  if (self->running)
+    self->roi_places = places;
+  GST_OBJECT_UNLOCK (self);
+  g_free (roi);
+  if (!self->running) {
+    g_clear_pointer (&places, ml_flow_places_unref);
+    if (!err)
+      g_set_error (&err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
+          "roi needs scaler=metal");
+    goto error;
+  }
+
   GST_INFO_OBJECT (self, "ready in %.2f s: %s (%s, %s, %s), %u labels",
       (g_get_monotonic_time () - t0) / 1e6, self->config.model_location,
       self->config.backend, self->config.network_type,
@@ -305,7 +433,13 @@ error:
 static gboolean
 gst_ml_infer_stop (GstBaseTransform *trans)
 {
-  release_resources (GST_ML_INFER (trans));
+  GstMLInfer *self = GST_ML_INFER (trans);
+
+  GST_OBJECT_LOCK (self);
+  self->running = FALSE;
+  g_clear_pointer (&self->roi_places, ml_flow_places_unref);
+  GST_OBJECT_UNLOCK (self);
+  release_resources (self);
   return TRUE;
 }
 
@@ -350,6 +484,8 @@ typedef struct {
   GstMLInfer *self;
   GstBuffer *buf;
   MLFrameMeta *frames[ML_MAX_BATCH_SIZE];
+  MLRect rois[ML_MAX_BATCH_SIZE];       /* primary: where to look */
+  gfloat crop_pad;              /* secondary: part of the width and height */
   gboolean cache_only;          /* batch skipped by interval */
   gchar *error;                 /* first failure (set once, atomically) */
 } BatchJob;
@@ -411,6 +547,104 @@ out:
   return ok;
 }
 
+/* The inputs of one frame, run CROP_BATCH at a time. */
+typedef struct {
+  OutputCtx ctx;
+  guint k;                      /* slot of the frame */
+  CVPixelBufferRef src;
+  MLRect rois[CROP_BATCH];
+  guint n;
+} InputQueue;
+
+static gboolean
+queue_run (InputQueue *q, gchar **error)
+{
+  guint n = q->n;
+
+  q->n = 0;
+  return n == 0 || run_inputs (q->ctx.self, q->k, q->src, &q->ctx, q->rois,
+      n, error);
+}
+
+static gboolean
+queue_add (InputQueue *q, MLObjectMeta *o, const MLRect *roi, gchar **error)
+{
+  q->rois[q->n] = *roi;
+  q->ctx.objects[q->n++] = o;
+  return q->n < CROP_BATCH || queue_run (q, error);
+}
+
+/* An object whose text may have two lines. Each reading goes to an object of
+ * its own that is in no frame. */
+typedef struct {
+  MLObjectMeta *object;
+  MLObjectMeta *whole;          /* NULL: text-rows=2 */
+  MLObjectMeta *top, *bottom;
+} TwoRows;
+
+static gboolean
+queue_two_rows (InputQueue *q, MLObjectMeta *o, const MLRect *roi,
+    GArray *readings, gchar **error)
+{
+  GstMLInfer *self = q->ctx.self;
+  MLBatchMeta *batch = q->ctx.frame->batch;
+  MLRect half = { roi->left, roi->top, roi->width, roi->height / 2 };
+  TwoRows r = { o, NULL, NULL, NULL };
+
+  if (self->config.text_rows == ML_TEXT_ROWS_AUTO)
+    r.whole = ml_batch_meta_acquire_object (batch);
+  r.top = ml_batch_meta_acquire_object (batch);
+  r.bottom = ml_batch_meta_acquire_object (batch);
+  g_array_append_val (readings, r);
+  if (r.whole && !queue_add (q, r.whole, roi, error))
+    return FALSE;
+  if (!queue_add (q, r.top, &half, error))
+    return FALSE;
+  half.top += half.height;
+  return queue_add (q, r.bottom, &half, error);
+}
+
+/* The surer reading becomes the object's. Two lines are as sure as the less
+ * sure one, and need a text on both. */
+static void
+join_rows (GstMLInfer *self, MLFrameMeta *f, const TwoRows *r)
+{
+  const MLClassification *one = NULL, *top, *bottom;
+  MLClassification both;
+
+  if (r->whole && ml_object_meta_get_num_classifications (r->whole))
+    one = ml_object_meta_get_classification (r->whole, 0);
+  ml_object_meta_clear_classifications (r->object, self->config.unique_id);
+  if (ml_object_meta_get_num_classifications (r->top) &&
+      ml_object_meta_get_num_classifications (r->bottom)) {
+    top = ml_object_meta_get_classification (r->top, 0);
+    bottom = ml_object_meta_get_classification (r->bottom, 0);
+    both = *top;
+    both.confidence = MIN (top->confidence, bottom->confidence);
+    if (!one || both.confidence > one->confidence) {
+      gchar *text = g_strconcat (top->label, " ", bottom->label, NULL);
+      /* cut between two characters */
+      gsize len = MIN (strlen (text), sizeof (both.label) - 1);
+      while (len > 0 && ((guchar) text[len] & 0xC0) == 0x80)
+        len--;
+      text[len] = '\0';
+      g_strlcpy (both.label, text, sizeof (both.label));
+      g_free (text);
+      one = &both;
+    }
+  }
+  if (one)
+    ml_object_meta_add_classification (r->object, one);
+  if (self->use_cache && r->object->object_id != ML_UNTRACKED_OBJECT_ID)
+    cache_store (self, f, r->object);
+}
+
+static gboolean
+came_in (const GstMLInfer *self, const MLObjectMeta *o)
+{
+  return !self->in_marks || ml_object_meta_has_mark (o, self->in_marks);
+}
+
 /* One frame: choose the inputs, then scale -> predict -> task. Slot k owns
  * transfer[k]. */
 static void
@@ -421,14 +655,14 @@ process_frame (void *data, size_t k)
   MLFrameMeta *f = job->frames[k];
   CVPixelBufferRef src = ml_buffer_peek_pixel_buffer (job->buf, f->batch_id);
   gfloat fw = CVPixelBufferGetWidth (src), fh = CVPixelBufferGetHeight (src);
-  OutputCtx ctx = { self, f, {NULL}, {{0}} };
-  MLRect rois[CROP_BATCH];
+  InputQueue q = { { self, f, {NULL}, {{0}} }, (guint) k, src, {{0}}, 0 };
+  GArray *readings = NULL;      /* TwoRows */
   gchar *error = NULL;
-  guint n_obj, m = 0;
+  gboolean ok = TRUE;
+  guint n_obj;
 
   if (self->config.process_mode == ML_PROCESS_PRIMARY) {
-    rois[0] = (MLRect) { 0, 0, fw, fh };
-    if (!run_inputs (self, k, src, &ctx, rois, 1, &error))
+    if (!run_inputs (self, k, src, &q.ctx, &job->rois[k], 1, &error))
       job_fail (job, error);
     else
       f->infer_done = TRUE;
@@ -438,11 +672,16 @@ process_frame (void *data, size_t k)
   /* secondary: the objects present now (a secondary detector adds
    * children while we go) */
   n_obj = ml_frame_meta_get_num_objects (f);
-  for (guint i = 0; i < n_obj; i++) {
+  for (guint i = 0; ok && i < n_obj; i++) {
     MLObjectMeta *o = ml_frame_meta_get_object (f, i);
-    gfloat x0, y0, x1, y1;
+    gfloat x0, y0, x1, y1, px = o->rect.width * job->crop_pad,
+        py = o->rect.height * job->crop_pad;
+    /* sizes in a flow are in pixels of the source */
+    MLRect size = self->out_port >= 0 ? ml_flow_rect_to_source (f,
+        &o->rect) : o->rect, roi;
 
-    if (!ml_infer_config_wants_object (&self->config, o))
+    if (!came_in (self, o) ||
+        !ml_infer_config_wants_object (&self->config, o, &size))
       continue;
     if (self->use_cache && o->object_id != ML_UNTRACKED_OBJECT_ID &&
         cache_apply (self, f, o))
@@ -450,24 +689,129 @@ process_frame (void *data, size_t k)
     if (job->cache_only)
       continue;
 
-    x0 = CLAMP (o->rect.left, 0.0f, fw);
-    y0 = CLAMP (o->rect.top, 0.0f, fh);
-    x1 = CLAMP (o->rect.left + o->rect.width, 0.0f, fw);
-    y1 = CLAMP (o->rect.top + o->rect.height, 0.0f, fh);
+    x0 = CLAMP (o->rect.left - px, 0.0f, fw);
+    y0 = CLAMP (o->rect.top - py, 0.0f, fh);
+    x1 = CLAMP (o->rect.left + o->rect.width + px, 0.0f, fw);
+    y1 = CLAMP (o->rect.top + o->rect.height + py, 0.0f, fh);
     if (x1 - x0 < 1.0f || y1 - y0 < 1.0f)
       continue;
-    rois[m] = (MLRect) { x0, y0, x1 - x0, y1 - y0 };
-    ctx.objects[m++] = o;
-    if (m == CROP_BATCH) {
-      if (!run_inputs (self, k, src, &ctx, rois, m, &error)) {
-        job_fail (job, error);
-        return;
-      }
-      m = 0;
+    roi = (MLRect) { x0, y0, x1 - x0, y1 - y0 };
+    if (roi.height >= 2.0f && (self->config.text_rows == ML_TEXT_ROWS_2 ||
+            (self->config.text_rows == ML_TEXT_ROWS_AUTO &&
+                roi.width < TWO_ROWS_MAX_RATIO * roi.height))) {
+      if (!readings)
+        readings = g_array_new (FALSE, FALSE, sizeof (TwoRows));
+      ok = queue_two_rows (&q, o, &roi, readings, &error);
+    } else {
+      ok = queue_add (&q, o, &roi, &error);
     }
   }
-  if (m && !run_inputs (self, k, src, &ctx, rois, m, &error))
+  if (!ok || !queue_run (&q, &error))
     job_fail (job, error);
+
+  for (guint i = 0; readings && i < readings->len; i++) {
+    TwoRows *r = &g_array_index (readings, TwoRows, i);
+    if (!error)
+      join_rows (self, f, r);
+    if (r->whole)
+      ml_batch_meta_release_object (r->whole);
+    ml_batch_meta_release_object (r->top);
+    ml_batch_meta_release_object (r->bottom);
+  }
+  if (readings)
+    g_array_unref (readings);
+}
+
+/* Where to look on each frame of the job. */
+static void
+place_inputs (GstMLInfer *self, BatchJob *job, guint n)
+{
+  MLFlowPlaces *places;
+
+  GST_OBJECT_LOCK (self);
+  places = self->roi_places ? ml_flow_places_ref (self->roi_places) : NULL;
+  job->crop_pad = (gfloat) (self->crop_pad / 100.0);
+  GST_OBJECT_UNLOCK (self);
+
+  for (guint i = 0; i < n; i++) {
+    MLFrameMeta *f = job->frames[i];
+    CVPixelBufferRef pb = ml_buffer_peek_pixel_buffer (job->buf, f->batch_id);
+    gfloat w = CVPixelBufferGetWidth (pb), h = CVPixelBufferGetHeight (pb);
+    const MLFlowPoint *p;
+    MLFlowPoint a, b;
+    guint n_points;
+
+    job->rois[i] = (MLRect) { 0, 0, w, h };
+    p = places ? ml_flow_places_get (places, f->source_id, &n_points) : NULL;
+    if (!p)
+      continue;
+    a = ml_flow_point_to_frame (f, p[0]);
+    b = ml_flow_point_to_frame (f, p[1]);
+    job->rois[i].left = CLAMP (MIN (a.x, b.x), 0.0f, w - 1.0f);
+    job->rois[i].top = CLAMP (MIN (a.y, b.y), 0.0f, h - 1.0f);
+    job->rois[i].width = CLAMP (ABS (a.x - b.x), 1.0f, w -
+        job->rois[i].left);
+    job->rois[i].height = CLAMP (ABS (a.y - b.y), 1.0f, h -
+        job->rois[i].top);
+  }
+  ml_flow_places_unref (places);
+}
+
+/* The surest result of this model. */
+static const MLClassification *
+best_result (const GstMLInfer *self, const MLFrameMeta *f,
+    const MLObjectMeta *o)
+{
+  const MLClassification *best = NULL;
+  guint n = o ? ml_object_meta_get_num_classifications (o) :
+      ml_frame_meta_get_num_classifications (f);
+
+  for (guint i = 0; i < n; i++) {
+    const MLClassification *c = o ? ml_object_meta_get_classification (o,
+        i) : ml_frame_meta_get_classification (f, i);
+    if (c->unique_component_id == self->config.unique_id &&
+        (!best || c->confidence > best->confidence))
+      best = c;
+  }
+  return best;
+}
+
+static void
+set_value (GstMLInfer *self, GQuark name, MLFrameMeta *f, MLObjectMeta *o)
+{
+  const MLClassification *c = best_result (self, f, o);
+  gchar number[16];
+  const gchar *text;
+
+  if (!c)
+    return;
+  g_snprintf (number, sizeof (number), "%d", c->class_id);
+  text = c->label[0] ? c->label : number;
+  if (o)
+    ml_object_meta_set_text (o, name, self->out_port, text, c->confidence);
+  else
+    ml_frame_meta_set_text (f, name, self->out_port, text, c->confidence);
+}
+
+/* What came in and what the model found (the objects from n_before on) goes
+ * out. */
+static void
+pass_on (GstMLInfer *self, MLFrameMeta *f, guint n_before)
+{
+  GQuark name = self->value_name ? g_quark_from_string (self->value_name) :
+      0;
+
+  ml_frame_meta_mark (f, self->out_port);
+  if (name && self->config.process_mode == ML_PROCESS_PRIMARY)
+    set_value (self, name, f, NULL);
+  for (guint i = 0; i < ml_frame_meta_get_num_objects (f); i++) {
+    MLObjectMeta *o = ml_frame_meta_get_object (f, i);
+    if (i < n_before && !came_in (self, o))
+      continue;
+    ml_object_meta_mark (o, self->out_port);
+    if (name && self->config.process_mode == ML_PROCESS_SECONDARY)
+      set_value (self, name, f, o);
+  }
 }
 
 static GstFlowReturn
@@ -477,9 +821,12 @@ gst_ml_infer_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
   MLBatchMeta *batch = ml_buffer_get_batch_meta (buf);
   guint interval = self->interval_override >= 0 ?
       (guint) self->interval_override : self->config.interval;
-  BatchJob job = { self, buf, {NULL}, FALSE, NULL };
+  BatchJob job = { .self = self, .buf = buf };
+  guint n_before[ML_MAX_BATCH_SIZE];
+  MLFrameMeta *in[ML_MAX_BATCH_SIZE];
+  gboolean skip;
   guint64 counter;
-  guint n = 0;
+  guint n = 0, n_in = 0;
 
   if (!batch) {
     if (!self->warned_no_meta) {
@@ -490,14 +837,27 @@ gst_ml_infer_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
     return GST_FLOW_OK;
   }
 
+  for (guint i = 0; i < ml_batch_meta_get_num_frames (batch) &&
+      n_in < ML_MAX_BATCH_SIZE; i++) {
+    MLFrameMeta *f = ml_batch_meta_get_frame (batch, i);
+    if (self->use_cache)
+      check_restart (self, f);
+    if (self->in_marks && !ml_frame_meta_has_mark (f, self->in_marks))
+      continue;
+    n_before[n_in] = ml_frame_meta_get_num_objects (f);
+    in[n_in++] = f;
+    if (ml_buffer_peek_pixel_buffer (buf, f->batch_id))
+      job.frames[n++] = f;
+  }
+  /* a branch without pictures: does not count for the interval */
+  if (self->in_marks && n_in == 0)
+    return GST_FLOW_OK;
+
   /* interval N: infer one batch, skip the next N (cached classifier
    * results are still attached on skipped batches). */
   counter = self->batch_counter++;
-  if (interval && (counter % (interval + 1)) != 0) {
-    if (!self->use_cache)
-      return GST_FLOW_OK;
-    job.cache_only = TRUE;
-  }
+  skip = interval && (counter % (interval + 1)) != 0;
+  job.cache_only = skip;
 
   if (self->use_cache && counter % 256 == 0) {
     g_mutex_lock (&self->cache_lock);
@@ -505,27 +865,57 @@ gst_ml_infer_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
     g_mutex_unlock (&self->cache_lock);
   }
 
-  for (guint i = 0; i < ml_batch_meta_get_num_frames (batch) &&
-      n < ML_MAX_BATCH_SIZE; i++) {
-    MLFrameMeta *f = ml_batch_meta_get_frame (batch, i);
-    if (ml_buffer_peek_pixel_buffer (buf, f->batch_id))
-      job.frames[n++] = f;
+  if (n > 0 && (!skip || self->use_cache)) {
+    place_inputs (self, &job, n);
+    dispatch_apply_f (n, dispatch_get_global_queue
+        (QOS_CLASS_USER_INITIATED, 0), &job, process_frame);
   }
-  if (n == 0)
-    return GST_FLOW_OK;
-
-  dispatch_apply_f (n, dispatch_get_global_queue (QOS_CLASS_USER_INITIATED,
-          0), &job, process_frame);
 
   if (job.error) {
     GST_ELEMENT_ERROR (self, STREAM, FAILED, (NULL), ("%s", job.error));
     g_free (job.error);
     return GST_FLOW_ERROR;
   }
+  /* mltracker must know whose objects are missing on this frame */
+  if (!skip && self->config.unique_id >= 0 && self->config.unique_id < 64)
+    for (guint i = 0; i < n; i++)
+      ml_frame_meta_set_ran (job.frames[i], self->config.unique_id);
+  if (self->out_port >= 0)
+    for (guint i = 0; i < n_in; i++)
+      pass_on (self, in[i], n_before[i]);
   return GST_FLOW_OK;
 }
 
 /* ------------------------------------------------------------------------ */
+
+/* While running: used from the next batch on, or the old region stays. */
+static void
+set_roi (GstMLInfer *self, const gchar *json)
+{
+  MLFlowPlaces *places = NULL;
+  GError *err = NULL;
+  gboolean running;
+
+  GST_OBJECT_LOCK (self);
+  running = self->running;
+  if (running && json && *json && !self->config.metal_scaler)
+    g_set_error (&err, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
+        "roi needs scaler=metal");
+  if (!running || (!err && read_roi (json, &places, &err))) {
+    g_free (self->roi);
+    self->roi = g_strdup (json);
+    if (running) {
+      ml_flow_places_unref (self->roi_places);
+      self->roi_places = places;
+    }
+  }
+  GST_OBJECT_UNLOCK (self);
+  if (err) {
+    GST_ELEMENT_WARNING (self, RESOURCE, SETTINGS, ("%s", err->message),
+        ("roi not changed"));
+    g_error_free (err);
+  }
+}
 
 static void
 gst_ml_infer_set_property (GObject *object, guint prop_id, const GValue *value,
@@ -540,6 +930,30 @@ gst_ml_infer_set_property (GObject *object, guint prop_id, const GValue *value,
       break;
     case PROP_INTERVAL:
       self->interval_override = g_value_get_int (value);
+      break;
+    case PROP_OVERRIDES:
+      g_free (self->overrides);
+      self->overrides = g_value_dup_string (value);
+      break;
+    case PROP_IN_MARKS:
+      self->in_marks = g_value_get_uint64 (value);
+      break;
+    case PROP_OUT_PORT:
+      self->out_port = g_value_get_int (value);
+      break;
+    case PROP_VALUE_NAME:
+      g_free (self->value_name);
+      self->value_name = g_value_dup_string (value);
+      if (self->value_name && !*self->value_name)
+        g_clear_pointer (&self->value_name, g_free);
+      break;
+    case PROP_ROI:
+      set_roi (self, g_value_get_string (value));
+      break;
+    case PROP_CROP_PAD:
+      GST_OBJECT_LOCK (self);
+      self->crop_pad = g_value_get_double (value);
+      GST_OBJECT_UNLOCK (self);
       break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -559,6 +973,28 @@ gst_ml_infer_get_property (GObject *object, guint prop_id, GValue *value,
     case PROP_INTERVAL:
       g_value_set_int (value, self->interval_override);
       break;
+    case PROP_OVERRIDES:
+      g_value_set_string (value, self->overrides);
+      break;
+    case PROP_IN_MARKS:
+      g_value_set_uint64 (value, self->in_marks);
+      break;
+    case PROP_OUT_PORT:
+      g_value_set_int (value, self->out_port);
+      break;
+    case PROP_VALUE_NAME:
+      g_value_set_string (value, self->value_name);
+      break;
+    case PROP_ROI:
+      GST_OBJECT_LOCK (self);
+      g_value_set_string (value, self->roi);
+      GST_OBJECT_UNLOCK (self);
+      break;
+    case PROP_CROP_PAD:
+      GST_OBJECT_LOCK (self);
+      g_value_set_double (value, self->crop_pad);
+      GST_OBJECT_UNLOCK (self);
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
   }
@@ -571,8 +1007,13 @@ gst_ml_infer_finalize (GObject *object)
 
   release_resources (self);
   g_hash_table_destroy (self->cache);
+  g_hash_table_destroy (self->last_frame);
   g_mutex_clear (&self->cache_lock);
   g_free (self->config_file);
+  g_free (self->overrides);
+  g_free (self->value_name);
+  g_free (self->roi);
+  ml_flow_places_unref (self->roi_places);
   G_OBJECT_CLASS (gst_ml_infer_parent_class)->finalize (object);
 }
 
@@ -601,6 +1042,43 @@ gst_ml_infer_class_init (GstMLInferClass *klass)
           G_MAXINT, -1,
           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
           GST_PARAM_MUTABLE_PLAYING));
+  g_object_class_install_property (gobject_class, PROP_OVERRIDES,
+      g_param_spec_string ("overrides", "Overrides",
+          "Keys that replace those of the config file, a JSON object of "
+          "groups: {\"detector\":{\"threshold\":0.4}}; null removes a key",
+          NULL, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
+          GST_PARAM_MUTABLE_READY));
+  g_object_class_install_property (gobject_class, PROP_IN_MARKS,
+      g_param_spec_uint64 ("in-marks", "In marks",
+          "Look at frames and objects with one of these marks (bit N: output "
+          "port N of an earlier node of a flow; 0: everything)", 0,
+          G_MAXUINT64, 0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
+          GST_PARAM_MUTABLE_READY));
+  g_object_class_install_property (gobject_class, PROP_OUT_PORT,
+      g_param_spec_int ("out-port", "Out port",
+          "Mark what goes on with this output port, unique in the flow (-1: "
+          "not in a flow). input-object-min-* are in pixels of the source "
+          "then", -1, 63, -1, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
+          GST_PARAM_MUTABLE_READY));
+  g_object_class_install_property (gobject_class, PROP_VALUE_NAME,
+      g_param_spec_string ("value-name", "Value name",
+          "Classifier and ctc: leave the surest result as a value with this "
+          "name too (needs out-port)", NULL,
+          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
+          GST_PARAM_MUTABLE_READY));
+  g_object_class_install_property (gobject_class, PROP_ROI,
+      g_param_spec_string ("roi", "Region",
+          "Primary: look at this part of the picture only, two corners for "
+          "each source, 0..1 of the source's picture: "
+          "{\"*\":[[0.2,0.5],[0.8,1]]}", NULL,
+          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
+          GST_PARAM_MUTABLE_PLAYING));
+  g_object_class_install_property (gobject_class, PROP_CROP_PAD,
+      g_param_spec_double ("crop-pad", "Crop pad",
+          "Secondary: look this much around each object, in percent of its "
+          "width and height on each side", 0.0, 100.0, DEFAULT_CROP_PAD,
+          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
+          GST_PARAM_MUTABLE_PLAYING));
 
   gst_element_class_add_static_pad_template (element_class, &sink_template);
   gst_element_class_add_static_pad_template (element_class, &src_template);
@@ -619,6 +1097,9 @@ static void
 gst_ml_infer_init (GstMLInfer *self)
 {
   self->interval_override = -1;
+  self->out_port = -1;
+  self->crop_pad = DEFAULT_CROP_PAD;
+  self->last_frame = g_hash_table_new (g_direct_hash, g_direct_equal);
   g_mutex_init (&self->cache_lock);
   self->cache = g_hash_table_new_full (cache_key_hash, cache_key_equal,
       g_free, cache_entry_free);

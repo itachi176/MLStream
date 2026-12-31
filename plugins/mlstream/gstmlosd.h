@@ -19,6 +19,13 @@ struct _GstMLOsd {
   gdouble border_width;
   gdouble text_size;
   gboolean display_fps;
+  gboolean display_values;
+  guint64 in_marks;             /* 0: everything */
+  guint64 upstream;             /* 0: every value */
+  gchar *shapes_json;
+  GPtrArray *shapes;            /* MLOsdShape*; NULL: none. Never changed,
+                                 * replaced as a whole */
+  gboolean running;
 
   /* drawing resources (streaming thread) */
   CGColorSpaceRef colorspace;

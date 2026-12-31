@@ -16,6 +16,15 @@ before 1.0 the API and ABI may change between minor versions.
     with a registry, and the nodes `filter` and `if`; needs json-glib, which
     Homebrew's GStreamer already brings
   - element `mlnode`: runs one node in a pipeline
+  - `mlinfer`, `mltracker` and `mlosd` as nodes: `in-marks`, `out-port`;
+    `mlinfer value-name` leaves the class or text as a named value,
+    `mlosd display-values` and `upstream` draw them
+- `mlinfer`: `overrides` (keys that replace those of the config file), `roi`
+  (one part of the picture, per source), `crop-pad`; in the config file
+  `[detector] filter-class-names` and `[inference] text-rows=1|2|auto` for
+  text in two lines, like the plate of a motorbike
+- `mlosd shapes`: lines and zones, with the numbers of their nodes
+- Python: `obj.parent`, `obj.values`, `obj.set_value()`, the same for frames
 - `mltracker` (like nvtracker): persistent object ids across frames,
   per source; `algorithm=bytetrack` (default: two-round IoU matching,
   Kalman filter), `sort` (Kalman filter, one round) or `iou` (no motion
@@ -98,6 +107,11 @@ before 1.0 the API and ABI may change between minor versions.
 
 ### Fixed
 
+- `mltracker` behind two models with different `interval`s: the objects of the
+  slower model lost their tracks on the images that only the other one looked
+  at, and got no id at all
+- `mlinfer secondary-reinfer-interval`: results of a stream that starts again
+  are no longer used for its new objects
 - RTSP cameras (`mlurisrcbin`):
   - a camera that is offline at start no longer blocks all the others, nor
     the end of the pipeline
