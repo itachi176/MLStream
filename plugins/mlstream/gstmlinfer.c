@@ -40,6 +40,7 @@
  * or parsed on the CPU.
  */
 #include "gstmlinfer.h"
+#include "mltextrows.h"
 
 #include <dispatch/dispatch.h>
 #include <string.h>
@@ -61,6 +62,7 @@ enum {
   PROP_OVERRIDES,
   PROP_IN_MARKS,
   PROP_OUT_PORT,
+  PROP_MARK_THRESHOLD,
   PROP_VALUE_NAME,
   PROP_ROI,
   PROP_CROP_PAD,
@@ -588,9 +590,10 @@ queue_two_rows (InputQueue *q, MLObjectMeta *o, const MLRect *roi,
 {
   GstMLInfer *self = q->ctx.self;
   MLBatchMeta *batch = q->ctx.frame->batch;
-  MLRect half = { roi->left, roi->top, roi->width, roi->height / 2 };
+  MLRect rows[2];
   TwoRows r = { o, NULL, NULL, NULL };
 
+  ml_text_rows_find (q->src, roi, rows);
   if (self->config.text_rows == ML_TEXT_ROWS_AUTO)
     r.whole = ml_batch_meta_acquire_object (batch);
   r.top = ml_batch_meta_acquire_object (batch);
@@ -598,10 +601,8 @@ queue_two_rows (InputQueue *q, MLObjectMeta *o, const MLRect *roi,
   g_array_append_val (readings, r);
   if (r.whole && !queue_add (q, r.whole, roi, error))
     return FALSE;
-  if (!queue_add (q, r.top, &half, error))
-    return FALSE;
-  half.top += half.height;
-  return queue_add (q, r.bottom, &half, error);
+  return queue_add (q, r.top, &rows[0], error) &&
+      queue_add (q, r.bottom, &rows[1], error);
 }
 
 /* The surer reading becomes the object's. Two lines are as sure as the less
@@ -793,6 +794,52 @@ set_value (GstMLInfer *self, GQuark name, MLFrameMeta *f, MLObjectMeta *o)
     ml_frame_meta_set_text (f, name, self->out_port, text, c->confidence);
 }
 
+/* How much of the smaller box lies in the other one. */
+static gfloat
+shared_part (const MLRect *a, const MLRect *b)
+{
+  gfloat w = MIN (a->left + a->width, b->left + b->width) - MAX (a->left,
+      b->left);
+  gfloat h = MIN (a->top + a->height, b->top + b->height) - MAX (a->top,
+      b->top);
+  gfloat small = MIN (a->width * a->height, b->width * b->height);
+
+  return w > 0 && h > 0 && small > 0 ? w * h / small : 0;
+}
+
+/* Does a stand nearer to the camera than b? Its box ends lower; if both end
+ * at about the same height, it is the smaller one. */
+static gboolean
+is_nearer (const MLRect *a, const MLRect *b)
+{
+  gfloat lower = a->top + a->height - b->top - b->height;
+
+  if (ABS (lower) > 0.05f * MIN (a->height, b->height))
+    return lower > 0;
+  return a->width * a->height < b->width * b->height;
+}
+
+/* The box of a bus reaches over the car before it, so the model finds the
+ * plate of the car in both crops. It belongs to the one that stands nearer. */
+static gboolean
+is_of_other (GstMLInfer *self, const MLFrameMeta *f, guint n_before,
+    const MLObjectMeta *o)
+{
+  if (!o->parent || o->unique_component_id != self->config.unique_id)
+    return FALSE;
+  for (guint i = n_before; i < ml_frame_meta_get_num_objects (f); i++) {
+    const MLObjectMeta *other = ml_frame_meta_get_object (f, i);
+
+    if (other->parent && other->parent != o->parent &&
+        other->unique_component_id == o->unique_component_id &&
+        other->class_id == o->class_id &&
+        shared_part (&o->rect, &other->rect) >= 0.5f &&
+        is_nearer (&other->parent->rect, &o->parent->rect))
+      return TRUE;
+  }
+  return FALSE;
+}
+
 /* What came in and what the model found (the objects from n_before on) goes
  * out. */
 static void
@@ -806,7 +853,8 @@ pass_on (GstMLInfer *self, MLFrameMeta *f, guint n_before)
     set_value (self, name, f, NULL);
   for (guint i = 0; i < ml_frame_meta_get_num_objects (f); i++) {
     MLObjectMeta *o = ml_frame_meta_get_object (f, i);
-    if (i < n_before && !came_in (self, o))
+    if (i < n_before ? !came_in (self, o) : o->confidence <
+        self->mark_threshold || is_of_other (self, f, n_before, o))
       continue;
     ml_object_meta_mark (o, self->out_port);
     if (name && self->config.process_mode == ML_PROCESS_SECONDARY)
@@ -960,6 +1008,9 @@ gst_ml_infer_set_property (GObject *object, guint prop_id, const GValue *value,
     case PROP_OUT_PORT:
       self->out_port = g_value_get_int (value);
       break;
+    case PROP_MARK_THRESHOLD:
+      self->mark_threshold = g_value_get_float (value);
+      break;
     case PROP_VALUE_NAME:
       g_free (self->value_name);
       self->value_name = g_value_dup_string (value);
@@ -1000,6 +1051,9 @@ gst_ml_infer_get_property (GObject *object, guint prop_id, GValue *value,
       break;
     case PROP_OUT_PORT:
       g_value_set_int (value, self->out_port);
+      break;
+    case PROP_MARK_THRESHOLD:
+      g_value_set_float (value, self->mark_threshold);
       break;
     case PROP_VALUE_NAME:
       g_value_set_string (value, self->value_name);
@@ -1078,6 +1132,13 @@ gst_ml_infer_class_init (GstMLInferClass *klass)
           "Mark what goes on with this output port, unique in the flow (-1: "
           "not in a flow). input-object-min-* are in pixels of the source "
           "then", -1, 63, -1, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
+          GST_PARAM_MUTABLE_READY));
+  g_object_class_install_property (gobject_class, PROP_MARK_THRESHOLD,
+      g_param_spec_float ("mark-threshold", "Mark threshold",
+          "Detector: objects with a lower score stay on the frame without the "
+          "mark of out-port. Only an mltracker right behind takes them, to "
+          "continue its tracks (0: mark all)", 0.0f, 1.0f, 0.0f,
+          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS |
           GST_PARAM_MUTABLE_READY));
   g_object_class_install_property (gobject_class, PROP_VALUE_NAME,
       g_param_spec_string ("value-name", "Value name",

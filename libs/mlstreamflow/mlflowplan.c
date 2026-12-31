@@ -43,6 +43,8 @@ typedef struct {
 
 #define NO_CROP -1
 #define TWO_CROPS -2
+/* mltracker's track-low-thresh */
+#define WEAK_SCORE 0.1
 
 typedef struct {
   FlowNode *n;
@@ -551,6 +553,8 @@ check_model (Plan *p, Node *x)
     use_config (p, x, "m", "deim_n.ini");
   } else if (x->type == T_DETECT && g_strcmp0 (name, "yolo") == 0) {
     use_config (p, x, "m", "yolov8n.ini");
+  } else if (x->type == T_DETECT && g_strcmp0 (name, "plate") == 0) {
+    use_config (p, x, "m", "plate.ini");
   } else if (x->type == T_DETECT && g_strcmp0 (name, "text") == 0) {
     x->model.labels_file = g_build_filename (p->config_dir,
         "text_labels.txt", NULL);
@@ -561,8 +565,8 @@ check_model (Plan *p, Node *x)
         g_str_equal (name, "face") ? "Faces" : "Barcodes");
   } else {
     BAD (x, "m", "bad-setting", x->type == T_DETECT ?
-        "expected \"deim\", \"yolo\", \"text\" or {\"file\": ..., \"kind\": "
-        "...}" : "expected \"yolo\" or {\"file\": ...}");
+        "expected \"deim\", \"yolo\", \"plate\", \"text\" or {\"file\": ..., "
+        "\"kind\": ...}" : "expected \"yolo\" or {\"file\": ...}");
   }
   if (x->type == T_DETECT)
     check_look (p, x);
@@ -1291,6 +1295,32 @@ group (JsonObject *root, const gchar *name)
   return g;
 }
 
+/* Is a Track wired right to this Detect? */
+static gboolean
+feeds_track (const Plan *p, const Node *x)
+{
+  if (x->type != T_DETECT || !x->primary || x->port < 0)
+    return FALSE;
+  for (guint i = 0; i < p->n; i++)
+    if (p->nodes[i].type == T_TRACK && (p->nodes[i].plan.in &
+            ML_PORT_MASK (x->port)) && is_pick (&p->nodes[i], "how",
+            "ByteTrack"))
+      return TRUE;
+  return FALSE;
+}
+
+/* All things that come to this Track have one box, whatever they are: a van
+ * that is a car on one image and a truck on the next is one thing. */
+static gboolean
+is_one_box (Plan *p, guint track)
+{
+  for (guint i = 0; i < p->n; i++)
+    if (BEFORE (track, i) && p->nodes[i].type == T_DETECT &&
+        !is_pick (&p->nodes[i], "twin", "one"))
+      return FALSE;
+  return TRUE;
+}
+
 static void
 add_model (GPtrArray *chain, Plan *p, const Node *x, gint index)
 {
@@ -1320,7 +1350,14 @@ add_model (GPtrArray *chain, Plan *p, const Node *x, gint index)
     json_object_set_int_member (infer, "operate-on-gie-id", x->gie);
     json_object_set_null_member (infer, "operate-on-class-ids");
   }
-  json_object_set_double_member (task, "threshold", get_number (x, "s"));
+  if (feeds_track (p, x) && get_number (x, "s") > WEAK_SCORE) {
+    /* Less sure boxes are not a result of this node, but keep the id of a
+     * thing that is half hidden. */
+    json_object_set_double_member (task, "threshold", WEAK_SCORE);
+    set_number (e, "mark-threshold", get_number (x, "s"));
+  } else {
+    json_object_set_double_member (task, "threshold", get_number (x, "s"));
+  }
 
   if (x->type == T_DETECT) {
     JsonNode *n = get (x, "n"), *look = get (x, "look");
@@ -1367,7 +1404,7 @@ add_model (GPtrArray *chain, Plan *p, const Node *x, gint index)
 }
 
 static void
-add_track (GPtrArray *chain, const Node *x, gint index)
+add_track (GPtrArray *chain, Plan *p, const Node *x, gint index)
 {
   FlowElement *e = element (chain, "mltracker", x, NULL, index);
   gchar *how = g_ascii_strdown (get_text (x, "how"), -1);
@@ -1378,6 +1415,8 @@ add_track (GPtrArray *chain, const Node *x, gint index)
   set_number (e, "min-hits", get_number (x, "hits"));
   set_number (e, "match-iou", get_number (x, "iou"));
   set_number (e, "new-track-thresh", get_number (x, "born"));
+  if (is_one_box (p, (guint) (x - p->nodes)))
+    set (e, "class-agnostic", "true");
   set_marks (e, x);
 }
 
@@ -1499,6 +1538,10 @@ add_source_elements (FlowPlan *out, Plan *p, const Node *x, gint only)
   set (e, "width", "%u", w);
   set (e, "height", "%u", h);
   set (e, "enable-padding", "true");
+  /* What the models see must not depend on a Show at the end, which would
+   * have it changed to BGRA. */
+  e = element (out->chain, "capsfilter", x, "-FORMAT", 0);
+  set (e, "caps", "video/x-raw(memory:MLPixelBuffer),format=NV12");
   e = element (out->chain, "mlnode", x, "-BEGIN", 0);
   set (e, "type", "begin");
   set (e, "out-port", "%d", x->port);
@@ -1535,7 +1578,7 @@ build (Plan *p, gint only)
     } else if (is_model (x)) {
       add_model (out->chain, p, x, (gint) k);
     } else if (x->type == T_TRACK) {
-      add_track (out->chain, x, (gint) k);
+      add_track (out->chain, p, x, (gint) k);
     } else if (x->type == T_LIGHT) {
       add_light (out->chain, x, (gint) k);
     } else if (x->type == T_SHOW) {

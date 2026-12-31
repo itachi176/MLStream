@@ -517,6 +517,42 @@ test_count_minute (void)
   node_end (n);
 }
 
+/* Track finds out that a car is a truck: it is counted once. Another value of
+ * a thing can really have been two. */
+static void
+test_count_renamed (void)
+{
+  MLFlowNode *n = node_new ("count", "{'over': 'min'}");
+  MLFlowNode *p = node_new ("count", "{'over': 'min', 'by': 'place'}");
+
+  for (gint64 i = 0; i < 40; i++) {
+    Image im = image_new (0, i);
+    MLObjectMeta *a = put (&im, i < 20 ? "car" : "truck", 1, 100, 100);
+
+    put (&im, "car", 2, 400, 100);
+    ml_object_meta_set_text (a, Q ("place"), IN, i < 20 ? "left" : "right",
+        1);
+    ml_flow_node_process (n, &im.f);
+    g_assert_cmpfloat (total_of (&im, "count"), ==, 2);
+    g_assert_cmpfloat (total_of (&im, "count car"), ==, i < 20 ? 2 : 1);
+    g_assert_cmpfloat (total_of (&im, "count truck"), ==, i < 20 ? -1 : 1);
+    image_free (&im);
+  }
+  for (gint64 i = 0; i < 40; i++) {
+    Image im = image_new (0, i);
+    MLObjectMeta *a = put (&im, "car", 1, 100, 100);
+
+    ml_object_meta_set_text (a, Q ("place"), IN, i < 20 ? "left" : "right",
+        1);
+    ml_flow_node_process (p, &im.f);
+    g_assert_cmpfloat (total_of (&im, "count left"), ==, 1);
+    g_assert_cmpfloat (total_of (&im, "count right"), ==, i < 20 ? -1 : 1);
+    image_free (&im);
+  }
+  node_end (n);
+  node_end (p);
+}
+
 /* A camera: the hours of the clock on the wall, here from 08:59:59. */
 static void
 test_count_clock (void)
@@ -1879,6 +1915,7 @@ main (int argc, char **argv)
   g_test_add_func ("/steps/line/apart", test_line_apart);
   g_test_add_func ("/steps/count/now", test_count_now);
   g_test_add_func ("/steps/count/minute", test_count_minute);
+  g_test_add_func ("/steps/count/renamed", test_count_renamed);
   g_test_add_func ("/steps/count/clock", test_count_clock);
   g_test_add_func ("/steps/count/turn", test_count_turn);
   g_test_add_func ("/steps/count/needs", test_count_needs);

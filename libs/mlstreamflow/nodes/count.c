@@ -18,7 +18,7 @@
 
 typedef struct {
   MLFlowThing thing;
-  gchar *value;                 /* turn: the last one */
+  gchar *value;                 /* of `by`: the last one */
   guint turns;
   GHashTable *groups;           /* things over time: those it counted in */
   gboolean counted;
@@ -35,6 +35,7 @@ typedef struct {
   gboolean turn;
   guint seconds;                /* 0: now */
   gchar *by;                    /* NULL: all */
+  gboolean by_name;
   GQuark q_by;
   gchar *name;
   GQuark q_name, q_ended;
@@ -128,6 +129,7 @@ count_configure (MLFlowNode *node, JsonObject *set, GError **error)
   text = g_strdup (by);
   g_free (self->by);
   self->by = text;
+  self->by_name = g_strcmp0 (by, "name") == 0;
   self->q_by = by ? g_quark_from_string (self->by) : 0;
   g_free (self->name);
   self->name = g_strdup (json_object_get_string_member (set, "name"));
@@ -158,6 +160,18 @@ add_group (Tally *t, const gchar *group)
 {
   guint n = GPOINTER_TO_UINT (g_hash_table_lookup (t->groups, group));
   g_hash_table_insert (t->groups, g_strdup (group), GUINT_TO_POINTER (n + 1));
+}
+
+static void
+drop_group (Tally *t, const gchar *group)
+{
+  guint n = GPOINTER_TO_UINT (g_hash_table_lookup (t->groups, group));
+
+  if (n > 1)
+    g_hash_table_insert (t->groups, g_strdup (group), GUINT_TO_POINTER (n -
+            1));
+  else
+    g_hash_table_remove (t->groups, group);
 }
 
 /* `by` of this row as text, or NULL. */
@@ -209,6 +223,14 @@ count_row (MLFlowCount *self, MLFlowFrame *frame, MLObjectMeta *row,
     if (!t->groups)
       t->groups = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
           NULL);
+    /* A thing has one name: if Track knows better now, it moves. */
+    if (group && self->by_name && t->value && !g_str_equal (group,
+            t->value) && g_hash_table_remove (t->groups, t->value))
+      drop_group (sum, t->value);
+    if (group) {
+      g_free (t->value);
+      t->value = g_strdup (group);
+    }
     if (group && !g_hash_table_contains (t->groups, group)) {
       add_group (sum, group);
       g_hash_table_add (t->groups, g_steal_pointer (&group));

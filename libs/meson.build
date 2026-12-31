@@ -128,6 +128,7 @@ pkg.generate(mlstreamflow_lib,
 # library. The models themselves are exported by the user (../models).
 install_data(
   '../configs/deim_n.ini',
+  '../configs/plate.ini',
   '../configs/ppocrv5_det.ini',
   '../configs/ppocrv5_rec_en.ini',
   '../configs/text_labels.txt',

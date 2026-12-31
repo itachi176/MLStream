@@ -80,6 +80,14 @@ test('test_tracker_core', executable('test_tracker_core',
     dependencies : [mlstreammeta_dep]),
   env : test_env, timeout : 30, suite : 'core')
 
+# Two lines of text on one object: the same.
+test('test_text_rows', executable('test_text_rows',
+    'test_text_rows.c', '../plugins/mlstream/mltextrows.c',
+    include_directories : include_directories('../plugins/mlstream'),
+    dependencies : [mlstreammeta_dep,
+                    dependency('appleframeworks', modules : ['CoreVideo'])]),
+  env : test_env, timeout : 30, suite : 'core')
+
 # Reordering depth: internal to the plugin too.
 test('test_reorder', executable('test_reorder',
     'test_reorder.c', '../plugins/mlstream/mlreorder.c',

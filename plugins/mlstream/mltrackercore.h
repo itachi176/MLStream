@@ -48,7 +48,9 @@ typedef struct {
   gfloat tentative_match_iou;   /* min IoU, unconfirmed tracks */
   guint max_age;                /* frames a lost track is kept */
   guint min_hits;               /* matches before a track gets its id */
-  gboolean class_agnostic;      /* match across classes of the same model */
+  /* match across classes of the same model; a track is then of the class that
+   * its detections had most (sum of scores) */
+  gboolean class_agnostic;
 } MLTrackerParams;
 
 void ml_tracker_params_init (MLTrackerParams *p);
@@ -60,6 +62,7 @@ typedef struct {
   /* copied into the track, returned with its predicted objects */
   const gchar *label;
   gint component_id;            /* model: tracks never change it */
+  gboolean weak;                /* below high_thresh whatever its score */
 } MLTrackerDet;
 
 typedef struct {
@@ -70,8 +73,8 @@ typedef struct {
   MLRect rect;                  /* filtered box (or the detection's) */
   gfloat score;                 /* track's last detection score */
   gint class_id;
-  /* predicted objects: from the track's last detection; valid until the
-   * next update of this source */
+  /* of the track (class_agnostic, or predicted objects) or the detection;
+   * valid until the next update of this source */
   const gchar *label;
   gint component_id;
 } MLTrackerOut;

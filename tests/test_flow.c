@@ -636,8 +636,11 @@ test_describe (void)
           "['cut', 'find'], ['find', 'out'], ['t', 'out']"));
   text = describe (flow);
   HAS (text, "mlstreammux name=in-MUX batch-size=1 width=1920 height=1080 "
-      "enable-padding=true ! mlnode name=in-BEGIN type=begin out-port=0");
-  HAS (text, "mlinfer name=car interval=0 ");
+      "enable-padding=true ! capsfilter name=in-FORMAT caps=");
+  HAS (text, "format=NV12\" ! mlnode name=in-BEGIN type=begin out-port=0");
+  HAS (text, "mlinfer name=car mark-threshold=0.5 interval=0 ");
+  HAS (text, "\\\"threshold\\\":0.1,");     /* the rest is for Track */
+  HAS (text, "class-agnostic=true in-marks=2 out-port=2");
   /* in the crops of each car: 1 image of 5, under the things of car */
   HAS (text, "mlinfer name=find interval=4 ");
   HAS (text, "\\\"operate-on-gie-id\\\":-1");
@@ -645,6 +648,21 @@ test_describe (void)
   HAS (text, "crop-pad=5 in-marks=4 out-port=3");
   HAS (text, "mlosd name=out ");
   HAS (text, "upstream=15 in-marks=12");
+  g_free (text);
+  ml_flow_free (flow);
+
+  /* a Filter between: Track gets what it lets through, no more. Two boxes for
+   * one thing: they are two things */
+  flow = flow_new (FLOW (SRC "," SET ("car", "detect", "'twin': 'both'") ","
+          SET ("f", "filter", "'if': [{'f': 'width', 'op': '>=', 'v': 9}]") ","
+          NODE ("t", "track") "," NODE ("cut", "crop") ","
+          SET ("find", "detect", "'m': 'plate'") "," NODE ("out", "show"),
+          "['in', 'car'], ['car', 'f'], ['f', 't'], ['t', 'cut'], "
+          "['cut', 'find'], ['find', 'out']"));
+  text = describe (flow);
+  g_assert_null (strstr (text, "mark-threshold"));
+  g_assert_null (strstr (text, "class-agnostic=true"));
+  HAS (text, "/plate.ini");
   g_free (text);
   ml_flow_free (flow);
 
@@ -1508,7 +1526,7 @@ int
 main (int argc, char **argv)
 {
   static const gchar *const configs[] = { "deim_n.ini", "ppocrv5_det.ini",
-    "ppocrv5_rec_en.ini", "yolov8n_cls.ini"
+    "ppocrv5_rec_en.ini", "yolov8n_cls.ini", "plate.ini"
   };
   static const gchar *const files[] = { "clip.mp4", "fake.mlpackage",
     "names.txt", "text_labels.txt", "yolov8n.ini"

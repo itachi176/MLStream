@@ -880,7 +880,70 @@ check_padded (MLFrameMeta *f, gpointer data)
   g_assert_cmpuint (children, ==, 4);
 }
 
+/* A bus whose box reaches down to the car before it, and a car far away: the
+ * model finds the whole crop of each, so that of the first car twice. */
+static void
+one_behind (MLFrameMeta *f)
+{
+  static const MLRect at[] = {
+    {60, 20, 150, 150}, {70, 60, 120, 120}, {250, 60, 60, 40}, {72, 62, 116,
+          122}
+  };
+  for (guint i = 0; i < 4; i++) {
+    MLObjectMeta *o = ml_frame_meta_get_object (f, i);
+    o->rect = at[i];
+    ml_object_meta_mark (o, 0);
+  }
+  ml_frame_meta_mark (f, 0);
+}
+
+static void
+check_nearer (MLFrameMeta *f, gpointer data)
+{
+  gboolean out[4] = { FALSE };
+
+  (void) data;
+  for (guint i = 4; i < ml_frame_meta_get_num_objects (f); i++) {
+    MLObjectMeta *o = ml_frame_meta_get_object (f, i);
+    for (guint k = 0; k < 4; k++)
+      if (o->parent == ml_frame_meta_get_object (f, k))
+        out[k] = ml_object_meta_has_mark (o, ML_PORT_MASK (5));
+  }
+  g_assert_false (out[0]);
+  g_assert_false (out[1]);      /* ends as low as 3, but is larger */
+  g_assert_true (out[2]);
+  g_assert_true (out[3]);
+}
+
 #define WHOLE "[inference]\nnetwork-type=detector\n[parser]\nname=whole\n"
+
+static void
+check_sure (MLFrameMeta *f, gpointer data)
+{
+  g_assert_cmpuint (ml_frame_meta_get_num_objects (f), ==, 5);
+  g_assert_true (ml_object_meta_has_mark (ml_frame_meta_get_object (f, 4),
+          ML_PORT_MASK (5)) == GPOINTER_TO_INT (data));
+}
+
+/* What the model is less sure of stays without a mark; what is in two crops
+ * goes to one. */
+static void
+test_marks_of_detector (void)
+{
+  infer_props = "out-port=5 mark-threshold=0.95";       /* it says 0.9 */
+  g_assert_cmpuint (run (WHOLE, 3, check_sure, GINT_TO_POINTER (FALSE)), ==,
+      3);
+  infer_props = "out-port=5 mark-threshold=0.8";
+  g_assert_cmpuint (run (WHOLE, 3, check_sure, GINT_TO_POINTER (TRUE)), ==,
+      3);
+  inject_more = one_behind;
+  infer_props = "in-marks=1 out-port=5";
+  g_assert_cmpuint (run ("[inference]\nnetwork-type=detector\n"
+          "process-mode=secondary\nunique-id=5\n[parser]\nname=whole\n", 3,
+          check_nearer, NULL), ==, 3);
+  inject_more = NULL;
+  infer_props = "";
+}
 
 static void
 test_where_to_look (void)
@@ -1168,6 +1231,7 @@ main (int argc, char **argv)
   g_test_add_func ("/tasks/secondary-detector", test_secondary_detector);
   g_test_add_func ("/tasks/bad-configs", test_bad_configs);
   g_test_add_func ("/tasks/marks-and-values", test_marks_and_values);
+  g_test_add_func ("/tasks/marks-of-detector", test_marks_of_detector);
   g_test_add_func ("/tasks/where-to-look", test_where_to_look);
   g_test_add_func ("/tasks/sizes", test_sizes);
   g_test_add_func ("/tasks/overrides", test_overrides);

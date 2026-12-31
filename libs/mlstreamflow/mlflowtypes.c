@@ -55,7 +55,7 @@ static const MLFlowOption twin_options[] = {
   {"one", "keep the better"}, {"both", "keep both"}, {NULL}
 };
 static const MLFlowSetting detect_settings[] = {
-  /* "deim", "yolo", "text" or {"file": "my.mlpackage", "kind": "yolo"} */
+  /* "deim", "yolo", "plate", "text" or {"file": "my.mlpackage", "kind": "yolo"} */
   {"m", "Find with", JSON, "\"deim\"", .restart = TRUE},
   SCORE,
   {"look", "Look for", JSON, "\"all\"", .restart = TRUE},

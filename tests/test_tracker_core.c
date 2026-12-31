@@ -184,6 +184,69 @@ test_low_score_round (void)
   ml_tracker_core_free (c);
 }
 
+/* `weak` detections are for the low round whatever their score. */
+static void
+test_weak (void)
+{
+  MLTrackerCore *c = ml_tracker_core_new (NULL);
+  GArray *out = g_array_new (FALSE, FALSE, sizeof (MLTrackerOut));
+
+  for (gint f = 0; f < 30; f++) {
+    MLTrackerDet d[2] = {
+      det (100 + 2 * f, 100, 50, 100, f < 10 ? 0.8f : 0.45f, 0),
+      det (400, 300, 50, 100, 0.45f, 0),
+    };
+    d[0].weak = f >= 10;
+    d[1].weak = TRUE;
+    ml_tracker_core_update (c, 0, d, 2, TRUE, out);
+    if (f >= 1)
+      g_assert_cmpuint (id_of (out, 0), ==, 1);
+    g_assert_cmpuint (id_of (out, 1), ==, ML_UNTRACKED_OBJECT_ID);
+  }
+  g_assert_cmpuint (ml_tracker_core_num_tracks (c, 0), ==, 1);
+  g_array_unref (out);
+  ml_tracker_core_free (c);
+}
+
+/* A van: class 2 on most images, 7 on every third and 5, 3 and 1 now and then.
+ * One id, and one name as soon as one leads. */
+static void
+test_class_agnostic (void)
+{
+  static const gchar *const names[] = { "", "bike", "car", "motor", "", "bus",
+    "", "truck"
+  };
+  MLTrackerParams p;
+  MLTrackerCore *c;
+  GArray *out = g_array_new (FALSE, FALSE, sizeof (MLTrackerOut));
+
+  ml_tracker_params_init (&p);
+  p.class_agnostic = TRUE;
+  c = ml_tracker_core_new (&p);
+  for (gint f = 0; f < 60; f++) {
+    gint cls = f % 3 == 0 ? 7 : f == 20 ? 5 : f == 25 ? 3 : f == 31 ? 1 : 2;
+    MLTrackerDet d = det (100 + 3 * f, 100, 80, 80, 0.8f, cls);
+    MLTrackerOut *o;
+
+    d.label = names[cls];
+    ml_tracker_core_update (c, 0, &d, 1, TRUE, out);
+    if (!f)
+      continue;
+    o = &g_array_index (out, MLTrackerOut, 0);
+    g_assert_cmpuint (o->id, ==, 1);
+    if (f >= 4) {
+      g_assert_cmpint (o->class_id, ==, 2);
+      g_assert_cmpstr (o->label, ==, "car");
+    }
+  }
+  /* the same on images without the model */
+  ml_tracker_core_update (c, 0, NULL, 0, FALSE, out);
+  g_assert_cmpuint (out->len, ==, 1);
+  g_assert_cmpstr (g_array_index (out, MLTrackerOut, 0).label, ==, "car");
+  g_array_unref (out);
+  ml_tracker_core_free (c);
+}
+
 /* A car and a person on the same spot are separate tracks; another source
  * has its own tracks and ids. */
 static void
@@ -475,6 +538,8 @@ main (int argc, char **argv)
   g_test_add_func ("/tracker/occlusion", test_occlusion);
   g_test_add_func ("/tracker/interval-prediction", test_interval_prediction);
   g_test_add_func ("/tracker/low-score-round", test_low_score_round);
+  g_test_add_func ("/tracker/weak", test_weak);
+  g_test_add_func ("/tracker/class-agnostic", test_class_agnostic);
   g_test_add_func ("/tracker/classes-and-sources", test_classes_and_sources);
   g_test_add_func ("/tracker/models-apart", test_models_apart);
   g_test_add_func ("/tracker/models-take-turns", test_models_take_turns);

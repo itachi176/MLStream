@@ -337,7 +337,7 @@ build/tools/mlstream-flow --catalog                             # all nodes and 
 | Node | Does | Main settings |
 |---|---|---|
 | `source` | up to 16 videos or cameras | `from` `file` or `rtsp`; `v` files, `url` addresses; `end` `loop` or `stop`; `size` |
-| `detect` | finds things | `m` `deim`, `yolo`, `text` or `{"file": "my.mlpackage", "kind": "yolo"}` (`detr` for RT-DETR, D-FINE, DEIM); `s` score; `look` names; `n` runs on one image of n |
+| `detect` | finds things | `m` `deim`, `yolo`, `plate`, `text` or `{"file": "my.mlpackage", "kind": "yolo"}` (`detr` for RT-DETR, D-FINE, DEIM); `s` score; `look` names; `n` runs on one image of n |
 | `classify` | says what kind | `m` `yolo` or `{"file": ...}`; `name` of the value it makes (`label`) |
 | `readtext` | reads text | `rows` `1`, `2`, `auto`; makes the value `text` |
 | `track` | gives ids | `how` `ByteTrack`, `SORT`, `IOU`; `age`; `hits` |
@@ -376,6 +376,18 @@ most often, and its picture:
 {"id": "best", "type": "best",  "set": {"when": "line", "min": 3}},
 {"id": "csv",  "type": "save",  "set": {"file": "cars.csv", "pictures": "thing"}}
 ```
+
+`configs/flow_cars_plates.json` does all of it, with a model for number plates
+(`tools/export_plate.sh`, see [below](#exporting-models)): put your video into `v`.
+What it needs, measured on drawn plates of 240 vehicles in four videos (234
+got exactly one right line, none got a wrong one or two):
+
+- the plate at least 60 pixels wide and in sight for 1/3 s: it is looked for
+  on one image of 5, and `best` wants to read the same text twice. All 6
+  vehicles without a line showed their plate for 8 images or less;
+- a `filter` for the form of your plates, `"like": "##@#####"` (`#` digit, `@`
+  letter): the model also finds other signs, like that of a taxi;
+- plates that you may record: they are personal data in many countries.
 
 - Places are 0..1 of the video's own picture, `"*"` for all sources, `"2"` for
   source 2 only. Seen from the first end of a line to the second one, from left
@@ -769,6 +781,7 @@ tools/export_yolo.sh yolov8n-cls      # classifier (224x224)
 tools/export_yolo.sh yolov8n 640 fp32 # fp32 (not run by the Neural Engine, slower)
 tools/export_yolo.sh rtdetr-l         # RT-DETR-L (transformer detector)
 tools/export_deim.sh n                # DEIM-N (small DETR, Apache-2.0)
+tools/export_plate.sh                 # number plates (YOLOv9-t, MIT)
 ```
 
 Copy a config and change `model-location`. Export YOLO in fp16 (the
@@ -791,6 +804,11 @@ DETR-style models predict each object once (no duplicate boxes, no NMS)
 and are more accurate at the same size (DEIM-N: 43 COCO AP, YOLOv8n: 37),
 but their decoder does not run on the Neural Engine, hence the lower
 throughput here.
+
+`configs/plate.ini` finds number plates inside the boxes of vehicles, after
+one of these. The model comes from
+[open-image-models](https://github.com/ankandrew/open-image-models) (MIT); the
+pictures it learned from are not published.
 
 ### Text: PaddleOCR PP-OCRv5 (detection + recognition)
 

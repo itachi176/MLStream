@@ -539,9 +539,22 @@ elements stay one straight chain, whatever the shape of the flow:
   `mltiler` keeps the size of the picture before tiling for this
   (`ml_frame_meta_get_picture_size()`).
 - Two lines of text (`text-rows=auto`): an object under 3 times as wide as
-  high is read whole and as two halves; two lines count as sure as the less
+  high is read whole and as two lines; two lines count as sure as the less
   sure one, and the surer reading wins. Three inputs instead of one, on tracked
-  objects only once in `secondary-reinfer-interval` frames.
+  objects only once in `secondary-reinfer-interval` frames. `mltextrows.c`
+  finds the lines in the brightness of the image: it cuts where it changes
+  least along x, in the middle third of the box, and makes each line as wide as
+  its text, as the model reads nothing on a line that is mostly empty.
+- A model that looks into crops can find one thing in two of them, when the box of a
+  bus reaches over the car before it. Only the one in the nearer box (it ends
+  lower; if about equal, the smaller one) gets the mark of the node.
+- In a flow the mux gives NV12 (`capsfilter`). Left alone it changes to BGRA when a
+  `mltiler` follows, and models then see slightly other colours: what is saved would
+  depend on whether there is a Show.
+- Detect right before a ByteTrack Track runs with threshold 0.1. What is under
+  its own score has no mark (`mark-threshold`), so no node takes it but this
+  Track: for the low-score round only, never for a new track. If it goes on with
+  a track it gets the mark of Track.
 - `mlnode` runs one node. At EOS a node may still hold results that no
   picture can carry: they go downstream before EOS in the event
   `ml-late-rows`, as a buffer with metadata and no memory.
@@ -599,7 +612,8 @@ elements stay one straight chain, whatever the shape of the flow:
   high-score detections vs tentative tracks; leftovers start tracks. Greedy
   matching by IoU against the Kalman-predicted box, per model
   (`unique_component_id`) and per class unless `class-agnostic`: class 0 of
-  one model has nothing to do with class 0 of another.
+  one model has nothing to do with class 0 of another. With `class-agnostic`
+  a track has the class with the largest sum of scores, and so have its objects.
 - `algorithm=sort`: one round, high-score detections vs every track
   (confirmed or tentative) with `match-iou`. `algorithm=iou`: the same
   round without Kalman filter, the track's box is its last detection and

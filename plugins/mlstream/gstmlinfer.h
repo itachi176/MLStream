@@ -30,6 +30,7 @@ struct _GstMLInfer {
   /* a node of a flow */
   guint64 in_marks;             /* 0: everything */
   gint out_port;                /* -1: no marks, no values */
+  gfloat mark_threshold;        /* found, but less sure: no mark */
   gchar *value_name;            /* NULL: no value */
   /* object lock: can change while running */
   gchar *roi;                   /* JSON; NULL: the whole picture */

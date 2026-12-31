@@ -98,6 +98,16 @@ model_looked (gint component_id, gpointer user_data)
   return l->frame->infer_done || ml_frame_meta_get_num_objects (l->frame) > 0;
 }
 
+/* The model right before this one found it, but was not sure enough to let it
+ * through (mlinfer mark-threshold). It can still continue a track. */
+static gboolean
+is_weak (const GstMLTracker *self, const MLObjectMeta *o)
+{
+  gint node = o->unique_component_id;
+  return !o->parent && node >= 0 && node < 64 && (self->in_marks &
+      ML_PORT_MASK (node)) && self->params.algorithm == ML_TRACKER_BYTETRACK;
+}
+
 static void
 track_frame (GstMLTracker *self, MLFrameMeta *f)
 {
@@ -125,11 +135,15 @@ track_frame (GstMLTracker *self, MLFrameMeta *f)
   g_ptr_array_set_size (self->objs, 0);
   for (guint i = 0; looked.in && i < n; i++) {
     MLObjectMeta *o = ml_frame_meta_get_object (f, i);
-    MLTrackerDet d;
-    if (self->in_marks && !ml_object_meta_has_mark (o, self->in_marks))
-      continue;
-    if (self->out_port >= 0)
+    MLTrackerDet d = { 0 };
+
+    if (self->in_marks && !ml_object_meta_has_mark (o, self->in_marks)) {
+      if (!is_weak (self, o))
+        continue;
+      d.weak = TRUE;
+    } else if (self->out_port >= 0) {
       ml_object_meta_mark (o, self->out_port);
+    }
     if (o->parent)              /* secondary results ride on their parent */
       continue;
     d.rect = o->detector_rect.width > 0 ? o->detector_rect : o->rect;
@@ -161,6 +175,12 @@ track_frame (GstMLTracker *self, MLFrameMeta *f)
         o->object_id = t->id;
         o->rect = t->rect;
         o->tracker_confidence = t->score;
+        if (self->params.class_agnostic) {
+          o->class_id = t->class_id;
+          ml_object_meta_set_label (o, t->label);
+        }
+        if (self->out_port >= 0)        /* also a weak one */
+          ml_object_meta_mark (o, self->out_port);
       }
       continue;
     }
@@ -379,7 +399,8 @@ gst_ml_tracker_class_init (GstMLTrackerClass *klass)
           d.min_hits, flags));
   g_object_class_install_property (gobject_class, PROP_CLASS_AGNOSTIC,
       g_param_spec_boolean ("class-agnostic", "Class agnostic",
-          "Match detections to tracks of any class of the same model",
+          "Match detections to tracks of any class of the same model; an "
+          "object with an id then gets the class that it had most",
           d.class_agnostic, flags));
   g_object_class_install_property (gobject_class, PROP_IN_MARKS,
       g_param_spec_uint64 ("in-marks", "In marks",

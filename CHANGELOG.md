@@ -17,6 +17,17 @@ before 1.0 the API and ABI may change between minor versions.
 - Nodes for flows: `zone`, `line`, `count`, `best` (one result for each id),
   `save` (`.csv` or `.jsonl`, with pictures), `send` (HTTP POST) and `python`
   (own code, in its own process)
+- Number plates: `tools/export_plate.sh`, `configs/plate.ini`, `"m": "plate"` in
+  `detect`, and the flow `configs/flow_cars_plates.json`
+- Fewer new ids in flows: a `track` right behind a `detect` also uses the boxes
+  that `detect` was less sure of, to go on with things that it knows
+  (`mlinfer mark-threshold`), and a van that is a car on one image and a truck on
+  the next stays one thing with one name. On the sample road video 11 vehicles
+  instead of 26 lost their id in the middle of the picture
+- Text in two lines: cut between the lines and close to the text, not in the
+  middle of the box (drawn plates in a road scene: 98% of the readings right
+  instead of 81%)
+- A plate in the boxes of two vehicles belongs to the nearer one
 - The same for programs: `mlstream/mlflow.h` in `libmlstreamflow`
 - `ml_frame_meta_get_video_time()`, `_get_wall_time()`: seconds since the source
   began, and the time of day for cameras; `mlstreammux` writes them
