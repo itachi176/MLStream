@@ -10,7 +10,7 @@
 # does that on its own).
 #
 # Installs:
-#   <prefix>/lib/libmlstream{meta,memory,infer}.dylib, headers, pkg-config
+#   <prefix>/lib/libmlstream{meta,memory,infer,flow}.dylib, headers, pkg-config
 #   the plugin (see above)
 #   <prefix>/bin/mlstream-app, mlstream-dump, rtsp-test-server
 #   <prefix>/lib/mlstream/python/mlstream   (Python package)

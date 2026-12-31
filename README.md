@@ -828,6 +828,8 @@ libs/mlstreaminfer/      inference ABI: tensors, NMS, base classes + factories
   mlinfertask.c          MLInferTask (abstract) and its registry
   tasks/                 one file per kind of model: detector.c, classifier.c
   parsers/               one file per detector output format: yolo.c
+libs/mlstreamflow/       nodes of a flow: MLFlowNode and its registry
+  nodes/                 one file per node: filter.c, if.c
 plugins/mlstream/        the GStreamer plugin (all ml* elements)
   backends/              one file per runtime: coreml.m
 bindings/python/         Python package `mlstream`

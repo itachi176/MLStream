@@ -7,6 +7,15 @@ before 1.0 the API and ABI may change between minor versions.
 
 ### Added
 
+- Groundwork for flows (nodes wired together, `docs/FLOW_CONTRACT.md`):
+  - named values on objects and frames (`ml_object_meta_set_number()`,
+    `_set_text()`, `_set_image()`, `_get_value()`, the same for frames) and
+    marks (`ml_object_meta_mark()`, `ml_frame_meta_mark()`,
+    `ml_frame_meta_set_ran()`), in reserved space: struct sizes unchanged
+  - `libmlstreamflow` (`mlstream/mlflownode.h`): abstract class `MLFlowNode`
+    with a registry, and the nodes `filter` and `if`; needs json-glib, which
+    Homebrew's GStreamer already brings
+  - element `mlnode`: runs one node in a pipeline
 - `mltracker` (like nvtracker): persistent object ids across frames,
   per source; `algorithm=bytetrack` (default: two-round IoU matching,
   Kalman filter), `sort` (Kalman filter, one round) or `iou` (no motion

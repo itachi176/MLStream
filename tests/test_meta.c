@@ -1,3 +1,4 @@
+#include <CoreFoundation/CoreFoundation.h>
 #include <gst/gst.h>
 #include <mlstream/mlbatchmeta.h>
 #include <mlstream/mlutil.h>
@@ -255,6 +256,102 @@ test_classifications (void)
 }
 
 static void
+test_values (void)
+{
+  GQuark text = g_quark_from_string ("text"), n = g_quark_from_string ("n");
+  GQuark pic = g_quark_from_string ("pic");
+  GstBuffer *src = make_batch (2, 1, 2), *dst;
+  MLFrameMeta *f = ml_batch_meta_get_frame (ml_buffer_get_batch_meta (src), 0);
+  MLObjectMeta *o = ml_frame_meta_get_object (f, 0);
+  CFDataRef image = CFDataCreate (NULL, (const UInt8 *) "x", 1);
+  MLValue v;
+
+  g_assert_cmpint (CFGetRetainCount (image), ==, 1);
+  g_assert_false (ml_object_meta_get_value (o, text, 0, &v));
+  g_assert_cmpuint (ml_object_meta_get_num_values (o), ==, 0);
+  g_assert_false (ml_object_meta_get_nth_value (o, 0, &v));
+
+  /* the same name from two nodes: two values; again from one: replaced */
+  ml_object_meta_set_text (o, text, 3, "30A", 0.5f);
+  ml_object_meta_set_text (o, text, 5, "51B", 0.9f);
+  ml_object_meta_set_text (o, text, 3, "30A-1", 0.6f);
+  ml_object_meta_set_image (o, pic, 3, image);
+  ml_object_meta_set_image (o, pic, 3, image);
+  g_assert_cmpuint (ml_object_meta_get_num_values (o), ==, 3);
+  g_assert_true (ml_object_meta_get_value (o, text, 0, &v));
+  g_assert_cmpstr (v.text, ==, "51B");
+  g_assert_true (ml_object_meta_get_value (o, text, ML_PORT_MASK (3), &v));
+  g_assert_cmpstr (v.text, ==, "30A-1");
+  g_assert_cmpfloat (v.score, ==, 0.6f);
+  g_assert_false (ml_object_meta_get_value (o, text, ML_PORT_MASK (4), &v));
+  /* from itself */
+  g_assert_true (ml_object_meta_get_value (o, text, 0, &v));
+  ml_object_meta_set_text (o, text, 5, v.text, v.score);
+  g_assert_true (ml_object_meta_get_value (o, text, 0, &v));
+  g_assert_cmpstr (v.text, ==, "51B");
+  ml_frame_meta_set_number (f, n, 63, 7);
+  ml_frame_meta_set_text (f, text, 0, NULL, 1.0f);
+
+  ml_object_meta_mark (o, 0);
+  ml_object_meta_mark (o, 63);
+  ml_frame_meta_mark (f, 2);
+  ml_frame_meta_set_ran (f, 4);
+
+  /* a copy is its own */
+  dst = gst_buffer_copy (src);
+  g_assert_cmpint (CFGetRetainCount (image), ==, 3);
+  ml_object_meta_set_text (o, text, 3, "changed", 1.0f);
+  ml_frame_meta_set_number (f, n, 63, 8);
+  gst_buffer_unref (src);
+  g_assert_cmpint (CFGetRetainCount (image), ==, 2);
+  f = ml_batch_meta_get_frame (ml_buffer_get_batch_meta (dst), 0);
+  o = ml_frame_meta_get_object (f, 0);
+  g_assert_true (ml_object_meta_get_value (o, text, ML_PORT_MASK (3), &v));
+  g_assert_cmpstr (v.text, ==, "30A-1");
+  g_assert_true (ml_object_meta_get_nth_value (o, 2, &v));
+  g_assert_cmpint (v.type, ==, ML_VALUE_IMAGE);
+  g_assert_true (v.image == image);
+  g_assert_true (ml_frame_meta_get_value (f, n, 0, &v));
+  g_assert_cmpfloat (v.number, ==, 7);
+  g_assert_true (ml_frame_meta_get_value (f, text, 0, &v));
+  g_assert_cmpstr (v.text, ==, "");
+  g_assert_cmpuint (ml_frame_meta_get_num_values (f), ==, 2);
+  g_assert_true (ml_object_meta_has_mark (o, ML_PORT_MASK (63)));
+  g_assert_false (ml_object_meta_has_mark (o, ML_PORT_MASK (62)));
+  g_assert_cmpuint (ml_object_meta_get_marks (o), ==,
+      ML_PORT_MASK (0) | ML_PORT_MASK (63));
+  g_assert_true (ml_frame_meta_has_mark (f, ML_PORT_MASK (2) | 1));
+  g_assert_cmpuint (ml_frame_meta_get_marks (f), ==, ML_PORT_MASK (2));
+  g_assert_true (ml_frame_meta_has_ran (f, ML_PORT_MASK (4)));
+  g_assert_false (ml_frame_meta_has_ran (f, ML_PORT_MASK (2)));
+
+  /* idle structs hold no image, and start again without anything */
+  gst_buffer_unref (dst);
+  g_assert_cmpint (CFGetRetainCount (image), ==, 1);
+  CFRelease (image);
+  for (guint i = 0; i < 2; i++) {
+    GstBuffer *b = make_batch (2, 2, 4);
+    for (guint k = 0; k < 2; k++) {
+      f = ml_batch_meta_get_frame (ml_buffer_get_batch_meta (b), k);
+      g_assert_cmpuint (ml_frame_meta_get_num_values (f), ==, 0);
+      g_assert_cmpuint (ml_frame_meta_get_marks (f), ==, 0);
+      g_assert_false (ml_frame_meta_has_ran (f, G_MAXUINT64));
+      ml_frame_meta_set_number (f, n, 0, 1);
+      ml_frame_meta_mark (f, 1);
+      ml_frame_meta_set_ran (f, 1);
+      for (guint j = 0; j < 4; j++) {
+        o = ml_frame_meta_get_object (f, j);
+        g_assert_cmpuint (ml_object_meta_get_num_values (o), ==, 0);
+        g_assert_cmpuint (ml_object_meta_get_marks (o), ==, 0);
+        ml_object_meta_set_text (o, text, 0, "old", 1);
+        ml_object_meta_mark (o, 1);
+      }
+    }
+    gst_buffer_unref (b);
+  }
+}
+
+static void
 test_pool_reuse (void)
 {
   guint ff0, fo0, ff1, fo1, ff2, fo2;
@@ -376,6 +473,7 @@ main (int argc, char **argv)
   g_test_add_func ("/meta/pool-reuse", test_pool_reuse);
   g_test_add_func ("/meta/long-label", test_long_label);
   g_test_add_func ("/meta/classifications", test_classifications);
+  g_test_add_func ("/meta/values", test_values);
   g_test_add_func ("/meta/threads", test_threads);
 
   return g_test_run ();

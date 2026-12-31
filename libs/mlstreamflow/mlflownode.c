@@ -1,0 +1,480 @@
+/*
+ * MLFlowNode: base class, check of settings, registry, and what nodes read
+ * from a frame. The nodes are in nodes/, one file each.
+ */
+#include "mlstream/mlflownode.h"
+
+#include <string.h>
+
+G_DEFINE_QUARK (ml-flow-error-quark, ml_flow_error)
+
+typedef struct {
+  GMutex lock;                  /* one call into the subclass at a time */
+} MLFlowNodePrivate;
+
+G_DEFINE_ABSTRACT_TYPE_WITH_PRIVATE (MLFlowNode, ml_flow_node, G_TYPE_OBJECT);
+
+static void
+ml_flow_node_finalize (GObject *object)
+{
+  MLFlowNodePrivate *priv =
+      ml_flow_node_get_instance_private (ML_FLOW_NODE (object));
+
+  g_mutex_clear (&priv->lock);
+  G_OBJECT_CLASS (ml_flow_node_parent_class)->finalize (object);
+}
+
+static void
+ml_flow_node_class_init (MLFlowNodeClass *klass)
+{
+  G_OBJECT_CLASS (klass)->finalize = ml_flow_node_finalize;
+}
+
+static void
+ml_flow_node_init (MLFlowNode *self)
+{
+  MLFlowNodePrivate *priv = ml_flow_node_get_instance_private (self);
+
+  g_mutex_init (&priv->lock);
+}
+
+static void
+node_lock (MLFlowNode *self)
+{
+  MLFlowNodePrivate *priv = ml_flow_node_get_instance_private (self);
+  g_mutex_lock (&priv->lock);
+}
+
+static void
+node_unlock (MLFlowNode *self)
+{
+  MLFlowNodePrivate *priv = ml_flow_node_get_instance_private (self);
+  g_mutex_unlock (&priv->lock);
+}
+
+guint
+ml_flow_node_info_get_n_ports (const MLFlowNodeInfo *info)
+{
+  g_return_val_if_fail (info != NULL, 0);
+  return info->ports ? g_strv_length ((gchar **) info->ports) : 1;
+}
+
+const MLFlowNodeInfo *
+ml_flow_node_get_info (MLFlowNode *self)
+{
+  g_return_val_if_fail (ML_IS_FLOW_NODE (self), NULL);
+  return ML_FLOW_NODE_GET_CLASS (self)->info;
+}
+
+/* ======================================================================== */
+/* settings                                                                 */
+/* ======================================================================== */
+
+static const MLFlowSetting *
+find_setting (const MLFlowNodeInfo *info, const gchar *key)
+{
+  for (const MLFlowSetting *s = info->settings; s && s->key; s++)
+    if (g_str_equal (s->key, key))
+      return s;
+  return NULL;
+}
+
+static gboolean
+bad_setting (const MLFlowSetting *s, JsonNode *value, const gchar *expected,
+    GError **error)
+{
+  gchar *text = json_to_string (value, FALSE);
+
+  g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_BAD_SETTING,
+      "%s = %s: expected %s", s->key, text, expected);
+  g_free (text);
+  return FALSE;
+}
+
+static gboolean
+is_number (JsonNode *n)
+{
+  GType t = JSON_NODE_HOLDS_VALUE (n) ? json_node_get_value_type (n) :
+      G_TYPE_INVALID;
+  return t == G_TYPE_INT64 || t == G_TYPE_DOUBLE;
+}
+
+static gboolean
+is_type (JsonNode *n, GType t)
+{
+  return JSON_NODE_HOLDS_VALUE (n) && json_node_get_value_type (n) == t;
+}
+
+static gboolean
+check_setting (const MLFlowSetting *s, JsonNode *value, GError **error)
+{
+  switch (s->type) {
+    case ML_FLOW_SETTING_PICK:{
+      GString *known;
+      gboolean ok;
+      gchar *text;
+
+      if (is_type (value, G_TYPE_STRING))
+        for (const MLFlowOption *o = s->options; o->value; o++)
+          if (g_str_equal (o->value, json_node_get_string (value)))
+            return TRUE;
+      known = g_string_new ("one of");
+      for (const MLFlowOption *o = s->options; o->value; o++)
+        g_string_append_printf (known, "%s %s", o == s->options ? "" : ",",
+            o->value);
+      text = g_string_free (known, FALSE);
+      ok = bad_setting (s, value, text, error);
+      g_free (text);
+      return ok;
+    }
+    case ML_FLOW_SETTING_NUMBER:
+      if (!is_number (value) || json_node_get_double (value) < s->min ||
+          json_node_get_double (value) > s->max) {
+        gchar *text = g_strdup_printf ("a number from %g to %g", s->min,
+            s->max);
+        bad_setting (s, value, text, error);
+        g_free (text);
+        return FALSE;
+      }
+      return TRUE;
+    case ML_FLOW_SETTING_TEXT:
+      return is_type (value, G_TYPE_STRING) ||
+          bad_setting (s, value, "a text", error);
+    case ML_FLOW_SETTING_ON:
+      return is_type (value, G_TYPE_BOOLEAN) ||
+          bad_setting (s, value, "true or false", error);
+    case ML_FLOW_SETTING_JSON:
+    default:
+      return TRUE;
+  }
+}
+
+gboolean
+ml_flow_node_configure (MLFlowNode *self, JsonObject *settings,
+    GError **error)
+{
+  MLFlowNodeClass *klass;
+  JsonObject *full;
+  gboolean ok = TRUE;
+
+  g_return_val_if_fail (ML_IS_FLOW_NODE (self), FALSE);
+  klass = ML_FLOW_NODE_GET_CLASS (self);
+
+  if (settings) {
+    GList *keys = json_object_get_members (settings);
+    for (GList *k = keys; ok && k; k = k->next)
+      if (!find_setting (klass->info, k->data)) {
+        g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_UNKNOWN_SETTING,
+            "%s has no setting '%s'", klass->info->title,
+            (const gchar *) k->data);
+        ok = FALSE;
+      }
+    g_list_free (keys);
+    if (!ok)
+      return FALSE;
+  }
+
+  full = json_object_new ();
+  for (const MLFlowSetting *s = klass->info->settings; ok && s && s->key;
+      s++) {
+    JsonNode *v = settings ? json_object_get_member (settings, s->key) : NULL;
+
+    if (v) {
+      ok = check_setting (s, v, error);
+      v = json_node_copy (v);
+    } else {
+      v = json_from_string (s->def, NULL);
+      if (!v) {
+        g_critical ("%s: default of '%s' is not JSON: %s", klass->info->type,
+            s->key, s->def);
+        v = json_node_new (JSON_NODE_NULL);
+      }
+    }
+    json_object_set_member (full, s->key, v);
+  }
+  if (ok && klass->configure) {
+    node_lock (self);
+    ok = klass->configure (self, full, error);
+    node_unlock (self);
+  }
+  json_object_unref (full);
+  return ok;
+}
+
+gboolean
+ml_flow_node_configure_json (MLFlowNode *self, const gchar *json,
+    GError **error)
+{
+  JsonNode *root = NULL;
+  GError *err = NULL;
+  gboolean ok;
+
+  if (!json || !*json)
+    return ml_flow_node_configure (self, NULL, error);
+  root = json_from_string (json, &err);
+  if (!root || !JSON_NODE_HOLDS_OBJECT (root)) {
+    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_BAD_SETTING,
+        "settings are not a JSON object%s%s", err ? ": " : "",
+        err ? err->message : "");
+    g_clear_error (&err);
+    g_clear_pointer (&root, json_node_unref);
+    return FALSE;
+  }
+  ok = ml_flow_node_configure (self, json_node_get_object (root), error);
+  json_node_unref (root);
+  return ok;
+}
+
+/* ======================================================================== */
+/* running                                                                  */
+/* ======================================================================== */
+
+void
+ml_flow_node_process (MLFlowNode *self, MLFlowFrame *frame)
+{
+  MLFlowNodeClass *klass;
+
+  g_return_if_fail (ML_IS_FLOW_NODE (self));
+  g_return_if_fail (frame != NULL && frame->meta != NULL);
+  klass = ML_FLOW_NODE_GET_CLASS (self);
+  g_return_if_fail (klass->process != NULL);
+
+  if (ml_flow_node_info_get_n_ports (klass->info) == 1)
+    ml_flow_frame_pass (frame, 0);
+  node_lock (self);
+  klass->process (self, frame);
+  node_unlock (self);
+}
+
+void
+ml_flow_node_reset (MLFlowNode *self, guint source_id)
+{
+  g_return_if_fail (ML_IS_FLOW_NODE (self));
+  if (!ML_FLOW_NODE_GET_CLASS (self)->reset)
+    return;
+  node_lock (self);
+  ML_FLOW_NODE_GET_CLASS (self)->reset (self, source_id);
+  node_unlock (self);
+}
+
+void
+ml_flow_node_finish (MLFlowNode *self, MLBatchMeta *late, guint port)
+{
+  g_return_if_fail (ML_IS_FLOW_NODE (self));
+  g_return_if_fail (late != NULL);
+  if (!ML_FLOW_NODE_GET_CLASS (self)->finish)
+    return;
+  node_lock (self);
+  ML_FLOW_NODE_GET_CLASS (self)->finish (self, late, port);
+  node_unlock (self);
+}
+
+/* ======================================================================== */
+/* what a node reads and marks                                              */
+/* ======================================================================== */
+
+void
+ml_flow_frame_pass (MLFlowFrame *frame, guint out)
+{
+  ml_frame_meta_mark (frame->meta, frame->port + out);
+}
+
+void
+ml_flow_frame_pass_row (MLFlowFrame *frame, MLObjectMeta *row, guint out)
+{
+  ml_object_meta_mark (row, frame->port + out);
+}
+
+void
+ml_flow_frame_pass_rows (MLFlowFrame *frame, guint out)
+{
+  for (guint i = 0; i < frame->rows->len; i++)
+    ml_flow_frame_pass_row (frame, g_ptr_array_index (frame->rows, i), out);
+}
+
+MLRect
+ml_flow_rect_to_source (const MLFrameMeta *f, const MLRect *r)
+{
+  gdouble scale, left, top;
+
+  if (!f->source_width || !f->source_height || !f->pipeline_width ||
+      !f->pipeline_height)
+    return *r;
+  scale = MIN ((gdouble) f->pipeline_width / f->source_width,
+      (gdouble) f->pipeline_height / f->source_height);
+  left = (f->pipeline_width - f->source_width * scale) / 2;
+  top = (f->pipeline_height - f->source_height * scale) / 2;
+  return (MLRect) { (gfloat) ((r->left - left) / scale),
+    (gfloat) ((r->top - top) / scale), (gfloat) (r->width / scale),
+    (gfloat) (r->height / scale)
+  };
+}
+
+/* What every object has. */
+static gboolean
+get_built_in (const MLFlowFrame *frame, const MLObjectMeta *o, GQuark name,
+    MLValue *v)
+{
+  static gsize once = 0;
+  static GQuark q_name, q_score, q_x, q_y, q_width, q_height, q_id;
+  MLRect r;
+
+  if (g_once_init_enter (&once)) {
+    q_name = g_quark_from_static_string ("name");
+    q_score = g_quark_from_static_string ("score");
+    q_x = g_quark_from_static_string ("x");
+    q_y = g_quark_from_static_string ("y");
+    q_width = g_quark_from_static_string ("width");
+    q_height = g_quark_from_static_string ("height");
+    q_id = g_quark_from_static_string ("id");
+    g_once_init_leave (&once, 1);
+  }
+
+  *v = (MLValue) { .name = name, .type = ML_VALUE_NUMBER, .score = 1.0f };
+  if (name == q_name) {
+    v->type = ML_VALUE_TEXT;
+    v->text = o->label;
+    v->score = o->confidence;
+    return TRUE;
+  }
+  if (name == q_score) {
+    v->number = o->confidence;
+    return TRUE;
+  }
+  if (name == q_id) {
+    v->number = (gdouble) o->object_id;
+    return o->object_id != ML_UNTRACKED_OBJECT_ID;
+  }
+  if (name != q_x && name != q_y && name != q_width && name != q_height)
+    return FALSE;
+  r = ml_flow_rect_to_source (frame->meta, &o->rect);
+  v->number = name == q_x ? r.left : name == q_y ? r.top :
+      name == q_width ? r.width : r.height;
+  return TRUE;
+}
+
+gboolean
+ml_flow_frame_get_value (const MLFlowFrame *frame, const MLObjectMeta *row,
+    GQuark name, gboolean of_parent, MLValue *value)
+{
+  for (const MLObjectMeta *o = of_parent ? row->parent : row; o;
+      o = o->parent)
+    if (ml_object_meta_get_value (o, name, frame->upstream, value) ||
+        get_built_in (frame, o, name, value))
+      return TRUE;
+  return !of_parent && ml_frame_meta_get_value (frame->meta, name,
+      frame->upstream, value);
+}
+
+gboolean
+ml_flow_frame_get_total (const MLFlowFrame *frame, GQuark name,
+    MLValue *value)
+{
+  const gchar *s = g_quark_to_string (name);
+  guint n = 0;
+
+  if (ml_frame_meta_get_value (frame->meta, name, frame->upstream, value))
+    return TRUE;
+  if (g_str_equal (s, "things"))
+    n = frame->rows->len;
+  else
+    for (guint i = 0; i < frame->rows->len; i++) {
+      const MLObjectMeta *o = g_ptr_array_index (frame->rows, i);
+      n += g_str_equal (o->label, s);
+    }
+  *value = (MLValue) { .name = name, .type = ML_VALUE_NUMBER, .score = 1.0f,
+    .number = n
+  };
+  return n > 0 || g_str_equal (s, "things");
+}
+
+/* ======================================================================== */
+/* registry                                                                 */
+/* ======================================================================== */
+
+static GMutex reg_lock;
+static GHashTable *registry;    /* name -> GType */
+
+static void
+registry_add (GType type)
+{
+  /* reg_lock held; the class stays: its info is used by name */
+  MLFlowNodeClass *klass = g_type_class_ref (type);
+  g_hash_table_insert (registry, g_strdup (klass->info->type),
+      GSIZE_TO_POINTER (type));
+}
+
+static void
+ensure_registry (void)
+{
+  if (registry)
+    return;
+  registry = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+  registry_add (ml_flow_filter_get_type ());
+  registry_add (ml_flow_if_get_type ());
+}
+
+void
+ml_flow_node_register (GType type)
+{
+  MLFlowNodeClass *klass;
+
+  g_return_if_fail (g_type_is_a (type, ML_TYPE_FLOW_NODE));
+  g_return_if_fail (!G_TYPE_IS_ABSTRACT (type));
+  klass = g_type_class_ref (type);
+  if (!klass->info || !klass->process)
+    g_critical ("%s: a node needs info and process", g_type_name (type));
+  else {
+    g_mutex_lock (&reg_lock);
+    ensure_registry ();
+    registry_add (type);
+    g_mutex_unlock (&reg_lock);
+  }
+  g_type_class_unref (klass);
+}
+
+static gint
+cmp_str (gconstpointer a, gconstpointer b)
+{
+  return g_strcmp0 (*(const gchar **) a, *(const gchar **) b);
+}
+
+gchar **
+ml_flow_node_list (void)
+{
+  GPtrArray *out = g_ptr_array_new ();
+  GHashTableIter it;
+  gpointer k;
+
+  g_mutex_lock (&reg_lock);
+  ensure_registry ();
+  g_hash_table_iter_init (&it, registry);
+  while (g_hash_table_iter_next (&it, &k, NULL))
+    g_ptr_array_add (out, g_strdup (k));
+  g_mutex_unlock (&reg_lock);
+  g_ptr_array_sort (out, cmp_str);
+  g_ptr_array_add (out, NULL);
+  return (gchar **) g_ptr_array_free (out, FALSE);
+}
+
+MLFlowNode *
+ml_flow_node_new (const gchar *name, GError **error)
+{
+  GType type;
+
+  g_return_val_if_fail (name != NULL, NULL);
+  g_mutex_lock (&reg_lock);
+  ensure_registry ();
+  type = GPOINTER_TO_SIZE (g_hash_table_lookup (registry, name));
+  g_mutex_unlock (&reg_lock);
+  if (!type) {
+    gchar **names = ml_flow_node_list ();
+    gchar *known = g_strjoinv (", ", names);
+    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_UNKNOWN_NODE,
+        "unknown node '%s' (known: %s)", name, known);
+    g_free (known);
+    g_strfreev (names);
+    return NULL;
+  }
+  return g_object_new (type, NULL);
+}

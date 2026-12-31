@@ -6,6 +6,7 @@ install_headers(
   'include/mlstream/mlinfer.h',
   'include/mlstream/mlinferbackend.h',
   'include/mlstream/mlinfertask.h',
+  'include/mlstream/mlflownode.h',
   'include/mlstream/mlutil.h',
   subdir : 'mlstream')
 
@@ -14,7 +15,8 @@ mlstreammeta_lib = shared_library('mlstreammeta',
   'mlstreammeta/mlbatchmeta.c',
   'mlstreammeta/mlutil.c',
   include_directories : mlstream_inc,
-  dependencies : [gst_dep],
+  dependencies : [gst_dep,
+                  dependency('appleframeworks', modules : ['CoreFoundation'])],
   version : meson.project_version(),
   install : true)
 
@@ -74,3 +76,27 @@ pkg.generate(mlstreaminfer_lib,
   name : 'mlstreaminfer',
   description : 'MLStream inference ABI (tensors, parsers)',
   requires : ['gstreamer-1.0'])
+
+# --- libmlstreamflow: the nodes of a flow (docs/FLOW_CONTRACT.md), one file
+# each in nodes/. json-glib comes with Homebrew's GStreamer.
+json_glib_dep = dependency('json-glib-1.0', version : '>= 1.6')
+mlstreamflow_lib = shared_library('mlstreamflow',
+  'mlstreamflow/mlflownode.c',
+  'mlstreamflow/mlflowrules.c',
+  'mlstreamflow/nodes/filter.c',
+  'mlstreamflow/nodes/if.c',
+  include_directories : mlstream_inc,
+  dependencies : [gst_dep, json_glib_dep, mlstreammeta_dep, apple_dep],
+  version : meson.project_version(),
+  install : true,
+  install_rpath : ml_install_rpath)
+
+mlstreamflow_dep = declare_dependency(
+  link_with : mlstreamflow_lib,
+  include_directories : mlstream_inc,
+  dependencies : [gst_dep, json_glib_dep, mlstreammeta_dep, apple_dep])
+
+pkg.generate(mlstreamflow_lib,
+  name : 'mlstreamflow',
+  description : 'MLStream flow nodes',
+  requires : ['gstreamer-1.0', 'json-glib-1.0', 'mlstreammeta'])

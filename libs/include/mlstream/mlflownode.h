@@ -1,0 +1,169 @@
+/*
+ * Nodes of a flow: small jobs on metadata between the models (keep some
+ * objects, decide, count, save). Abstract GObject class and a registry, like
+ * MLInferTask (mlinfertask.h): one file per node in libs/mlstreamflow/nodes/,
+ * and an application can register its own. The mlnode element runs one node.
+ *
+ * What a node must do is written in docs/FLOW_CONTRACT.md. In short:
+ *   - a row is an object (MLObjectMeta) that has the mark of a wired port;
+ *   - a node never removes rows, it marks those that go on;
+ *   - what it finds out becomes a named value on the row or the frame.
+ */
+#ifndef __ML_FLOW_NODE_H__
+#define __ML_FLOW_NODE_H__
+
+#include <CoreVideo/CoreVideo.h>
+#include <glib-object.h>
+#include <json-glib/json-glib.h>
+#include <mlstream/mlbatchmeta.h>
+
+G_BEGIN_DECLS
+
+/* ---- errors ------------------------------------------------------------- */
+
+#define ML_FLOW_ERROR (ml_flow_error_quark ())
+GQuark ml_flow_error_quark (void);
+
+typedef enum {
+  ML_FLOW_ERROR_BAD_SETTING,
+  ML_FLOW_ERROR_UNKNOWN_SETTING,
+  ML_FLOW_ERROR_UNKNOWN_NODE,
+} MLFlowError;
+
+/* ---- description of a node ---------------------------------------------- */
+
+typedef enum {
+  ML_FLOW_SETTING_PICK,         /* one of `options` */
+  ML_FLOW_SETTING_NUMBER,       /* min..max */
+  ML_FLOW_SETTING_TEXT,
+  ML_FLOW_SETTING_ON,           /* true | false */
+  ML_FLOW_SETTING_JSON,         /* anything else: the node checks it */
+} MLFlowSettingType;
+
+typedef struct {
+  const gchar *value;
+  const gchar *label;
+} MLFlowOption;
+
+/* The only description of a setting: values are checked against it, and an
+ * application draws its settings panel from it. */
+typedef struct {
+  const gchar *key;             /* NULL ends the list */
+  const gchar *label;
+  MLFlowSettingType type;
+  const gchar *def;             /* default, as JSON: "3", "\"all\"", "[]" */
+  gdouble min, max, step;       /* NUMBER */
+  const gchar *unit;
+  const MLFlowOption *options;  /* PICK; ends with a NULL value */
+} MLFlowSetting;
+
+typedef struct {
+  const gchar *type;            /* "filter", as in the flow file */
+  const gchar *title;           /* "Filter" */
+  const gchar *say;             /* one line on what it does */
+  const gchar *const *ports;    /* names of the output ports; NULL: one */
+  const MLFlowSetting *settings;
+} MLFlowNodeInfo;
+
+guint ml_flow_node_info_get_n_ports (const MLFlowNodeInfo *info);
+
+/* ---- what a node works on ----------------------------------------------- */
+
+typedef struct {
+  MLFrameMeta *meta;
+  /* The picture. NULL for late rows: results sent after the last picture. */
+  CVPixelBufferRef pixels;
+  GstClockTime running_time;    /* of the batch; NONE if unknown */
+  GPtrArray *rows;              /* MLObjectMeta that came in; read-only */
+  guint port;                   /* first output port of this node */
+  guint64 upstream;             /* ports of all nodes before it; 0: any */
+} MLFlowFrame;
+
+/* Let the frame, a row or all rows out at port `out` (0: first). The frame
+ * goes out by itself at the only port of a node; one with several ports
+ * decides. */
+void ml_flow_frame_pass (MLFlowFrame *frame, guint out);
+void ml_flow_frame_pass_row (MLFlowFrame *frame, MLObjectMeta *row,
+    guint out);
+void ml_flow_frame_pass_rows (MLFlowFrame *frame, guint out);
+
+/* A value by name: of the row (built in: name, score, x, y, width, height,
+ * id, in pixels of the source), else of its parent, else of the frame. Only
+ * what nodes before this one made. With `of_parent` the search starts at the
+ * parent. */
+gboolean ml_flow_frame_get_value (const MLFlowFrame *frame,
+    const MLObjectMeta *row, GQuark name, gboolean of_parent,
+    MLValue *value);
+/* A number or text about the whole frame: a value of the frame, "things"
+ * (rows that came in) or how many of them have this name. FALSE: none. */
+gboolean ml_flow_frame_get_total (const MLFlowFrame *frame, GQuark name,
+    MLValue *value);
+
+/* Pipeline pixels -> pixels of the source's own picture, which mlstreammux
+ * scaled with enable-padding. */
+MLRect ml_flow_rect_to_source (const MLFrameMeta *frame, const MLRect *rect);
+
+/* ---- the class ---------------------------------------------------------- */
+
+#define ML_TYPE_FLOW_NODE (ml_flow_node_get_type ())
+G_DECLARE_DERIVABLE_TYPE (MLFlowNode, ml_flow_node, ML, FLOW_NODE, GObject)
+
+#define ML_FLOW_ALL_SOURCES G_MAXUINT
+
+/* No two of these run at the same time for one node. */
+struct _MLFlowNodeClass {
+  GObjectClass parent_class;
+
+  const MLFlowNodeInfo *info;   /* required */
+
+  /* All settings of `info`, checked, defaults filled in. Can be called again
+   * while the flow runs. On error the node keeps what it had. */
+  gboolean (*configure) (MLFlowNode *self, JsonObject *settings,
+      GError **error);
+  void (*process) (MLFlowNode *self, MLFlowFrame *frame);     /* required */
+  /* The source starts again, or ML_FLOW_ALL_SOURCES: forget it. */
+  void (*reset) (MLFlowNode *self, guint source_id);
+  /* No more pictures. Results still held become rows of frames added to
+   * `late`, marked by the node with `port`. */
+  void (*finish) (MLFlowNode *self, MLBatchMeta *late, guint port);
+
+  /*< private >*/
+  gpointer _reserved[8];
+};
+
+const MLFlowNodeInfo *ml_flow_node_get_info (MLFlowNode *self);
+/* Settings as in the flow file; NULL or missing keys: defaults. */
+gboolean ml_flow_node_configure (MLFlowNode *self, JsonObject *settings,
+    GError **error);
+gboolean ml_flow_node_configure_json (MLFlowNode *self, const gchar *json,
+    GError **error);
+void ml_flow_node_process (MLFlowNode *self, MLFlowFrame *frame);
+void ml_flow_node_reset (MLFlowNode *self, guint source_id);
+void ml_flow_node_finish (MLFlowNode *self, MLBatchMeta *late, guint port);
+
+/* Factory. The name is that of the class's info. */
+void ml_flow_node_register (GType type);
+MLFlowNode *ml_flow_node_new (const gchar *type, GError **error);
+gchar **ml_flow_node_list (void);
+
+/* ---- tests on values ("rules"), used by Filter and If ------------------- */
+
+typedef struct _MLFlowRules MLFlowRules;
+
+/* [{"f": "score", "op": ">=", "v": 0.7}, ...]
+ * op: >= <= = != has like. With `rows`, "of": "parent" is allowed. */
+MLFlowRules *ml_flow_rules_new (JsonNode *list, gboolean any, gboolean rows,
+    GError **error);
+void ml_flow_rules_free (MLFlowRules *rules);
+/* row NULL: about the whole frame. No rules: TRUE. */
+gboolean ml_flow_rules_match (const MLFlowRules *rules,
+    const MLFlowFrame *frame, const MLObjectMeta *row);
+
+/* ---- built-in nodes ----------------------------------------------------- */
+
+GType ml_flow_filter_get_type (void);
+GType ml_flow_if_get_type (void);
+
+G_END_DECLS
+
+#endif /* __ML_FLOW_NODE_H__ */

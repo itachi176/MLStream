@@ -16,7 +16,7 @@ vtlost_dep = declare_dependency(link_with : shared_library('vtlost',
 # Suites: "core" is plain computation, "media" decodes video or uses the GPU,
 # which virtual machines (.github/workflows/ci.yml) do not always do right.
 foreach t : [
-    ['test_meta',   [mlstreammeta_dep], [], 'core'],
+    ['test_meta',   [mlstreammeta_dep, apple_dep], [], 'core'],
     ['test_memory', [mlstreammemory_dep, mlstreammeta_dep], [], 'core'],
     ['test_mldec',  [mlstreammemory_dep, gst_video_dep, gst_app_dep,
                     vtlost_dep], [gstmlstream], 'media'],
@@ -25,6 +25,7 @@ foreach t : [
     ['test_mltiler', [mlstreammemory_dep, mlstreammeta_dep, gst_app_dep],
                     [gstmlstream], 'media'],
     ['test_infer_core', [mlstreaminfer_dep], [], 'core'],
+    ['test_flow_nodes', [mlstreamflow_dep, gst_app_dep], [gstmlstream], 'core'],
     ['test_mlinfer', [mlstreammeta_dep, gst_app_dep], [gstmlstream], 'media'],
     ['test_mlosd', [mlstreammemory_dep, mlstreammeta_dep, gst_app_dep],
                     [gstmlstream], 'media'],

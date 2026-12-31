@@ -5,6 +5,7 @@
 #include "gstmldec.h"
 #include "gstmldownload.h"
 #include "gstmlinfer.h"
+#include "gstmlnode.h"
 #include "gstmlosd.h"
 #include "gstmlstreammux.h"
 #include "gstmltiler.h"
@@ -37,6 +38,8 @@ plugin_init (GstPlugin *plugin)
       GST_TYPE_ML_OSD);
   ok &= gst_element_register (plugin, "mltracker", GST_RANK_NONE,
       GST_TYPE_ML_TRACKER);
+  ok &= gst_element_register (plugin, "mlnode", GST_RANK_NONE,
+      GST_TYPE_ML_NODE);
   ok &= gst_element_register (plugin, "mlurisrcbin", GST_RANK_NONE,
       GST_TYPE_ML_URI_SRC_BIN);
   return ok;

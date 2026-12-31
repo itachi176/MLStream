@@ -43,6 +43,9 @@ src_7 → mldec ─┘
   (`ml_hide_passwords()`)
 - `libmlstreammemory`: `mlstream/mlpixelbuffermemory.h`
   (wrap / alloc / pool / GstVideoFormat ↔ OSType)
+- `libmlstreaminfer`: see [mlinfer design](#mlinfer-design-model-agnostic)
+- `libmlstreamflow`: `mlstream/mlflownode.h`, see
+  [Flows](#flows-mlnode)
 
 ## Roadmap
 
@@ -503,6 +506,31 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
 - Memory errors and data races: a build with
   `-Db_sanitize=address,undefined` or `-Db_sanitize=thread`, and
   `-Db_lundef=false`.
+
+## Flows (mlnode)
+
+Nodes wired together by the user, for a flow file and an app to come. The
+elements stay one straight chain, whatever the shape of the flow:
+
+- **Wires are marks.** Every output port of a node has a number (0..63). A
+  node marks the frames and objects it lets through with its port
+  (`ml_object_meta_mark()`), the next one takes what has the marks of the
+  ports wired to it (`in-marks`). A branch or a join is one more bit: no
+  `tee`, no copy of pictures or metadata, and nothing is removed, so what
+  went through every node can be read at the end of the chain.
+- **Named values** belong to the node that made them. The chain has an order
+  the flow does not have: a node of another branch may already have written a
+  value of the same name. `upstream` limits a node to the values of the nodes
+  before it. Lookup: the object, its parent, the frame.
+- `MLFlowNode` (`libmlstreamflow`) is an abstract class with a registry, one
+  file per node in `libs/mlstreamflow/nodes/`. The base class checks settings
+  against the node's own description of them (`MLFlowNodeInfo`) and lets one
+  call at a time into the node, so settings can change while it runs.
+- `mlnode` runs one node. At EOS a node may still hold results that no
+  picture can carry: they go downstream before EOS in the event
+  `ml-late-rows`, as a buffer with metadata and no memory.
+- Cost: six nodes on 8 x 1080p with DEIM-N and the tracker make no measurable
+  difference (396 frames/s before, 399 with them, runs vary by 5 %).
 
 ## Known limits
 
