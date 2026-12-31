@@ -184,6 +184,28 @@ ml_runner_finish (MLRunner *self)
   self->timeout = add_timer (EOS_TIMEOUT_S, on_timeout, self);
 }
 
+/* Elements may have something to say when they stop (messages that could not
+ * be sent). What came before belongs to the end that has been told. */
+static void
+hear_last_words (MLRunner *self)
+{
+  GstMessage *msg;
+
+  gst_bus_set_flushing (self->bus, TRUE);
+  gst_bus_set_flushing (self->bus, FALSE);
+  gst_element_set_state (self->pipeline, GST_STATE_READY);
+  while ((msg = gst_bus_pop_filtered (self->bus, GST_MESSAGE_WARNING))) {
+    GError *e = NULL;
+    gchar *debug = NULL;
+
+    gst_message_parse_warning (msg, &e, &debug);
+    self->on.warning (GST_MESSAGE_SRC (msg), e, debug, self->data);
+    g_clear_error (&e);
+    g_free (debug);
+    gst_message_unref (msg);
+  }
+}
+
 void
 ml_runner_free (MLRunner *self)
 {
@@ -191,8 +213,9 @@ ml_runner_free (MLRunner *self)
   clear_timer (&self->timer);
   clear_timer (&self->timeout);
   gst_bus_remove_watch (self->bus);
-  gst_object_unref (self->bus);
+  hear_last_words (self);
   gst_element_set_state (self->pipeline, GST_STATE_NULL);
+  gst_object_unref (self->bus);
   if (self->count_pad) {
     gst_pad_remove_probe (self->count_pad, self->count_probe);
     gst_object_unref (self->count_pad);

@@ -14,7 +14,12 @@ before 1.0 the API and ABI may change between minor versions.
   again without loading the models again, and with cameras drops the oldest
   pictures when the models cannot keep up (8 cameras, RT-DETR-L: 0.7 s
   behind at most; it was 26 s after 44 s, and growing)
+- Nodes for flows: `zone`, `line`, `count`, `best` (one result for each id),
+  `save` (`.csv` or `.jsonl`, with pictures), `send` (HTTP POST) and `python`
+  (own code, in its own process)
 - The same for programs: `mlstream/mlflow.h` in `libmlstreamflow`
+- `ml_frame_meta_get_video_time()`, `_get_wall_time()`: seconds since the source
+  began, and the time of day for cameras; `mlstreammux` writes them
 - Groundwork for flows:
   - named values on objects and frames (`ml_object_meta_set_number()`,
     `_set_text()`, `_set_image()`, `_get_value()`, the same for frames) and

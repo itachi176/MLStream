@@ -83,4 +83,23 @@ kill -INT $pid
 code=0; wait $pid || code=$?
 check "Ctrl+C" '[[ $code == 0 ]] && grep -qx stopped "$TMP/err"'
 
+# what was saved is there after Ctrl+C, with a whole last line
+flow loop ', {"id": "csv", "type": "save", "set": {"file": "all.csv"}}' \
+  ', ["cam", "csv"]' > "$TMP/save.json"
+"$APP" "$TMP/save.json" --no-window > "$TMP/out" 2> "$TMP/err" & pid=$!
+sleep 3
+kill -INT $pid
+code=0; wait $pid || code=$?
+check "save, Ctrl+C" '[[ $code == 0 && $(wc -l < "$TMP/all.csv") -gt 60 &&
+  $(awk -F, "{print NF}" "$TMP/all.csv" | sort -u) == 11 ]]'
+
+if command -v python3 > /dev/null; then
+  flow stop ', {"id": "py", "type": "python",
+    "set": {"code": "def run(rows, values):\n    return [1]\n"}}' \
+    ', ["cam", "py"]' > "$TMP/py.json"
+  run "$TMP/py.json" --no-window
+  check "python: error" \
+    '[[ $code == 1 ]] && grep -q "error: py: .*must return rows" "$TMP/err"'
+fi
+
 exit $((fails > 0))

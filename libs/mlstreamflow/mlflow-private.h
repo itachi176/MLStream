@@ -26,6 +26,102 @@ void ml_flow_json_append_string (GString *s, const gchar *text);
 JsonObject *ml_flow_json_values (const MLFrameMeta *frame,
     const MLObjectMeta *row, guint64 nodes, gboolean id, gboolean raw);
 
+/* Seconds, to the millisecond. */
+gdouble ml_flow_seconds (GstClockTime t);
+
+/* ---- what nodes remember (mlflowkeep.c) ----------------------------------- */
+
+/* Values whose names begin with a dot are between nodes, never shown.
+ * EVENT: ml_flow_frame_event (). QUIET, on a frame: the numbers that this node
+ * made go up all the time, a change is nothing to tell. */
+#define ML_FLOW_EVENT (g_quark_from_static_string (".event"))
+#define ML_FLOW_QUIET (g_quark_from_static_string (".quiet"))
+#define ML_FLOW_PICTURE (g_quark_from_static_string ("picture"))
+
+/* The node may use values of these ports. */
+gboolean ml_flow_can_see (const MLFlowFrame *frame, const MLValue *value);
+/* "Door crossed": the names that Line gives to a crossing. */
+gboolean ml_flow_is_crossing (GQuark name);
+/* The row or, for a thing inside another one, the nearest that has an id. */
+MLObjectMeta *ml_flow_owner (MLObjectMeta *row);
+
+/* Where a thing is, 0..1 of the source's own picture: the middle of its lower
+ * edge, or of the box. */
+MLFlowPoint ml_flow_row_place (const MLFrameMeta *frame,
+    const MLObjectMeta *row, gboolean middle);
+
+/* Something about each thing: known by its source, the Detect node that found
+ * it, and its id (two Tracks both begin with 1). Entries begin with this. */
+typedef struct {
+  guint source, node;
+  guint64 id;
+  gint64 seen;                  /* number of the last image */
+} MLFlowThing;
+
+typedef struct _MLFlowThings MLFlowThings;
+typedef void (*MLFlowThingFunc) (gpointer thing, gpointer data);
+
+MLFlowThings *ml_flow_things_new (gsize size, GDestroyNotify clear);
+void ml_flow_things_free (MLFlowThings *things);
+/* NULL if it is new and not to be made. It counts as seen on this image. */
+gpointer ml_flow_things_get (MLFlowThings *things, const MLFrameMeta *frame,
+    guint node, guint64 id, gboolean make);
+/* Forget those not seen for more than `age` images, after `gone`. */
+void ml_flow_things_age (MLFlowThings *things, const MLFrameMeta *frame,
+    guint age, MLFlowThingFunc gone, gpointer data);
+void ml_flow_things_forget (MLFlowThings *things, guint source);
+void ml_flow_things_each (MLFlowThings *things, MLFlowThingFunc func,
+    gpointer data);
+/* When nobody says how long a lost id can come back. */
+#define ML_FLOW_LONG_GONE 1000
+
+/* Copies of values, the last one of each name. */
+typedef struct _MLFlowKept MLFlowKept;
+MLFlowKept *ml_flow_kept_new (void);
+void ml_flow_kept_free (MLFlowKept *kept);
+/* Those that the node can see on the row, or on the frame (NULL). */
+void ml_flow_kept_take (MLFlowKept *kept, const MLFlowFrame *frame,
+    const MLObjectMeta *row);
+void ml_flow_kept_put (const MLFlowKept *kept, MLFrameMeta *frame,
+    MLObjectMeta *row, guint port);
+
+/* The last image of each source, for results that come after it. */
+typedef struct _MLFlowLast MLFlowLast;
+MLFlowLast *ml_flow_last_new (void);
+void ml_flow_last_free (MLFlowLast *last);
+void ml_flow_last_take (MLFlowLast *last, const MLFlowFrame *frame);
+void ml_flow_last_forget (MLFlowLast *last, guint source);
+/* A frame like it in `late`, with the mark of `port`, made on first use.
+ * NULL: no image of this source yet, or `late` is full. */
+MLFrameMeta *ml_flow_last_frame (MLFlowLast *last, guint source,
+    MLBatchMeta *late, guint port);
+
+/* ---- what Save and Send write (mlflowrows.c) ------------------------------ */
+
+/* {"time": ..., "video_time": 62.1, "source": 0, "image": 1863, "name": ...}.
+ * row NULL: only what is known about the image. */
+JsonObject *ml_flow_row_json (const MLFlowFrame *frame, MLObjectMeta *row);
+
+typedef struct _MLFlowNews MLFlowNews;
+MLFlowNews *ml_flow_news_new (void);
+void ml_flow_news_free (MLFlowNews *news);
+void ml_flow_news_forget (MLFlowNews *news, guint source);
+/* The rows to write (NULL in `out`: a line about the image). Not `change`:
+ * all of them. */
+void ml_flow_news_pick (MLFlowNews *news, const MLFlowFrame *frame,
+    gboolean change, GPtrArray *out);
+
+/* ---- pictures (mlflowpicture.c) ------------------------------------------- */
+
+/* A copy of a part (NULL: all) of the picture; NULL if nothing of it is
+ * inside. Pictures of the pipeline are used again and must not be kept. */
+CVPixelBufferRef ml_flow_picture_copy (CVPixelBufferRef from,
+    const MLRect *part);
+/* The source's own picture, without the bars beside it. */
+MLRect ml_flow_picture_area (const MLFrameMeta *frame);
+gboolean ml_flow_picture_save (CVPixelBufferRef picture, const gchar *path,
+    GError **error);
+
 /* ---- settings and node types (mlflownode.c, mlflowtypes.c) --------------- */
 
 gboolean ml_flow_setting_check (const MLFlowSetting *setting, JsonNode *value,

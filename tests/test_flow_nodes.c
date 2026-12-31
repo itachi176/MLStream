@@ -9,10 +9,12 @@
  *     upstream, settings changed while running, late rows before EOS, restart
  *     of a source, errors at start
  */
+#include <glib/gstdio.h>
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
 #include <mlstream/mlflownode.h>
+#include <unistd.h>
 
 static MLObjectMeta *
 add_object (MLFrameMeta *f, const gchar *name, gfloat score,
@@ -581,6 +583,74 @@ test_late_rows_and_restart (void)
   stop (pipe, src, sink);
 }
 
+/* Best says at the end what it knows; that crosses a queue and is in the file
+ * before the pipeline is over. */
+static void
+test_best_into_file (void)
+{
+  gchar *file = NULL, *text, *nodes;
+  gint fd = g_file_open_tmp ("mlbest-XXXXXX.csv", &file, NULL);
+  GstElement *src, *sink, *pipe;
+  GstSample *s;
+
+  close (fd);
+  nodes = g_strdup_printf ("mlnode type=best out-port=5 "
+      "settings='{\"what\":\"text\"}' ! queue ! mlnode type=save "
+      "in-marks=32 upstream=63 out-port=6 settings='{\"file\":\"%s\","
+      "\"columns\":[\"text\",\"times\",\"Gate in\"]}'", file);
+  pipe = launch (nodes, &src, &sink);
+  gst_element_set_state (pipe, GST_STATE_PLAYING);
+  for (gint64 i = 0; i < 5; i++) {
+    run_one (src, sink, i, &s);
+    gst_sample_unref (s);
+  }
+  gst_app_src_end_of_stream (GST_APP_SRC (src));
+  while ((s = gst_app_sink_try_pull_sample (GST_APP_SINK (sink), 5 *
+              GST_SECOND)))
+    gst_sample_unref (s);
+  g_assert_true (gst_app_sink_is_eos (GST_APP_SINK (sink)));
+  g_assert_true (g_file_get_contents (file, &text, NULL, NULL));
+  g_assert_cmpstr (text, ==, "time,video_time,source,image,name,id,x,y,width,"
+      "height,score,text,times,Gate in\n"
+      ",,0,4,car,12,0,60,427,240,0.9,30A-123.45,5,3\n");
+  g_free (text);
+  stop (pipe, src, sink);
+  g_unlink (file);
+  g_free (file);
+  g_free (nodes);
+}
+
+/* A node that cannot go on stops the pipeline with its words. */
+static void
+test_failure_while_running (void)
+{
+  gchar *python = g_find_program_in_path ("python3");
+  GstElement *src, *sink, *pipe;
+  GstBus *bus;
+  GstMessage *msg;
+  GError *err = NULL;
+
+  if (!python) {
+    g_test_skip ("no python3");
+    return;
+  }
+  g_free (python);
+  pipe = launch ("mlnode name=n type=python settings='{\"code\":\"def run("
+      "rows, values):\\n    return rows[0]\"}'", &src, &sink);
+  bus = gst_element_get_bus (pipe);
+  gst_element_set_state (pipe, GST_STATE_PLAYING);
+  gst_app_src_push_buffer (GST_APP_SRC (src), make_scene (0));
+  msg = gst_bus_timed_pop_filtered (bus, 5 * GST_SECOND, GST_MESSAGE_ERROR);
+  g_assert_nonnull (msg);
+  g_assert_cmpstr (GST_OBJECT_NAME (msg->src), ==, "n");
+  gst_message_parse_error (msg, &err, NULL);
+  g_assert_nonnull (strstr (err->message, "return rows"));
+  g_error_free (err);
+  gst_message_unref (msg);
+  gst_object_unref (bus);
+  stop (pipe, src, sink);
+}
+
 static void
 test_errors_at_start (void)
 {
@@ -654,6 +724,8 @@ main (int argc, char **argv)
   g_test_add_func ("/flow/places", test_places);
   g_test_add_func ("/flow/branches", test_branches);
   g_test_add_func ("/flow/late-rows-and-restart", test_late_rows_and_restart);
+  g_test_add_func ("/flow/best-into-file", test_best_into_file);
+  g_test_add_func ("/flow/failure-while-running", test_failure_while_running);
   g_test_add_func ("/flow/errors-at-start", test_errors_at_start);
   g_test_add_func ("/flow/change-while-running", test_change_while_running);
   return g_test_run ();

@@ -53,6 +53,8 @@ run_batch (GstMLNode *self, GstBuffer *buf, GstClockTime running_time)
       .meta = f,
       .pixels = ml_buffer_peek_pixel_buffer (buf, f->batch_id),
       .running_time = running_time,
+      .video_time = ml_frame_meta_get_video_time (f),
+      .wall_time = ml_frame_meta_get_wall_time (f),
       .rows = self->rows,
       .port = self->out_port,
       .upstream = self->upstream,
@@ -102,7 +104,7 @@ gst_ml_node_transform_ip (GstBaseTransform *trans, GstBuffer *buf)
         GST_BUFFER_PTS (buf));
   check_restart (self, buf);
   run_batch (self, buf, t);
-  return GST_FLOW_OK;
+  return ml_flow_node_has_failed (self->node) ? GST_FLOW_ERROR : GST_FLOW_OK;
 }
 
 /* ---- late rows ---------------------------------------------------------- */
@@ -157,6 +159,28 @@ gst_ml_node_sink_event (GstBaseTransform *trans, GstEvent *event)
 
 static void set_settings (GstMLNode *self, const gchar *json);
 
+/* From any thread of the node. */
+static void
+on_report (MLFlowNode *node, gboolean failed, const gchar *text,
+    gpointer data)
+{
+  GstMLNode *self = data;
+
+  (void) node;
+  if (failed)
+    GST_ELEMENT_ERROR (self, LIBRARY, FAILED, ("%s", text), (NULL));
+  else
+    GST_ELEMENT_WARNING (self, LIBRARY, FAILED, ("%s", text), (NULL));
+}
+
+static void
+end_node (MLFlowNode *node)
+{
+  ml_flow_node_stop (node);     /* may still say something */
+  ml_flow_node_set_report (node, NULL, NULL);
+  g_object_unref (node);
+}
+
 static gboolean
 gst_ml_node_start (GstBaseTransform *trans)
 {
@@ -182,8 +206,10 @@ gst_ml_node_start (GstBaseTransform *trans)
       g_set_error (&err, ML_FLOW_ERROR, ML_FLOW_ERROR_BAD_SETTING,
           "out-port %u: this node has %u ports, the last port is 63",
           self->out_port, n_ports);
-    else
-      ml_flow_node_configure_json (node, settings, &err);
+    else if (ml_flow_node_configure_json (node, settings, &err)) {
+      ml_flow_node_set_report (node, on_report, self);
+      ml_flow_node_start (node, &err);
+    }
   }
   g_free (type);
   if (err) {
@@ -191,7 +217,7 @@ gst_ml_node_start (GstBaseTransform *trans)
         (NULL));
     g_error_free (err);
     g_free (settings);
-    g_clear_object (&node);
+    g_clear_pointer (&node, end_node);
     return FALSE;
   }
   g_hash_table_remove_all (self->last_frame);
@@ -216,7 +242,7 @@ gst_ml_node_stop (GstBaseTransform *trans)
   GST_OBJECT_LOCK (self);
   node = g_steal_pointer (&self->node);
   GST_OBJECT_UNLOCK (self);
-  g_clear_object (&node);
+  g_clear_pointer (&node, end_node);
   return TRUE;
 }
 

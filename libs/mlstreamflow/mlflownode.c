@@ -11,6 +11,10 @@ G_DEFINE_QUARK (ml-flow-error-quark, ml_flow_error)
 
 typedef struct {
   GMutex lock;                  /* one call into the subclass at a time */
+  GMutex report_lock;
+  MLFlowNodeReport report;
+  gpointer report_data;
+  gint failed;                  /* atomic */
 } MLFlowNodePrivate;
 
 G_DEFINE_ABSTRACT_TYPE_WITH_PRIVATE (MLFlowNode, ml_flow_node, G_TYPE_OBJECT);
@@ -22,6 +26,7 @@ ml_flow_node_finalize (GObject *object)
       ml_flow_node_get_instance_private (ML_FLOW_NODE (object));
 
   g_mutex_clear (&priv->lock);
+  g_mutex_clear (&priv->report_lock);
   G_OBJECT_CLASS (ml_flow_node_parent_class)->finalize (object);
 }
 
@@ -37,6 +42,7 @@ ml_flow_node_init (MLFlowNode *self)
   MLFlowNodePrivate *priv = ml_flow_node_get_instance_private (self);
 
   g_mutex_init (&priv->lock);
+  g_mutex_init (&priv->report_lock);
 }
 
 static void
@@ -245,7 +251,8 @@ ml_flow_node_process (MLFlowNode *self, MLFlowFrame *frame)
   klass = ML_FLOW_NODE_GET_CLASS (self);
   g_return_if_fail (klass->process != NULL);
 
-  if (ml_flow_node_info_get_n_ports (klass->info) == 1)
+  if (ml_flow_node_info_get_n_ports (klass->info) == 1 &&
+      !(klass->info->flags & ML_FLOW_NODE_PICKS_IMAGES))
     ml_flow_frame_pass (frame, 0);
   node_lock (self);
   klass->process (self, frame);
@@ -275,11 +282,115 @@ ml_flow_node_finish (MLFlowNode *self, MLBatchMeta *late, guint port)
   node_unlock (self);
 }
 
+gboolean
+ml_flow_node_start (MLFlowNode *self, GError **error)
+{
+  MLFlowNodePrivate *priv = ml_flow_node_get_instance_private (self);
+  gboolean ok = TRUE;
+
+  g_return_val_if_fail (ML_IS_FLOW_NODE (self), FALSE);
+  g_atomic_int_set (&priv->failed, FALSE);
+  if (!ML_FLOW_NODE_GET_CLASS (self)->start)
+    return TRUE;
+  node_lock (self);
+  ok = ML_FLOW_NODE_GET_CLASS (self)->start (self, error);
+  node_unlock (self);
+  return ok;
+}
+
+void
+ml_flow_node_stop (MLFlowNode *self)
+{
+  g_return_if_fail (ML_IS_FLOW_NODE (self));
+  if (!ML_FLOW_NODE_GET_CLASS (self)->stop)
+    return;
+  node_lock (self);
+  ML_FLOW_NODE_GET_CLASS (self)->stop (self);
+  node_unlock (self);
+}
+
+void
+ml_flow_node_set_report (MLFlowNode *self, MLFlowNodeReport report,
+    gpointer data)
+{
+  MLFlowNodePrivate *priv = ml_flow_node_get_instance_private (self);
+
+  g_return_if_fail (ML_IS_FLOW_NODE (self));
+  g_mutex_lock (&priv->report_lock);
+  priv->report = report;
+  priv->report_data = data;
+  g_mutex_unlock (&priv->report_lock);
+}
+
+static void
+report (MLFlowNode *self, gboolean failed, const gchar *format, va_list args)
+{
+  MLFlowNodePrivate *priv = ml_flow_node_get_instance_private (self);
+  gchar *text = g_strdup_vprintf (format, args);
+
+  g_mutex_lock (&priv->report_lock);
+  if (priv->report)
+    priv->report (self, failed, text, priv->report_data);
+  else
+    g_warning ("%s: %s", ml_flow_node_get_info (self)->title, text);
+  g_mutex_unlock (&priv->report_lock);
+  g_free (text);
+}
+
+void
+ml_flow_node_fail (MLFlowNode *self, const gchar *format, ...)
+{
+  MLFlowNodePrivate *priv = ml_flow_node_get_instance_private (self);
+  va_list args;
+
+  g_return_if_fail (ML_IS_FLOW_NODE (self));
+  if (!g_atomic_int_compare_and_exchange (&priv->failed, FALSE, TRUE))
+    return;                     /* the first reason is the one that counts */
+  va_start (args, format);
+  report (self, TRUE, format, args);
+  va_end (args);
+}
+
+void
+ml_flow_node_warn (MLFlowNode *self, const gchar *format, ...)
+{
+  va_list args;
+
+  g_return_if_fail (ML_IS_FLOW_NODE (self));
+  va_start (args, format);
+  report (self, FALSE, format, args);
+  va_end (args);
+}
+
+gboolean
+ml_flow_node_has_failed (MLFlowNode *self)
+{
+  MLFlowNodePrivate *priv = ml_flow_node_get_instance_private (self);
+
+  g_return_val_if_fail (ML_IS_FLOW_NODE (self), FALSE);
+  return g_atomic_int_get (&priv->failed);
+}
+
+MLFlowNodeFlags
+ml_flow_node_needs (MLFlowNode *self)
+{
+  MLFlowNodeFlags flags;
+
+  g_return_val_if_fail (ML_IS_FLOW_NODE (self), 0);
+  flags = ml_flow_node_get_info (self)->flags;
+  if (ML_FLOW_NODE_GET_CLASS (self)->needs) {
+    node_lock (self);
+    flags |= ML_FLOW_NODE_GET_CLASS (self)->needs (self);
+    node_unlock (self);
+  }
+  return flags;
+}
+
 void
 ml_flow_values_add (GArray *values, const gchar *name, MLValueType type,
     gboolean on_image)
 {
-  MLFlowValueInfo v = { g_strdup (name), type, on_image };
+  MLFlowValueInfo v = { g_strdup (name), type, on_image, FALSE };
   g_array_append_val (values, v);
 }
 
@@ -326,6 +437,17 @@ ml_flow_frame_pass_rows (MLFlowFrame *frame, guint out)
 {
   for (guint i = 0; i < frame->rows->len; i++)
     ml_flow_frame_pass_row (frame, g_ptr_array_index (frame->rows, i), out);
+}
+
+void
+ml_flow_frame_event (MLFlowFrame *frame, MLObjectMeta *row,
+    const gchar *what)
+{
+  if (row)
+    ml_object_meta_set_text (row, ML_FLOW_EVENT, frame->port, what, 1.0f);
+  else
+    ml_frame_meta_set_text (frame->meta, ML_FLOW_EVENT, frame->port, what,
+        1.0f);
 }
 
 MLRect
@@ -415,7 +537,7 @@ get_own (const MLFlowFrame *frame, const MLObjectMeta *o, GQuark name,
     return TRUE;
   if (!text || !(o ? ml_object_meta_get_value (o, text, frame->upstream, v) :
           ml_frame_meta_get_value (frame->meta, text, frame->upstream, v)) ||
-      v->type != ML_VALUE_TEXT)
+      v->type != ML_VALUE_TEXT || v->score < 0)
     return FALSE;
   *v = (MLValue) { .name = name, .type = ML_VALUE_NUMBER, .node = v->node,
     .score = 1.0f, .number = v->score
@@ -484,6 +606,13 @@ ensure_registry (void)
   registry_add (ml_flow_begin_get_type ());
   registry_add (ml_flow_filter_get_type ());
   registry_add (ml_flow_if_get_type ());
+  registry_add (ml_flow_zone_get_type ());
+  registry_add (ml_flow_line_get_type ());
+  registry_add (ml_flow_count_get_type ());
+  registry_add (ml_flow_best_get_type ());
+  registry_add (ml_flow_python_get_type ());
+  registry_add (ml_flow_save_get_type ());
+  registry_add (ml_flow_send_get_type ());
 }
 
 void

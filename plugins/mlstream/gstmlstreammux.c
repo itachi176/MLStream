@@ -373,6 +373,37 @@ gst_ml_streammux_get_next_time (GstAggregator *agg)
   return GST_CLOCK_TIME_IS_VALID (next) ? MAX (next, first) : first;
 }
 
+/* Since the beginning of the source, also just outside of the segment. */
+static GstClockTime
+video_time (GstMLStreamMuxPad *pad, GstClockTime pts)
+{
+  guint64 t;
+
+  return gst_segment_to_stream_time_full (&GST_AGGREGATOR_PAD (pad)->segment,
+      GST_FORMAT_TIME, pts, &t) > 0 ? t : GST_CLOCK_TIME_IS_VALID (pts) ? 0 :
+      GST_CLOCK_TIME_NONE;
+}
+
+/* Live: what time it is, and in running time. Else 0 and -1. */
+static void
+get_now (GstMLStreamMux *self, gint64 *wall, gint64 *running_time)
+{
+  GstClock *clock;
+
+  *wall = 0;
+  *running_time = -1;
+  if (!GST_CLOCK_TIME_IS_VALID (gst_aggregator_get_latency (GST_AGGREGATOR
+              (self))))
+    return;
+  *wall = g_get_real_time ();
+  clock = gst_element_get_clock (GST_ELEMENT (self));
+  if (clock) {
+    *running_time = (gint64) gst_clock_get_time (clock) -
+        (gint64) gst_element_get_base_time (GST_ELEMENT (self));
+    gst_object_unref (clock);
+  }
+}
+
 static GstFlowReturn
 gst_ml_streammux_aggregate (GstAggregator *agg, gboolean timeout)
 {
@@ -389,6 +420,7 @@ gst_ml_streammux_aggregate (GstAggregator *agg, gboolean timeout)
   GstClockTime min_rt = GST_CLOCK_TIME_NONE;
   GstClockTime duration = GST_CLOCK_TIME_NONE;
   GstFlowReturn ret = GST_FLOW_OK;
+  gint64 now_wall, now_rt;
 
   if (n_pads == 0) {
     g_list_free (pads);
@@ -439,6 +471,7 @@ gst_ml_streammux_aggregate (GstAggregator *agg, gboolean timeout)
 
   out = gst_buffer_new ();
   batch = ml_buffer_add_batch_meta (out, max_frames);
+  get_now (self, &now_wall, &now_rt);
 
   for (guint k = 0; k < n; k++) {
     GstMLStreamMuxPad *pad = chosen[k];
@@ -487,6 +520,9 @@ gst_ml_streammux_aggregate (GstAggregator *agg, gboolean timeout)
 
     rt = gst_segment_to_running_time (&GST_AGGREGATOR_PAD (pad)->segment,
         GST_FORMAT_TIME, pts);
+    ml_frame_meta_set_times (frame, video_time (pad, pts),
+        GST_CLOCK_TIME_IS_VALID (rt) && now_rt >= 0 ?
+        now_wall - (now_rt - (gint64) rt) / 1000 : now_wall);
     if (GST_CLOCK_TIME_IS_VALID (rt) &&
         (!GST_CLOCK_TIME_IS_VALID (min_rt) || rt < min_rt))
       min_rt = rt;

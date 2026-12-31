@@ -344,7 +344,14 @@ build/tools/mlstream-flow --catalog                             # all nodes and 
 | `crop` | the next model looks inside each thing, or at an area | `of` `each` or `area`; `pad` |
 | `filter` | keeps things that pass tests | `if`, a list of `{"f", "op", "v"}` |
 | `if` | sends whole images to `yes` or `no` | the same, on numbers like `things` or `car` |
+| `zone` | is it in this area? | `at` corners; `spot` `feet` or `mid`; `name` |
+| `line` | does it cross this line? | `at` two ends; `dir` `both`, `in`, `out`; `name` |
+| `count` | how many | `how` `things` or `turn` (how often a value changes); `over` `now`, `min`, `hour`; `by` |
+| `best` | one result for each id | `keep` `most`, `score`, `big`; `when` `gone`, `line`, `time`; `min` |
+| `python` | your own code | `code`, `gives`, `fail` `stop` or `skip` |
 | `show` | draws and shows | `draw`, `thick`, `fps` |
+| `save` | a line for each result | `file` `.csv` or `.jsonl`; `when` `all` or `change`; `pictures` `none`, `thing`, `whole` |
+| `send` | the same line to a web address (HTTP POST) | `to`, `when`, `tries`, `rest` |
 
 A wire from an `if` starts at one of its outputs: `["any:yes", "screen"]`.
 Paths are relative to the file. More nodes are planned; `--catalog` marks
@@ -358,6 +365,44 @@ in pixels of the video; the parent gets its `id` when Track is sure of it):
  "in":  [{"name": "text", "box": [950, 515, 13, 11], "score": 0.7238, "parent": {"name": "car"}}, ...],
  "out": [{"name": "text", "box": [950, 515, 13, 11], "score": 0.7238, "text": "J", "text score": 0.8096, "parent": {"name": "car"}}, ...]}
 ```
+
+### Count, save, send
+
+Count cars at a line and save one line for each car with the text that was read
+most often, and its picture:
+
+```json
+{"id": "gate", "type": "line",  "set": {"at": {"*": [[0.1, 0.6], [0.9, 0.6]]}, "name": "Gate"}},
+{"id": "best", "type": "best",  "set": {"when": "line", "min": 3}},
+{"id": "csv",  "type": "save",  "set": {"file": "cars.csv", "pictures": "thing"}}
+```
+
+- Places are 0..1 of the video's own picture, `"*"` for all sources, `"2"` for
+  source 2 only. Seen from the first end of a line to the second one, from left
+  to right is `in`. A thing has crossed when it is on the other side for three
+  images in a row.
+- `line`, `best` and `count` over time need a `track` before them.
+- `save` goes on with a file that is there. If it is a `.csv` with other
+  columns, the new file is `cars_2.csv`. No line is lost: when the disk is too
+  slow the flow waits, when it is full the flow stops with an error.
+- `send` never holds up the flow. It tries again after 1, 2, 4 ... seconds, keeps
+  1000 messages, then drops the oldest ones and says how many.
+- `--test` saves and sends nothing.
+
+`python` runs in a program of its own, so code that fails or hangs cannot take
+the flow with it: after 5 seconds without an answer the flow stops, or goes on
+without this image (`"fail": "skip"`). New values must be listed in `gives`, so that
+the nodes after it know them:
+
+```json
+{"id": "size", "type": "python", "set": {
+  "code": "def run(rows, values):\n    for r in rows:\n        r['big'] = r['box'][2] * r['box'][3]\n    return rows\n",
+  "gives": [{"name": "big", "type": "number"}]}}
+```
+
+It uses `python3` from `PATH`, or `MLSTREAM_PYTHON`. **A flow with a `python`
+node runs that code on your Mac: read it before you run a flow from somebody
+else.**
 
 Do not write camera passwords into the file: with `rtsp://me@192.168.1.20/...`
 the password comes from `MLSTREAM_PASSWORD_192_168_1_20`, or

@@ -63,6 +63,8 @@ typedef struct {
   const gchar *only;            /* "from=file": used with this value only */
   gboolean more;                /* rarely changed: under "More settings" */
   gboolean restart;             /* a running flow must start again for it */
+  /* Not for people: the flow fills it in ("columns" of Save). */
+  gboolean hidden;
 } MLFlowSetting;
 
 typedef enum {
@@ -71,6 +73,10 @@ typedef enum {
   ML_FLOW_NODE_NEEDS_TEXT = 1 << 2,     /* a Read text */
   ML_FLOW_NODE_ABOUT_IMAGE = 1 << 3,    /* decides for whole images */
   ML_FLOW_NODE_IS_OUTPUT = 1 << 4,      /* shows, saves or sends */
+  ML_FLOW_NODE_PICKS_IMAGES = 1 << 5,   /* one port, but an image goes on
+                                         * only if the node says so */
+  ML_FLOW_NODE_FOR_SHOW = 1 << 6,       /* Show draws its values on things
+                                         * even when it is not wired to it */
 } MLFlowNodeFlags;
 
 typedef struct {
@@ -90,6 +96,7 @@ typedef struct {
   gchar *name;
   MLValueType type;
   gboolean on_image;            /* of the image, not of a row */
+  gboolean groups;              /* also "<name> car", "<name> truck", ... */
 } MLFlowValueInfo;
 
 guint ml_flow_node_info_get_n_ports (const MLFlowNodeInfo *info);
@@ -101,14 +108,16 @@ typedef struct {
   /* The picture. NULL for late rows: results sent after the last picture. */
   CVPixelBufferRef pixels;
   GstClockTime running_time;    /* of the batch; NONE if unknown */
+  GstClockTime video_time;      /* since the source began; NONE if unknown */
+  gint64 wall_time;             /* us since 1970, live sources; else 0 */
   GPtrArray *rows;              /* MLObjectMeta that came in; read-only */
   guint port;                   /* first output port of this node */
   guint64 upstream;             /* ports of all nodes before it; 0: any */
 } MLFlowFrame;
 
 /* Let the frame, a row or all rows out at port `out` (0: first). The frame
- * goes out by itself at the only port of a node; one with several ports
- * decides. */
+ * goes out by itself at the only port of a node; one with several ports, or
+ * with ML_FLOW_NODE_PICKS_IMAGES, decides. */
 void ml_flow_frame_pass (MLFlowFrame *frame, guint out);
 void ml_flow_frame_pass_row (MLFlowFrame *frame, MLObjectMeta *row,
     guint out);
@@ -125,6 +134,12 @@ gboolean ml_flow_frame_get_value (const MLFlowFrame *frame,
  * (rows that came in) or how many of them have this name. FALSE: none. */
 gboolean ml_flow_frame_get_total (const MLFlowFrame *frame, GQuark name,
     MLValue *value);
+
+/* Something has happened, now and not on the next image: `what` is the name of
+ * the value that says it ("Door crossed"). Save and Send write it whatever
+ * they wrote before. row NULL: about the image. */
+void ml_flow_frame_event (MLFlowFrame *frame, MLObjectMeta *row,
+    const gchar *what);
 
 /* Pipeline pixels -> pixels of the source's own picture, which mlstreammux
  * scaled with enable-padding. */
@@ -181,6 +196,13 @@ struct _MLFlowNodeClass {
    * the names of those it reads (gchar *). For the check of a flow. */
   void (*gives) (MLFlowNode *self, GArray *values);
   void (*reads) (MLFlowNode *self, GPtrArray *names);
+  /* Files, threads, other programs: only when a flow runs, not when it is
+   * checked. After configure, before the first image; stop also after a start
+   * that failed. */
+  gboolean (*start) (MLFlowNode *self, GError **error);
+  void (*stop) (MLFlowNode *self);
+  /* With the settings it has: more of ML_FLOW_NODE_NEEDS_*. */
+  MLFlowNodeFlags (*needs) (MLFlowNode *self);
 
   /*< private >*/
   gpointer _reserved[8];
@@ -196,6 +218,22 @@ void ml_flow_node_process (MLFlowNode *self, MLFlowFrame *frame);
 void ml_flow_node_reset (MLFlowNode *self, guint source_id);
 void ml_flow_node_finish (MLFlowNode *self, MLBatchMeta *late, guint port);
 
+gboolean ml_flow_node_start (MLFlowNode *self, GError **error);
+void ml_flow_node_stop (MLFlowNode *self);
+
+/* For a node, from any thread. A failure ends the flow. */
+void ml_flow_node_fail (MLFlowNode *self, const gchar *format, ...)
+    G_GNUC_PRINTF (2, 3);
+void ml_flow_node_warn (MLFlowNode *self, const gchar *format, ...)
+    G_GNUC_PRINTF (2, 3);
+gboolean ml_flow_node_has_failed (MLFlowNode *self);
+/* For who runs it. NULL: nobody; not called any more after that. */
+typedef void (*MLFlowNodeReport) (MLFlowNode *self, gboolean failed,
+    const gchar *text, gpointer data);
+void ml_flow_node_set_report (MLFlowNode *self, MLFlowNodeReport report,
+    gpointer data);
+
+MLFlowNodeFlags ml_flow_node_needs (MLFlowNode *self);
 void ml_flow_node_gives (MLFlowNode *self, GArray *values);
 void ml_flow_node_reads (MLFlowNode *self, GPtrArray *names);
 void ml_flow_values_add (GArray *values, const gchar *name, MLValueType type,
@@ -227,6 +265,13 @@ gboolean ml_flow_rules_match (const MLFlowRules *rules,
 
 GType ml_flow_filter_get_type (void);
 GType ml_flow_if_get_type (void);
+GType ml_flow_zone_get_type (void);
+GType ml_flow_line_get_type (void);
+GType ml_flow_count_get_type (void);
+GType ml_flow_best_get_type (void);
+GType ml_flow_python_get_type (void);
+GType ml_flow_save_get_type (void);
+GType ml_flow_send_get_type (void);
 /* Not for flow files: right after the muxer, it marks every image as coming
  * from Source. */
 GType ml_flow_begin_get_type (void);

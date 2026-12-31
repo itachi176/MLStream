@@ -534,7 +534,7 @@ elements stay one straight chain, whatever the shape of the flow:
   models ran (`ml_frame_meta_set_ran()`, by `unique-id`), and `mltracker`
   predicts the objects of those that did not. This also holds without a flow:
   two detectors at different `interval`s can share a tracker.
-- Places (`roi`, `shapes`, later lines and zones) are in 0..1 of the source's
+- Places (`roi`, `shapes`, lines and zones) are in 0..1 of the source's
   own picture (`MLFlowPlaces`), so they survive scaling, padding and tiling.
   `mltiler` keeps the size of the picture before tiling for this
   (`ml_frame_meta_get_picture_size()`).
@@ -545,6 +545,20 @@ elements stay one straight chain, whatever the shape of the flow:
 - `mlnode` runs one node. At EOS a node may still hold results that no
   picture can carry: they go downstream before EOS in the event
   `ml-late-rows`, as a buffer with metadata and no memory.
+- What nodes tell each other and nobody else has a name that begins with a dot
+  (`.event`: a line was crossed, a result of Best, a minute is over; Save and
+  Send with `when: change` look for it). It is not in rows and not drawn.
+- Settings can be hidden (`MLFlowSetting.hidden`): the plan fills them in from the
+  rest of the flow, like the columns of a `.csv` or the `age` of the Track before
+  a Best, and a file that has them is wrong.
+- Save, Send and Python work outside of the pipeline's threads. Save has a thread and a queue
+  with an end; when it is full the pipeline waits, so nothing is lost. Send
+  has one, too, but drops the oldest, so nothing waits. At EOS `finish` waits
+  until the queue is empty (Send: at most 8 s, and only while the other side
+  answers). Python is a process per node, one line of JSON there and one back for
+  each image over a socket (0.2 ms), in a process group of its own, so that what
+  it started ends with it.
+- Best keeps at most 8 different readings of a thing, each with its picture.
 - `MLFlow` has three parts: `mlflow.c` reads the file, `mlflowplan.c` checks
   it and turns it into a list of elements with their properties,
   `mlflowrun.c` runs that. The list becomes a pipeline description, so

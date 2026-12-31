@@ -218,14 +218,15 @@ append_values (GString *text, const MLObjectMeta *o, guint64 upstream)
 
     ml_object_meta_get_nth_value (o, i, &v);
     /* one per name: the one that a node would get */
-    if (v.type == ML_VALUE_IMAGE || (upstream && !(upstream &
+    if (v.type == ML_VALUE_IMAGE || g_quark_to_string (v.name)[0] == '.' ||
+        (upstream && !(upstream &
                 ML_PORT_MASK (v.node))) || !ml_object_meta_get_value (o,
             v.name, upstream, &last) || last.node != v.node)
       continue;
     if (v.type == ML_VALUE_NUMBER)
       g_string_append_printf (text, " | %s: %g", g_quark_to_string (v.name),
           v.number);
-    else if (v.score < 1.0f)
+    else if (v.score >= 0 && v.score < 1.0f)
       g_string_append_printf (text, " | %s %.2f", v.text, v.score);
     else
       g_string_append_printf (text, " | %s: %s", g_quark_to_string (v.name),

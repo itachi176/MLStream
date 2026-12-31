@@ -112,13 +112,16 @@ add_value (JsonObject *o, const MLValue *v)
 {
   const gchar *name = g_quark_to_string (v->name);
 
+  if (name[0] == '.')           /* between nodes */
+    return;
   if (v->type == ML_VALUE_NUMBER) {
     json_object_set_double_member (o, name, v->number);
   } else if (v->type == ML_VALUE_TEXT) {
     gchar *score = g_strconcat (name, " score", NULL);
     gchar *text = g_utf8_make_valid (v->text, -1);
     json_object_set_string_member (o, name, text);
-    json_object_set_double_member (o, score, short_number (v->score));
+    if (v->score >= 0)
+      json_object_set_double_member (o, score, short_number (v->score));
     g_free (text);
     g_free (score);
   }

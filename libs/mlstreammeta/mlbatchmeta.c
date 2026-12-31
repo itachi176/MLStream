@@ -20,6 +20,9 @@ GST_DEBUG_CATEGORY_STATIC (ml_meta_debug);
 #define RAN_FRAME(f) (*(guint64 *) &(f)->_reserved[3])
 /* width << 32 | height; 0: pipeline_width and pipeline_height */
 #define PICTURE_FRAME(f) (*(guint64 *) &(f)->_reserved[4])
+/* video time + 1 (0: unknown), and wall time */
+#define VIDEO_FRAME(f) (*(guint64 *) &(f)->_reserved[5])
+#define WALL_FRAME(f) (*(gint64 *) &(f)->_reserved[6])
 G_STATIC_ASSERT (sizeof (gpointer) == sizeof (guint64));
 
 /* Bound on idle structs kept around; excess is freed. */
@@ -811,6 +814,30 @@ ml_frame_meta_get_ran (const MLFrameMeta *frame)
 {
   g_return_val_if_fail (frame != NULL, 0);
   return RAN_FRAME (frame);
+}
+
+void
+ml_frame_meta_set_times (MLFrameMeta *frame, GstClockTime video_time,
+    gint64 wall_time)
+{
+  g_return_if_fail (frame != NULL);
+  VIDEO_FRAME (frame) = GST_CLOCK_TIME_IS_VALID (video_time) ?
+      video_time + 1 : 0;
+  WALL_FRAME (frame) = wall_time;
+}
+
+GstClockTime
+ml_frame_meta_get_video_time (const MLFrameMeta *frame)
+{
+  g_return_val_if_fail (frame != NULL, GST_CLOCK_TIME_NONE);
+  return VIDEO_FRAME (frame) ? VIDEO_FRAME (frame) - 1 : GST_CLOCK_TIME_NONE;
+}
+
+gint64
+ml_frame_meta_get_wall_time (const MLFrameMeta *frame)
+{
+  g_return_val_if_fail (frame != NULL, 0);
+  return WALL_FRAME (frame);
 }
 
 void

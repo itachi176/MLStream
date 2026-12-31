@@ -79,24 +79,37 @@ pkg.generate(mlstreaminfer_lib,
   requires : ['gstreamer-1.0'])
 
 # --- libmlstreamflow: flows (docs/FLOW_CONTRACT.md), their nodes one file each
-# in nodes/. json-glib comes with Homebrew's GStreamer.
+# in nodes/. json-glib comes with Homebrew's GStreamer, curl with macOS.
 json_glib_dep = dependency('json-glib-1.0', version : '>= 1.6')
+curl_dep = cc.find_library('curl', has_headers : 'curl/curl.h')
+picture_dep = dependency('appleframeworks',
+  modules : ['CoreGraphics', 'ImageIO', 'VideoToolbox'])
 mlstreamflow_lib = shared_library('mlstreamflow',
   'mlstreamflow/mlflow.c',
   'mlstreamflow/mlflowjson.c',
+  'mlstreamflow/mlflowkeep.c',
   'mlstreamflow/mlflownode.c',
+  'mlstreamflow/mlflowpicture.c',
   'mlstreamflow/mlflowplan.c',
+  'mlstreamflow/mlflowrows.c',
   'mlstreamflow/mlflowrun.c',
   'mlstreamflow/mlflowtypes.c',
   'mlstreamflow/mlrunner.c',
   'mlstreamflow/mlflowrules.c',
   'mlstreamflow/mlflowplaces.c',
   'mlstreamflow/nodes/begin.c',
+  'mlstreamflow/nodes/best.c',
+  'mlstreamflow/nodes/count.c',
   'mlstreamflow/nodes/filter.c',
   'mlstreamflow/nodes/if.c',
+  'mlstreamflow/nodes/line.c',
+  'mlstreamflow/nodes/python.c',
+  'mlstreamflow/nodes/save.c',
+  'mlstreamflow/nodes/send.c',
+  'mlstreamflow/nodes/zone.c',
   include_directories : mlstream_inc,
   dependencies : [gst_dep, json_glib_dep, mlstreammeta_dep,
-                  mlstreammemory_dep, apple_dep],
+                  mlstreammemory_dep, apple_dep, curl_dep, picture_dep],
   version : meson.project_version(),
   install : true,
   install_rpath : ml_install_rpath)

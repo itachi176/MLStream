@@ -205,13 +205,16 @@ typedef enum {
   ML_VALUE_IMAGE,               /* a CoreFoundation object: CVPixelBufferRef */
 } MLValueType;
 
+/* Of a text that nobody guessed: "inside", "left side". */
+#define ML_NO_SCORE (-1.0f)
+
 /* The pointers belong to the object or frame: valid until the value is set
  * again or the object or frame is released. */
 typedef struct {
   GQuark name;
   MLValueType type;
   guint node;
-  gfloat score;                 /* text: how sure (0..1) */
+  gfloat score;                 /* text: how sure (0..1), or ML_NO_SCORE */
   gdouble number;
   const gchar *text;            /* UTF-8 */
   gconstpointer image;
@@ -264,6 +267,17 @@ guint64 ml_frame_meta_get_marks (const MLFrameMeta *frame);
 void ml_frame_meta_set_ran (MLFrameMeta *frame, guint id);
 gboolean ml_frame_meta_has_ran (const MLFrameMeta *frame, guint64 ids);
 guint64 ml_frame_meta_get_ran (const MLFrameMeta *frame);
+
+/* ---- When the picture was taken ------------------------------------------ */
+
+/* Set by mlstreammux. video_time: since the beginning of the source, whatever
+ * its timestamps begin with (GST_CLOCK_TIME_NONE: unknown). wall_time: of a
+ * live source, microseconds since 1970 as g_get_real_time () gives; 0: not
+ * live. */
+void ml_frame_meta_set_times (MLFrameMeta *frame, GstClockTime video_time,
+    gint64 wall_time);
+GstClockTime ml_frame_meta_get_video_time (const MLFrameMeta *frame);
+gint64 ml_frame_meta_get_wall_time (const MLFrameMeta *frame);
 
 /* ---- Size of the picture ------------------------------------------------- */
 

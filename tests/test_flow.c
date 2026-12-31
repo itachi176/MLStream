@@ -462,6 +462,93 @@ static const struct {
             "detect") "," NODE ("b", "detect") "," NODE ("r", "readtext") ","
         NODE ("out", "show"), "['in', 'd'], ['d', 'a'], ['d', 'b'], "
         "['a', 'r'], ['b', 'r'], ['r', 'out']"), "r.on:bad-setting"},
+
+  /* counting and saving */
+  {"ok-cars", FLOW (SRC "," SET ("car", "detect", "'look': ['car']") ","
+        NODE ("t", "track") "," NODE ("gate", "line") ","
+        NODE ("yard", "zone") "," NODE ("n", "count") "," NODE ("cut", "crop")
+        "," SET ("find", "detect", "'m': 'text'") "," NODE ("read",
+            "readtext") "," SET ("best", "best", "'when': 'line'") ","
+        SET ("csv", "save", "'file': 'plates.csv', 'pictures': 'thing'") ","
+        NODE ("post", "send") "," NODE ("out", "show"),
+        "['in', 'car'], ['car', 't'], ['t', 'gate'], ['gate', 'yard'], "
+        "['yard', 'n'], ['gate', 'cut'], ['cut', 'find'], ['find', 'read'], "
+        "['read', 'best'], ['best', 'csv'], ['best', 'post'], ['n', 'out']"),
+        ""},
+  {"ok-values", FLOW (SRC "," NODE ("d", "detect") "," NODE ("a", "zone") ","
+        NODE ("n", "count") ","
+        SET ("i", "if", "'if': [{'f': 'in Area 1', 'op': '>=', 'v': 1}, "
+            "{'f': 'count car', 'op': '>=', 'v': 1}, "
+            "{'f': 'count', 'op': '>=', 'v': 1}]") ","
+        SET ("f", "filter", "'if': [{'f': 'Area 1', 'op': '=', 'v': "
+            "'inside'}]") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'a'], ['a', 'n'], ['n', 'i'], ['i:yes', 'f'], "
+        "['f', 'out']"), ""},
+  {"ok-python", FLOW (SRC "," SET ("p", "python", "'gives': [{'name': 'big', "
+            "'type': 'number'}]") ","
+        SET ("f", "filter", "'if': [{'f': 'big', 'op': '=', 'v': 1}]") ","
+        SET ("s", "save", "'file': 'a.jsonl'"),
+        "['in', 'p'], ['p', 'f'], ['f', 's']"), ""},
+  {"needs-id-line", FLOW (SRC "," NODE ("d", "detect") ","
+        NODE ("l", "line") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'l'], ['l', 'out']"), "l:needs-id"},
+  {"needs-id-count", FLOW (SRC "," NODE ("d", "detect") ","
+        NODE ("now", "count") "," SET ("n", "count", "'over': 'min', "
+            "'name': 'cars'") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'now'], ['now', 'n'], ['n', 'out']"),
+        "n:needs-id"},
+  {"unknown-value-by", FLOW (SRC "," NODE ("d", "detect") ","
+        SET ("n", "count", "'by': 'label'") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'n'], ['n', 'out']"), "n.by:unknown-value"},
+  {"unknown-value-count", FLOW (SRC "," NODE ("d", "detect") ","
+        SET ("n", "count", "'by': 'all'") ","
+        SET ("i", "if", "'if': [{'f': 'count car', 'op': '=', 'v': 1}]") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'n'], ['n', 'i'], "
+        "['i:yes', 'out']"), "i.if:unknown-value"},
+  {"unknown-value-what", FLOW (SRC "," NODE ("d", "detect") ","
+        NODE ("t", "track") "," SET ("b", "best", "'what': 'plate'") ","
+        NODE ("s", "save"), "['in', 'd'], ['d', 't'], ['t', 'b'], "
+        "['b', 's']"), "b.what:unknown-value"},
+  {"best-of-nothing", FLOW (SRC "," NODE ("d", "detect") ","
+        NODE ("t", "track") "," NODE ("b", "best") "," NODE ("s", "save"),
+        "['in', 'd'], ['d', 't'], ['t', 'b'], ['b', 's']"),
+        "b.what:bad-setting"},
+  {"best-of-two", FLOW (SRC "," NODE ("d", "detect") ","
+        NODE ("t", "track") "," NODE ("k", "classify") ","
+        SET ("m", "classify", "'name': 'color'") "," NODE ("b", "best") ","
+        NODE ("s", "save"), "['in', 'd'], ['d', 't'], ['t', 'k'], "
+        "['t', 'm'], ['k', 'b'], ['m', 'b'], ['b', 's']"),
+        "b.what:bad-setting"},
+  {"best-of-nearest", FLOW (SRC "," NODE ("d", "detect") ","
+        NODE ("t", "track") "," NODE ("k", "classify") ","
+        SET ("m", "classify", "'name': 'color'") "," NODE ("b", "best") ","
+        NODE ("s", "save"), "['in', 'd'], ['d', 't'], ['t', 'k'], "
+        "['k', 'm'], ['m', 'b'], ['b', 's']"), ""},
+  {"name-twice-zone", FLOW (SRC "," NODE ("d", "detect") ","
+        NODE ("a", "zone") "," NODE ("b", "zone") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'a'], ['a', 'b'], ['b', 'out']"),
+        "b.name:name-twice"},
+  {"name-twice-python", FLOW (SRC "," SET ("p", "python", "'gives': "
+            "[{'name': 'box', 'type': 'number'}]") "," NODE ("out", "show"),
+        "['in', 'p'], ['p', 'out']"), "p.gives:name-twice"},
+  {"name-dot", FLOW (SRC "," NODE ("d", "detect") ","
+        SET ("a", "zone", "'name': '.a'") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'a'], ['a', 'out']"), "a.name:bad-setting"},
+  {"hidden-settings", FLOW (SRC "," SET ("s", "save", "'columns': ['a'], "
+            "'dry': true"), "['in', 's']"),
+        "s.columns:unknown-setting s.dry:unknown-setting"},
+  {"same-file", FLOW (SRC "," SET ("a", "save", "'file': 'x.csv'") ","
+        SET ("b", "save", "'file': './y/../x.csv'") ","
+        SET ("c", "save", "'file': 'z.csv'"),
+        "['in', 'a'], ['in', 'b'], ['in', 'c']"), "b.file:bad-setting"},
+  {"bad-file", FLOW (SRC "," SET ("a", "save", "'file': 'x.xls'"),
+        "['in', 'a']"), "a.file:bad-setting"},
+  {"bad-address", FLOW (SRC "," SET ("a", "send", "'to': 'me@x.com'"),
+        "['in', 'a']"), "a.to:bad-setting"},
+  {"bad-line", FLOW (SRC "," NODE ("d", "detect") "," NODE ("t", "track") ","
+        SET ("l", "line", "'at': {'*': [[0, 0]]}") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 't'], ['t', 'l'], ['l', 'out']"),
+        "l.at:bad-setting"},
 };
 
 static void
@@ -561,6 +648,25 @@ test_describe (void)
   g_free (text);
   ml_flow_free (flow);
 
+  /* what the flow fills in; "text" is what the nearest model says; Show sees
+   * what Best says without a wire */
+  flow = flow_new (FLOW (SRC "," NODE ("car", "detect") ","
+          SET ("t", "track", "'age': 45") "," NODE ("n", "count") ","
+          NODE ("cut", "crop") "," SET ("find", "detect", "'m': 'text'") ","
+          NODE ("read", "readtext") "," NODE ("best", "best") ","
+          SET ("s", "save", "'file': 'a.csv'") "," NODE ("p", "python") ","
+          NODE ("out", "show"), "['in', 'car'], ['car', 't'], ['t', 'n'], "
+          "['n', 'cut'], ['cut', 'find'], ['find', 'read'], "
+          "['read', 'best'], ['best', 's'], ['s', 'p'], ['read', 'out']"));
+  text = describe (flow);
+  HAS (text, "\\\"what\\\":\\\"text\\\",\\\"age\\\":45");
+  HAS (text, "\\\"columns\\\":[\\\"count\\\",\\\"text\\\",\\\"text score\\\",");
+  HAS (text, "\\\"groups\\\":[\\\"count\\\"]");
+  HAS (text, "/a.csv\\\"");
+  HAS (text, "\\\"folder\\\":\\\"/");
+  g_free (text);
+  ml_flow_free (flow);
+
   /* cameras: old pictures go */
   flow = flow_new (FLOW (SET ("in", "source", "'from': 'rtsp', 'url': "
               "['rtsp://10.0.0.1/a'], 'net': 'tcp', 'late': 100, 'size': "
@@ -650,8 +756,9 @@ test_catalog (void)
       json_node_unref (node);
     }
   }
-  g_assert_cmpuint (ready, >=, 9);
-  g_assert_cmpuint (later, >=, 10);
+  g_assert_cmpuint (ready, >=, 16);
+  g_assert_cmpuint (later, >=, 3);
+  g_assert_null (strstr (text, "\"columns\""));        /* hidden */
   json_node_unref (root);
   g_free (text);
 }
@@ -1082,6 +1189,221 @@ test_cameras (void)
   g_spawn_close_pid (pid);
 }
 
+/* ---- nodes that write, send and run code ------------------------------------- */
+
+static gchar *
+read_tmp (const gchar *name)
+{
+  gchar *path = g_build_filename (tmp, name, NULL), *text = NULL;
+  g_file_get_contents (path, &text, NULL, NULL);
+  g_free (path);
+  return text;
+}
+
+static void
+remove_tmp (const gchar *name)
+{
+  gchar *path = g_build_filename (tmp, name, NULL);
+  g_remove (path);
+  g_free (path);
+}
+
+static guint
+count_lines (const gchar *text)
+{
+  guint n = 0;
+  for (; text && *text; text++)
+    n += *text == '\n';
+  return n;
+}
+
+/* Runs to the end; what was said. */
+static gchar *
+run_to_end (MLFlow *flow, MLFlowEnd why)
+{
+  Log log;
+  gchar *said;
+
+  log_init (&log, flow);
+  start (flow);
+  wait_for (&log, 0);
+  ml_flow_free (flow);          /* reports of the end come before this ends */
+  g_assert_cmpint (log.why, ==, why);
+  said = g_strdup (log.issues->str);
+  log_clear (&log);
+  return said;
+}
+
+#define SAVE_FLOW(end) FLOW (SET ("in", "source", "'v': ['clip.mp4'], " \
+        "'end': '" end "', 'size': '720p'") "," NODE ("m", "maker") "," \
+    SET ("s", "save", "'file': 'out.csv'"), "['in', 'm'], ['m', 's']")
+
+/* The file is beside the flow, and its columns are the values before it. */
+static void
+test_save (void)
+{
+  MLFlow *flow = flow_new (SAVE_FLOW ("stop"));
+  gchar *said, *text, **lines;
+  GError *err = NULL;
+  Log log;
+
+  /* a test of a part writes nothing */
+  log_init (&log, flow);
+  ml_flow_watch (flow, "s");
+  g_assert_true (ml_flow_test (flow, 0, 0, 1, &err));
+  g_assert_no_error (err);
+  wait_for (&log, 0);
+  g_assert_cmpuint (log.rows->len, ==, 30);
+  g_assert_null (read_tmp ("out.csv"));
+  log_clear (&log);
+  ml_flow_set_callbacks (flow, NULL, NULL);
+
+  said = run_to_end (flow, ML_FLOW_END_DONE);
+  g_assert_cmpstr (said, ==, "");
+  g_free (said);
+  text = read_tmp ("out.csv");
+  g_assert_cmpuint (count_lines (text), ==, 61 + 60);   /* two in a word */
+  g_assert_true (g_str_has_prefix (text, "time,video_time,source,image,name,"
+          "id,x,y,width,height,score,size,word,number\n,0,0,0,thing,,"));
+  g_assert_nonnull (strstr (text, ",50,\"say \"\"a\"\"\n\",60\n"));
+  g_free (text);
+
+  /* another name for a value: other columns, so another file */
+  flow = flow_new (SAVE_FLOW ("stop"));
+  g_assert_true (ml_flow_set (flow, "m", "{\"name\": \"wide\"}", NULL));
+  said = run_to_end (flow, ML_FLOW_END_DONE);
+  g_assert_cmpstr (said, ==, "s:warning");
+  g_free (said);
+  text = read_tmp ("out_2.csv");
+  lines = g_strsplit (text, "\n", 2);
+  g_assert_nonnull (strstr (lines[0], ",score,wide,word,"));
+  g_strfreev (lines);
+  g_free (text);
+  remove_tmp ("out.csv");
+  remove_tmp ("out_2.csv");
+}
+
+/* Round after round into one file, until it is stopped. */
+static void
+test_save_loop (void)
+{
+  MLFlow *flow = flow_new (SAVE_FLOW ("loop"));
+  gchar *text;
+  Log log;
+
+  log_init (&log, flow);
+  ml_flow_watch (flow, "s");
+  start (flow);
+  wait_for (&log, 150);
+  ml_flow_stop (flow);
+  g_assert_cmpstr (log.issues->str, ==, "");
+  text = read_tmp ("out.csv");
+  g_assert_cmpuint (count_lines (text), >=, 1 + 2 * 150);
+  g_free (text);
+  remove_tmp ("out.csv");
+  ml_flow_free (flow);
+  log_clear (&log);
+}
+
+static void
+test_save_nowhere (void)
+{
+  MLFlow *flow = flow_new (FLOW (SRC "," SET ("s", "save", "'file': "
+              "'none/out.csv'"), "['in', 's']"));
+  GError *err = NULL;
+  Log log;
+
+  log_init (&log, flow);
+  g_assert_false (ml_flow_start (flow, &err));
+  g_assert_nonnull (strstr (err->message, "none/out.csv"));
+  g_clear_error (&err);
+  g_assert_true (g_str_has_prefix (log.issues->str, "s:"));
+  ml_flow_free (flow);
+  log_clear (&log);
+}
+
+/* Nobody listens at that address: as fast as without Send, but said. */
+static void
+test_send_off (void)
+{
+  gint64 t[2];
+
+  for (guint i = 0; i < 2; i++) {
+    MLFlow *flow = flow_new (FLOW (SRC "," NODE ("m", "maker") ","
+            SET ("s", "%s", "%s"), "['in', 'm'], ['m', 's']"),
+        i ? "send" : "save", i ? "'to': 'http://127.0.0.1:9/x', 'when': "
+        "'all'" : "'file': 'fast.jsonl'");
+    gchar *said;
+
+    ml_flow_set (flow, "in", "{\"end\": \"stop\"}", NULL);
+    t[i] = g_get_monotonic_time ();
+    said = run_to_end (flow, ML_FLOW_END_DONE);
+    t[i] = g_get_monotonic_time () - t[i];
+    g_assert_cmpstr (said, ==, i ? "s:warning" : "");
+    g_free (said);
+  }
+  g_test_message ("%g s, with Send %g s", t[0] / 1e6, t[1] / 1e6);
+  g_assert_cmpint (t[1], <, t[0] + G_TIME_SPAN_SECOND);
+  remove_tmp ("fast.jsonl");
+}
+
+static void
+test_python (void)
+{
+  static const struct {
+    const gchar *code, *more, *said;
+    MLFlowEnd why;
+    guint lines;
+  } tries[] = {
+    {"return rows", "", "", ML_FLOW_END_DONE, 60},
+    /* image 30 is a problem */
+    {"return rows if values['image'] != 30 else 1 / 0", "", "p:failed",
+        ML_FLOW_END_ERROR, 30},
+    {"return rows if values['image'] != 30 else 1 / 0", ", 'fail': 'skip'",
+        "p:warning", ML_FLOW_END_DONE, 59},
+    /* an endless loop */
+    {"\n        while values['image'] == 30: pass\n        return rows", "",
+        "p:failed", ML_FLOW_END_ERROR, 30},
+  };
+
+  if (!g_find_program_in_path ("python3")) {
+    g_test_skip ("no python3");
+    return;
+  }
+  for (guint i = 0; i < G_N_ELEMENTS (tries); i++) {
+    gchar *code = g_strdup_printf ("def run(rows, values):\n        %s\n",
+        tries[i].code);
+    JsonObject *set = json_object_new ();
+    MLFlow *flow = flow_new (FLOW (SET ("in", "source", "'v': ['clip.mp4'], "
+                "'end': 'stop'") "," NODE ("m", "maker") "," NODE ("p",
+                "python") "," SET ("s", "save", "'file': 'py.jsonl'"),
+            "['in', 'm'], ['m', 'p'], ['p', 's']"));
+    JsonNode *n = json_node_new (JSON_NODE_OBJECT);
+    gint64 t = g_get_monotonic_time ();
+    gchar *said, *text, *json;
+    GError *err = NULL;
+
+    json_object_set_string_member (set, "code", code);
+    if (*tries[i].more)
+      json_object_set_string_member (set, "fail", "skip");
+    json_node_take_object (n, set);
+    json = json_to_string (n, FALSE);
+    ml_flow_set (flow, "p", json, &err);
+    g_assert_no_error (err);
+    said = run_to_end (flow, tries[i].why);
+    g_assert_cmpstr (said, ==, tries[i].said);
+    g_assert_cmpint (g_get_monotonic_time () - t, <, 10 * G_TIME_SPAN_SECOND);
+    text = read_tmp ("py.jsonl");
+    g_assert_cmpuint (count_lines (text), ==, tries[i].lines);
+    remove_tmp ("py.jsonl");
+    g_free (text);
+    g_free (said);
+    g_free (json);
+    g_free (code);
+    json_node_unref (n);
+  }
+}
+
 /* A file that is a video by name only. */
 static void
 test_broken (void)
@@ -1238,6 +1560,11 @@ main (int argc, char **argv)
     g_test_add_func ("/flow/part", test_part);
     g_test_add_func ("/flow/set", test_set);
     g_test_add_func ("/flow/pictures", test_pictures);
+    g_test_add_func ("/flow/save", test_save);
+    g_test_add_func ("/flow/save-loop", test_save_loop);
+    g_test_add_func ("/flow/save-nowhere", test_save_nowhere);
+    g_test_add_func ("/flow/send-off", test_send_off);
+    g_test_add_func ("/flow/python", test_python);
     g_test_add_func ("/flow/broken", test_broken);
     g_test_add_func ("/flow/cameras", test_cameras);
     g_test_add_func ("/flow/model-kind", test_model_kind);

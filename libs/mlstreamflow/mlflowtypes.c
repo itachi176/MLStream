@@ -161,10 +161,6 @@ static const MLFlowNodeInfo built_in[] = {
 
 /* To come, docs/FLOW_CONTRACT.md. */
 static const MLFlowNodeInfo planned[] = {
-  {"zone", "Zone", "Is it inside an area", .group = "Rule"},
-  {"line", "Line", "Does it cross a line", .group = "Rule"},
-  {"count", "Count", "Count things over time", .group = "Rule"},
-  {"best", "Best", "One result for each thing", .group = "Rule"},
   {"match", "Match", "Which things belong together", .group = "Rule"},
   {"measure", "Measure", "Size, distance, speed, time", .group = "Rule"},
   {"hold", "Hold", "Only when it lasts", .group = "Rule"},
@@ -172,10 +168,7 @@ static const MLFlowNodeInfo planned[] = {
   {"pose", "Pose", "Points of the body", .group = "Model"},
   {"ask", "Ask", "Ask a question about an image", .group = "Model"},
   {"edit", "Edit", "Blur or cover things", .group = "Image"},
-  {"python", "Python", "Your own code", .group = "Code"},
   {"request", "Request", "Ask another program", .group = "Code"},
-  {"save", "Save", "Write results to a file", .group = "Output"},
-  {"send", "Send", "Send results to an address", .group = "Output"},
   {"record", "Record", "Write a video", .group = "Output"},
   {"notify", "Notify", "Tell a person", .group = "Output"},
 };
@@ -272,7 +265,8 @@ add_type (JsonArray *a, const MLFlowNodeInfo *info, gboolean ready)
   json_object_set_array_member (o, "ports", list);
   list = json_array_new ();
   for (const MLFlowSetting *s = info->settings; s && s->key; s++)
-    json_array_add_object_element (list, setting_json (s));
+    if (!s->hidden)
+      json_array_add_object_element (list, setting_json (s));
   json_object_set_array_member (o, "settings", list);
   json_array_add_object_element (a, o);
 }

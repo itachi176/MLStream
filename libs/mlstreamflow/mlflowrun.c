@@ -35,7 +35,6 @@ struct _FlowRun {
   MLRunner *runner;
   GstPad *read_pad;
   gulong read_probe;
-  GstPad *inputs[ML_MAX_BATCH_SIZE];    /* of mlstreammux, by source */
   GPtrArray *clocks;
   GSource *test_timer;
 
@@ -198,27 +197,6 @@ rows_of (MLFrameMeta *f, guint64 marks, guint64 nodes, gboolean id)
   return a;
 }
 
-/* Seconds since the beginning of the source. Its timestamps may begin
- * anywhere. */
-static gdouble
-video_time (FlowRun *run, const MLFrameMeta *f)
-{
-  GstPad *pad = f->source_id < ML_MAX_BATCH_SIZE ?
-      run->inputs[f->source_id] : NULL;
-  GstEvent *event = pad ? gst_pad_get_sticky_event (pad, GST_EVENT_SEGMENT,
-      0) : NULL;
-  gint64 t = (gint64) f->pts;
-  const GstSegment *seg;
-
-  if (event) {
-    gst_event_parse_segment (event, &seg);
-    if (GST_CLOCK_TIME_IS_VALID (seg->time))
-      t += (gint64) seg->time - (gint64) seg->start;
-    gst_event_unref (event);
-  }
-  return (gdouble) ((t + 500000) / 1000000) / 1e3;
-}
-
 static void
 report_node (FlowRun *run, gint index, MLFrameMeta *f)
 {
@@ -239,8 +217,9 @@ report_node (FlowRun *run, gint index, MLFrameMeta *f)
   json_object_set_string_member (o, "node", n->id);
   json_object_set_int_member (o, "source", f->source_id);
   json_object_set_int_member (o, "image", f->frame_num);
-  if (GST_CLOCK_TIME_IS_VALID (f->pts))
-    json_object_set_double_member (o, "video_time", video_time (run, f));
+  if (GST_CLOCK_TIME_IS_VALID (ml_frame_meta_get_video_time (f)))
+    json_object_set_double_member (o, "video_time", ml_flow_seconds
+        (ml_frame_meta_get_video_time (f)));
   if (n->is_model)
     json_object_set_boolean_member (o, "ran", ml_frame_meta_has_ran (f,
             ML_PORT_MASK (n->port)));
@@ -597,16 +576,6 @@ open_pipeline (FlowRun *run)
   run->read_probe = gst_pad_add_probe (run->read_pad,
       GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
       GST_PAD_PROBE_TYPE_EVENT_FLUSH, on_read, run, NULL);
-  e = gst_bin_get_by_name (GST_BIN (run->pipeline),
-      ((FlowElement *) g_ptr_array_index (run->plan->chain, 0))->name);
-  for (guint i = 0; i < run->plan->sources->len; i++) {
-    guint id = ((FlowElement *) g_ptr_array_index (run->plan->sources,
-            i))->source;
-    gchar *pad = g_strdup_printf ("sink_%u", id);
-    run->inputs[id] = gst_element_get_static_pad (e, pad);
-    g_free (pad);
-  }
-  gst_object_unref (e);
   add_clocks (run, run->plan->chain);
   add_clocks (run, run->plan->show);
   if (run->flow->show == ML_FLOW_SHOW_PICTURES) {
@@ -634,8 +603,6 @@ close_pipeline (FlowRun *run)
     gst_pad_remove_probe (run->read_pad, run->read_probe);
     gst_object_unref (run->read_pad);
   }
-  for (guint i = 0; i < ML_MAX_BATCH_SIZE; i++)
-    gst_clear_object (&run->inputs[i]);
   g_ptr_array_set_size (run->clocks, 0);
   g_mutex_lock (&run->lock);
   run->runner = NULL;
