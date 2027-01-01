@@ -205,6 +205,9 @@ typedef struct {
   guint64 out;                  /* marks of what goes out */
   gboolean has_id;              /* a Track is before it, or it is one */
   gboolean is_model;
+  gboolean cuts;                /* Crop: of each thing, with room around it */
+  gdouble pad;                  /* part of its size */
+  MLFlowPlaces *area;           /* or this; NULL: each thing */
 } FlowPlanNode;
 
 typedef struct {

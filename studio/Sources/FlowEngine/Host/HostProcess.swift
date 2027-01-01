@@ -70,6 +70,11 @@ actor HostProcess {
     }
   }
 
+  /// It has said nothing for too long.
+  func giveUp() { end(.silent) }
+
+  var processNumber: Int32 { process.processIdentifier }
+
   private func take(_ line: JSONObject) {
     switch line["is"]?.stringValue {
     case "hello":

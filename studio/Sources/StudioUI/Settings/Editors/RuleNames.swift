@@ -86,7 +86,7 @@ struct RuleNames {
     return rule(empty, with: groups.first?.choices.first?.id ?? "name")
   }
 
-  static func signs(isNumber: Bool, now: String?) -> [Choice] {
+  nonisolated static func signs(isNumber: Bool, now: String?) -> [Choice] {
     let signs =
       isNumber
       ? [

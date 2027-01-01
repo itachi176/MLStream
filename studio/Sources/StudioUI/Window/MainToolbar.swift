@@ -16,12 +16,10 @@ struct MainToolbar: ToolbarContent {
         }
         .pickerStyle(.segmented)
         .labelsHidden()
-        Button("Test", systemImage: "play.fill") {}
-          .labelStyle(.titleAndIcon)
-          .buttonStyle(MainButtonStyle())
+        .disabled(true)
+        .help("Preview comes in a later version")
+        if let document = workspace.current { TestButton(document: document).id(document.id) }
       }
-      .disabled(true)
-      .help("Test and Preview come in a later version")
       .padding(.trailing, 4)
     }
     .sharedBackgroundVisibility(.hidden)

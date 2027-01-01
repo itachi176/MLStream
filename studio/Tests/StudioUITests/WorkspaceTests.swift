@@ -26,6 +26,10 @@ struct FakeEngine: Engine {
   func still(of video: Video, at second: Double) async throws(StillProblem) -> Still {
     throw .host(.missing("fake"))
   }
+  func test(
+    _ flow: Flow, folder: URL, part: TestPart,
+    progress: @escaping @MainActor @Sendable (Int) -> Void
+  ) async -> TestResult { TestResult(problem: .missing("fake")) }
 }
 
 @MainActor @Suite struct WorkspaceTests {
@@ -39,7 +43,9 @@ struct FakeEngine: Engine {
   }
 
   private func workspace() throws -> Workspace {
-    Workspace(catalog: try FakeEngine().catalog(), engine: FakeEngine(), drafts: drafts)
+    Workspace(
+      catalog: try FakeEngine().catalog(), engine: FakeEngine(), drafts: drafts,
+      trusted: TrustedCode())
   }
 
   private func write(_ text: String, _ name: String) throws -> URL {

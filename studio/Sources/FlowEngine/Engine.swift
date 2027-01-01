@@ -11,6 +11,41 @@ public protocol Engine: Sendable {
   func look(at flow: Flow, folder: URL) async -> FlowReport
   /// One picture of a video or camera, at about this second of a video.
   func still(of video: Video, at second: Double) async throws(StillProblem) -> Still
+  /// Runs a flow without errors on a piece of one video and writes down what
+  /// goes into and out of each node. Nothing is saved or sent. `progress`: how
+  /// many images so far. When the task is cancelled, what is there by then.
+  func test(
+    _ flow: Flow, folder: URL, part: TestPart,
+    progress: @escaping @MainActor @Sendable (Int) -> Void
+  ) async -> TestResult
+}
+
+extension Engine {
+  /// The flow up to the nodes that have errors, for a test of one video. nil:
+  /// nothing of it can run. `problem` is the first error.
+  public func partThatWorks(of flow: Flow, folder: URL, source: Int) async -> (
+    part: Flow?, problem: Issue?
+  ) {
+    var part = flow
+    var first: Issue?
+    while true {
+      let errors = await look(at: part, folder: folder).issues.filter {
+        // another video may be missing
+        !$0.isWarning && ($0.source == nil || $0.source == source)
+      }
+      guard let error = errors.first else { return (part.nodes.isEmpty ? nil : part, first) }
+      if first == nil {
+        let order = flow.inOrder
+        let place = { (issue: Issue) in issue.node.flatMap(order.firstIndex) ?? 0 }
+        first = errors.min { place($0) < place($1) } ?? error
+      }
+      let wrong = Set(errors.compactMap(\.node))
+      let left = part.without(wrong)
+      // an error about the whole flow
+      guard left.nodes.count < part.nodes.count else { return (nil, first) }
+      part = left
+    }
+  }
 }
 
 public struct FlowReport: Sendable, Equatable {

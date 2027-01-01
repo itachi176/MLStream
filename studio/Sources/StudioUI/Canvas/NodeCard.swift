@@ -13,12 +13,15 @@ struct NodeCard: View {
   let state: State
   var isOff = false
   var isSelected = false
+  /// The shown image of a test did not come here.
+  var isPassedBy = false
   var zoom: CGFloat = 1
 
   var body: some View {
     HStack(spacing: 10 * zoom) {
       NodeTile(look: NodeLook.of(type), size: 36 * zoom)
-        .saturation(isOff ? 0 : 1)
+        .saturation(isOff || isPassedBy ? 0 : 1)
+        .opacity(isPassedBy ? 0.6 : 1)
       VStack(alignment: .leading, spacing: 1 * zoom) {
         Text(title)
           .font(.system(size: 13 * zoom, weight: .semibold))
@@ -48,7 +51,7 @@ struct NodeCard: View {
   private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 13 * zoom) }
 
   @ViewBuilder private var mark: some View {
-    if !isOff {
+    if !isOff, !(isPassedBy && state == .fine) {
       switch state {
       case .fine: Image(systemName: "checkmark").foregroundStyle(Look.green)
       case .warning: Image(systemName: "exclamationmark.triangle").foregroundStyle(Look.orange)

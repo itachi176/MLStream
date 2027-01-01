@@ -259,6 +259,50 @@ rows_of (MLFrameMeta *f, guint64 marks, guint64 nodes, gboolean id)
 }
 
 static void
+add_cut (JsonArray *all, const MLFrameMeta *f, gdouble x0, gdouble y0,
+    gdouble x1, gdouble y1)
+{
+  JsonArray *a = json_array_new ();
+
+  x0 = CLAMP (x0, 0, f->source_width);
+  y0 = CLAMP (y0, 0, f->source_height);
+  x1 = CLAMP (x1, 0, f->source_width);
+  y1 = CLAMP (y1, 0, f->source_height);
+  json_array_add_int_element (a, llround (x0));
+  json_array_add_int_element (a, llround (y0));
+  json_array_add_int_element (a, llround (x1 - x0));
+  json_array_add_int_element (a, llround (y1 - y0));
+  json_array_add_array_element (all, a);
+}
+
+/* Where the next model looks: in the order of the rows, or one area. */
+static JsonArray *
+cuts_of (const FlowPlanNode *n, MLFrameMeta *f)
+{
+  JsonArray *all = json_array_new ();
+  gdouble w = f->source_width, h = f->source_height;
+
+  if (n->area) {
+    guint count;
+    const MLFlowPoint *p = ml_flow_places_get (n->area, f->source_id, &count);
+    if (p)
+      add_cut (all, f, MIN (p[0].x, p[1].x) * w, MIN (p[0].y, p[1].y) * h,
+          MAX (p[0].x, p[1].x) * w, MAX (p[0].y, p[1].y) * h);
+    return all;
+  }
+  for (guint i = 0; i < ml_frame_meta_get_num_objects (f); i++) {
+    MLObjectMeta *o = ml_frame_meta_get_object (f, i);
+    MLRect r = ml_flow_rect_to_source (f, &o->rect);
+    gdouble px = r.width * n->pad, py = r.height * n->pad;
+
+    if (ml_object_meta_has_mark (o, n->in))
+      add_cut (all, f, r.left - px, r.top - py, r.left + r.width + px,
+          r.top + r.height + py);
+  }
+  return all;
+}
+
+static void
 report_node (FlowRun *run, gint index, MLFrameMeta *f)
 {
   const FlowPlanNode *n = plan_node (run, index);
@@ -293,6 +337,8 @@ report_node (FlowRun *run, gint index, MLFrameMeta *f)
       rows_of (f, n->in, before, id_before));
   json_object_set_array_member (o, "out", n->out ? rows_of (f, n->out, after,
           n->has_id) : json_array_new ());
+  if (n->cuts)
+    json_object_set_array_member (o, "cut", cuts_of (n, f));
   text = ml_flow_json_object_text (o);
   run->flow->cb.rows (n->id, text, run->flow->cb_data);
   g_free (text);

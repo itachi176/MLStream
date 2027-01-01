@@ -75,16 +75,19 @@ struct AddButtonStyle: ButtonStyle {
 
 /// Black: the one thing to do next.
 struct MainButtonStyle: ButtonStyle {
+  var width: CGFloat?
+  var corners = RectangleCornerRadii(
+    topLeading: 8, bottomLeading: 8, bottomTrailing: 8, topTrailing: 8)
   @Environment(\.isEnabled) private var isEnabled
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(.system(size: 13, weight: .semibold))
       .foregroundStyle(.white)
-      .padding(.horizontal, 16)
-      .frame(height: 30)
+      .padding(.horizontal, width == nil ? 16 : 0)
+      .frame(width: width, height: 30)
       .background(
         Look.ink.opacity(!isEnabled ? 0.3 : configuration.isPressed ? 0.8 : 1),
-        in: .rect(cornerRadius: 8))
+        in: .rect(cornerRadii: corners))
   }
 }

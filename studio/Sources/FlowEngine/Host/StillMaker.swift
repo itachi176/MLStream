@@ -83,8 +83,12 @@ actor StillMaker {
       guard event["is"]?.stringValue == "issue", let run = event["run"]?.doubleValue,
         let issue = Issue(event)
       else { return }
-      // the first one says why; a camera that does not answer is a warning
-      inbox.issues.withLock { if $0[Int(run)]?.isWarning ?? true { $0[Int(run)] = issue } }
+      // the first one says why, also when it is a warning: a camera that does
+      // not answer. Only an error is more.
+      inbox.issues.withLock {
+        if let old = $0[Int(run)], !old.isWarning || issue.isWarning { return }
+        $0[Int(run)] = issue
+      }
     }
     let new = Host(process: process, receiver: receiver, inbox: inbox)
     host = new

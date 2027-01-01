@@ -23,7 +23,8 @@ final class Stage {
     let engine = LiveEngine()
     let catalog = try await engine.catalog()
     let folder = URL.temporaryDirectory.appending(path: "studio-\(UUID().uuidString)")
-    workspace = Workspace(catalog: catalog, engine: engine, drafts: Drafts(folder: folder))
+    workspace = Workspace(
+      catalog: catalog, engine: engine, drafts: Drafts(folder: folder), trusted: TrustedCode())
     if let file { workspace.open(file) }
     window = TestWindow(
       contentRect: CGRect(origin: .zero, size: size),
@@ -62,6 +63,11 @@ final class Stage {
       windowNumber: window.windowNumber, context: nil, eventNumber: number, clickCount: 1,
       pressure: type == .leftMouseUp ? 0 : 1)!
     window.sendEvent(event)
+  }
+
+  /// A place in a picture of the window, as one of the canvas.
+  func inWindow(_ point: CGPoint) -> CGPoint {
+    CGPoint(x: point.x, y: point.y - window.contentView!.safeAreaInsets.top)
   }
 
   func click(_ point: CGPoint, _ flags: NSEvent.ModifierFlags = []) async throws {

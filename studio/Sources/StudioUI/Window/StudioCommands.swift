@@ -42,6 +42,24 @@ public struct StudioCommands: Commands {
         Text("Choose a node first")
       }
     }
+    CommandMenu("Test") {
+      Button("Test") { document?.startTest() }
+        .keyboardShortcut("r")
+        .disabled(document?.canTest != true)
+      Button("Stop") { document?.stopTest() }
+        .keyboardShortcut(".")
+        .disabled(document?.test.isRunning != true)
+      Divider()
+      Button("Next Image") { document?.test.step(1) }
+        .keyboardShortcut(.rightArrow, modifiers: .command)
+        .disabled(document?.test.images.isEmpty != false)
+      Button("Previous Image") { document?.test.step(-1) }
+        .keyboardShortcut(.leftArrow, modifiers: .command)
+        .disabled(document?.test.images.isEmpty != false)
+      Divider()
+      Button("Close Results") { document?.closeTest() }
+        .disabled(document?.test.isShown != true)
+    }
     CommandGroup(before: .toolbar) {
       Button("Show All") {
         if let document { document.canvas.showAll(document.flow, panelIsOpen: document.isPanelOpen) }

@@ -13,8 +13,20 @@ public actor LiveEngine: Engine {
   public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
   private let stills = StillMaker()
+  let tests: TestRunner
 
-  public init() {}
+  /// `room`: bytes of pictures that a test may keep.
+  public init(room: Int = 400_000_000) { tests = TestRunner(room: room) }
+
+  public nonisolated func test(
+    _ flow: Flow, folder: URL, part: TestPart,
+    progress: @escaping @MainActor @Sendable (Int) -> Void
+  ) async -> TestResult {
+    await tests.test(flow, folder: folder, part: part, progress: progress)
+  }
+
+  /// Of the host that runs tests, if there is one.
+  public var processNumber: pid_t? { get async { await tests.processNumber } }
 
   public nonisolated func still(of video: Video, at second: Double) async throws(StillProblem)
     -> Still

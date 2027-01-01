@@ -5,7 +5,11 @@ import FlowModel
 /// The button next to an issue.
 extension FlowDocument {
   /// nil: there is nothing that a click can do here.
-  func label(of fix: Fix) -> String? {
+  func label(of fix: Fix, for issue: Issue) -> String? {
+    if let part = part(of: fix, issue) {
+      let say = { (v: Double) in v.short }
+      return "Test \(say(part.from)) to \(say(part.to)) s"
+    }
     let name = { (type: String) in self.catalog[type]?.title ?? type }
     return switch fix {
     case .value(_, let value, let say):
@@ -18,12 +22,26 @@ extension FlowDocument {
     case .show: "Show me"
     case .chooseFile: "Choose a file"
     case .makeFolder: "Make this folder"
-    case .password, .again, .guide: nil
+    case .again: "Try again"
+    case .password, .guide: nil
     }
   }
 
+  /// The piece of the video is not a setting of a node.
+  private func part(of fix: Fix, _ issue: Issue) -> TestPart? {
+    guard issue.code == "test-range", case .value(_, let value, _) = fix,
+      let ends = value?.arrayValue?.compactMap(\.doubleValue), ends.count == 2, ends[1] > ends[0]
+    else { return nil }
+    return TestPart(source: test.part.source, from: ends[0], seconds: ends[1] - ends[0])
+  }
+
   func apply(_ fix: Fix, of issue: Issue) {
+    if let part = part(of: fix, issue) {
+      test.part = part
+      return startTest()
+    }
     switch fix {
+    case .again: startTest()
     case .show(let setting, _):
       if let node = issue.node { choose(node, setting: setting) }
     case .chooseFile(let setting, let old, _):
@@ -39,7 +57,7 @@ extension FlowDocument {
       look()
     default:
       var shown: String?
-      edit(label(of: fix) ?? "Repair") { shown = $0.apply(fix, to: issue.node, catalog: catalog) }
+      edit(label(of: fix, for: issue) ?? "Repair") { shown = $0.apply(fix, to: issue.node, catalog: catalog) }
       if let shown, flow[shown] != nil { choose(shown) }
     }
   }

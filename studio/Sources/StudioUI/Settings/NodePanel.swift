@@ -15,6 +15,7 @@ struct NodePanel: View {
         Text(type?.title ?? node.type).font(.system(size: 15, weight: .semibold))
         Text(type?.say ?? "").font(.system(size: 13)).foregroundStyle(Look.ink2)
         Spacer()
+        ResultFormat(test: document.test)
         IconButton(node.isOff ? "Turn on" : "Turn off", symbol: "power") {
           document.setOn(node.isOff, [node.id])
         }
@@ -26,12 +27,12 @@ struct NodePanel: View {
       .frame(height: 50)
       Divider()
       HStack(spacing: 0) {
-        NothingYet(name: "Input", detail: from)
+        ResultPane(document: document, node: node, side: .input)
         Divider()
         SettingsForm(document: document, node: node, type: type)
-          .frame(minWidth: 420, maxWidth: .infinity)
+          .frame(minWidth: 340, maxWidth: .infinity)
         Divider()
-        NothingYet(name: "Output", detail: "")
+        ResultPane(document: document, node: node, side: .output)
       }
     }
     .foregroundStyle(Look.ink)
@@ -39,34 +40,5 @@ struct NodePanel: View {
     .floating(corner: 16)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Settings of \(type?.title ?? node.type)")
-  }
-
-  private var from: String {
-    let names = document.flow.wires(into: node.id).map { document.title(of: $0.from.node) }
-    return names.isEmpty ? "" : "from " + names.joined(separator: ", ")
-  }
-}
-
-/// Input and Output are filled by Test.
-private struct NothingYet: View {
-  let name: String
-  let detail: String
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 8) {
-        Text(name).font(.system(size: 13, weight: .semibold))
-        Text(detail).font(.system(size: 13)).foregroundStyle(Look.ink2).lineLimit(1)
-      }
-      Text("Test will show images and results here.")
-        .font(.system(size: 12))
-        .foregroundStyle(Look.ink2)
-        .multilineTextAlignment(.center)
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Look.ground, in: .rect(cornerRadius: 10))
-    }
-    .padding(16)
-    .frame(minWidth: 180, maxWidth: .infinity)
   }
 }

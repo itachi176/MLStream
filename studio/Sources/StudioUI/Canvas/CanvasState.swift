@@ -14,6 +14,8 @@ final class CanvasState {
   @ObservationIgnored private var sharpening: Task<Void, Never>?
   @ObservationIgnored var size = CGSize.zero
   @ObservationIgnored private var hasBeenShown = false
+  /// The bar of a test is there.
+  @ObservationIgnored var hasBar = false
 
   /// Nodes under the pointer and how far they have come. Only they read
   /// `delta`, so only they are drawn again.
@@ -117,7 +119,8 @@ final class CanvasState {
   private func free(panelIsOpen: Bool) -> CGRect {
     CGRect(
       x: Self.paletteWidth, y: Self.headerHeight, width: size.width - Self.paletteWidth - 24,
-      height: size.height - Self.headerHeight - (panelIsOpen ? Self.panelHeight + 16 : 24))
+      height: size.height - Self.headerHeight - (panelIsOpen ? Self.panelHeight + 16 : 24)
+        - (hasBar ? TestBar.height + 10 : 0))
   }
 
   func showAll(_ flow: Flow, panelIsOpen: Bool, atLeast least: CGFloat = zooms.lowerBound) {

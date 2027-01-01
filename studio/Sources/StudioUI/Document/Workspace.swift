@@ -17,9 +17,14 @@ public final class Workspace {
   private let catalog: Catalog
   @ObservationIgnored private let engine: any Engine
   @ObservationIgnored private let drafts: Drafts
+  @ObservationIgnored private let trusted: TrustedCode
   @ObservationIgnored private var keeping: Task<Void, Never>?
 
-  public init(catalog: Catalog, engine: any Engine, drafts: Drafts = .standard) {
+  public init(
+    catalog: Catalog, engine: any Engine, drafts: Drafts = .standard,
+    trusted: TrustedCode = .standard
+  ) {
+    self.trusted = trusted
     self.catalog = catalog
     self.engine = engine
     self.drafts = drafts
@@ -36,17 +41,22 @@ public final class Workspace {
         if draft.flow == nil { return }
       }
     }
-    if let flow = draft.flow ?? file?.flow { show(FlowDocument(flow: flow, file: file, catalog: catalog, engine: engine)) }
+    if let flow = draft.flow ?? file?.flow { show(flow, file) }
   }
 
   // MARK: Tabs
 
   public func new() {
-    show(FlowDocument(flow: Flow(), catalog: catalog, engine: engine))
+    show(Flow(), nil)
   }
 
-  private func show(_ document: FlowDocument) {
+  private func show(_ flow: Flow, _ file: FlowFile?) {
+    let document = FlowDocument(
+      flow: flow, file: file, catalog: catalog, engine: engine, trusted: trusted)
     document.onChange = { [weak self] in self?.keep() }
+    document.onTest = { [weak self, weak document] in
+      self?.documents.filter { $0 !== document }.forEach { $0.test.forgetPictures() }
+    }
     documents.append(document)
     current = document
   }
@@ -67,7 +77,7 @@ public final class Workspace {
       return
     }
     let empty = documents.first { $0.file == nil && $0.flow.nodes.isEmpty }
-    show(FlowDocument(flow: file.flow, file: file, catalog: catalog, engine: engine))
+    show(file.flow, file)
     if let empty { remove(empty) }
     keep()
   }
@@ -84,6 +94,7 @@ public final class Workspace {
 
   public func remove(_ document: FlowDocument) {
     guard let i = documents.firstIndex(where: { $0 === document }) else { return }
+    document.closeTest()
     documents.remove(at: i)
     if documents.isEmpty { new() }
     if current === document { current = documents[min(i, documents.count - 1)] }
@@ -163,6 +174,7 @@ public final class Workspace {
 
   public func keepNow() {
     keeping?.cancel()
+    documents.forEach { $0.keepTrust() }
     let open = documents.filter { $0.file != nil || !$0.flow.nodes.isEmpty }
     do {
       try drafts.save(

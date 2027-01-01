@@ -69,6 +69,11 @@ check "rows of all nodes" \
 check "done" 'grep -qx done "$TMP/err"'
 run "$TMP/flow.json" --rows=any --test 0.5-1
 check "test of a part" '[[ $code == 0 && $(wc -l < "$TMP/out") -eq 15 ]]'
+flow stop ', {"id": "cut", "type": "crop", "set": {"of": "area",
+  "at": {"*": [[0.75, 0.5], [0.25, 0.1]]}}}' ', ["cam", "cut"]' \
+  > "$TMP/cut.json"
+run "$TMP/cut.json" --rows=cut --test 0-0.1
+check "where Crop cuts" 'grep -q "\"cut\":\[\[80,24,160,96\]\]" "$TMP/out"'
 run "$TMP/flow.json" --test 5-1
 check "bad range" '[[ $code == 2 ]]'
 run "$TMP/flow.json" --test 5-6

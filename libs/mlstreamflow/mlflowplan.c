@@ -77,6 +77,7 @@ typedef struct {
   guint *order;                 /* node indices along the chain */
   gboolean *before;             /* [a * n + b]: b is before a */
   GPtrArray *uris;
+  gint only;                    /* a test of this source; -1: all run */
   gchar *config_dir;
 } Plan;
 
@@ -384,6 +385,21 @@ add_source (Plan *p, Node *x, const gchar *key, const gchar *v,
     g_ptr_array_add (p->uris, uri);
 }
 
+/* What was said since there were `from` issues is about source i. Of one that
+ * does not run nothing is said: a test of the others works. */
+static void
+issues_of_source (Plan *p, guint from, guint i, gboolean failed)
+{
+  if (p->only >= 0 && i != (guint) p->only) {
+    g_ptr_array_set_size (p->issues, (gint) from);
+    p->failed = failed;
+    if (p->uris->len == i)      /* it keeps its number */
+      g_ptr_array_add (p->uris, g_strdup (""));
+  }
+  for (guint k = from; k < p->issues->len; k++)
+    ((MLFlowIssue *) g_ptr_array_index (p->issues, k))->source = (gint) i;
+}
+
 static void
 check_source (Plan *p, Node *x)
 {
@@ -410,11 +426,15 @@ check_source (Plan *p, Node *x)
   }
   for (guint i = 0; i < len; i++) {
     JsonNode *e = json_array_get_element (a, i);
+    guint said = p->issues->len;
+    gboolean failed = p->failed;
+
     if (is_text (e))
       add_source (p, x, key, json_node_get_string (e), camera);
     else
       BAD (x, key, "bad-setting", "number %u in the list: expected a text",
           i + 1);
+    issues_of_source (p, said, i, failed);
   }
 }
 
@@ -2060,6 +2080,12 @@ build (Plan *p, gint only)
 
     n.id = g_strdup (n.id);
     n.is_model = is_model (x);
+    if (x->type == T_CROP) {
+      n.cuts = TRUE;
+      n.pad = get_number (x, "pad") / 100;
+      if (is_pick (x, "of", "area"))
+        n.area = ml_flow_places_new (get (x, "at"), 2, 2, NULL);
+    }
     g_array_append_val (out->nodes, n);
     if (x->type == T_SOURCE) {
       out->chain_source = (gint) k;
@@ -2086,8 +2112,10 @@ build (Plan *p, gint only)
 void
 ml_flow_plan_free (FlowPlan *plan)
 {
-  for (guint i = 0; i < plan->nodes->len; i++)
+  for (guint i = 0; i < plan->nodes->len; i++) {
     g_free (g_array_index (plan->nodes, FlowPlanNode, i).id);
+    ml_flow_places_unref (g_array_index (plan->nodes, FlowPlanNode, i).area);
+  }
   g_array_unref (plan->nodes);
   g_ptr_array_unref (plan->sources);
   g_ptr_array_unref (plan->chain);
@@ -2221,7 +2249,9 @@ FlowPlan *
 ml_flow_plan (MLFlow *flow, gint only_source, GPtrArray *issues,
     JsonObject *about)
 {
-  Plan p = { .flow = flow, .issues = issues, .n = flow->nodes->len };
+  Plan p = { .flow = flow, .issues = issues, .n = flow->nodes->len,
+    .only = only_source
+  };
   FlowPlan *out = NULL;
 
   p.nodes = g_new0 (Node, p.n + 1);

@@ -101,7 +101,11 @@ typedef struct {
    *   {"node": "track", "source": 0, "image": 12, "video_time": 0.4,
    *    "values": {...}, "in": [{"name": "car", "box": [x, y, w, h], ...}],
    *    "out": [...]}
-   * Boxes are in pixels of the source. */
+   * Boxes are in pixels of the source. Also "port" (the way out that the
+   * image took, for a node with two), "ran" (false: a model skipped this
+   * image) and "cut" (of Crop: [[x, y, w, h], ...], where the next model
+   * looks: one for each of "in", or one area). Results that come after the
+   * last image are in a second one for that image. */
   void (*rows) (const gchar *node, const gchar *json, gpointer data);
   /* What Show shows. Retain it to keep it. */
   void (*picture) (CVPixelBufferRef picture, gpointer data);

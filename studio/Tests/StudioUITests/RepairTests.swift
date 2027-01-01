@@ -17,7 +17,7 @@ extension WindowTests {
       try await stage.rest()
       var clicks = 0
       while let issue = document.report.issues.first(where: { $0.fix?.changesFlow == true }) {
-        #expect(document.label(of: issue.fix!) != nil)
+        #expect(document.label(of: issue.fix!, for: issue) != nil)
         let before = document.flow
         document.apply(issue.fix!, of: issue)
         await document.settle()

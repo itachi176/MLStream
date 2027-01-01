@@ -30,9 +30,11 @@ private struct NodeView: View {
     let type = document.catalog[node.type]
     let zoom = canvas.sharpZoom
 
+    let isPassedBy = !document.test.isOld && document.test.isPassedBy(node.id)
     NodeCard(
-      type: type, title: type?.title ?? node.type, line: type?.summary(of: node) ?? "Unknown node",
-      state: state, isOff: node.isOff, isSelected: isSelected, zoom: zoom
+      type: type, title: type?.title ?? node.type,
+      line: isPassedBy ? "Not this time" : type?.summary(of: node) ?? "Unknown node",
+      state: state, isOff: node.isOff, isSelected: isSelected, isPassedBy: isPassedBy, zoom: zoom
     )
     .contentShape(.rect)
     .gesture(press)
@@ -83,7 +85,9 @@ private struct NodeView: View {
       .onChanged { value in
         let canvas = document.canvas
         if canvas.moving.isEmpty {
-          guard value.translation == .zero || hypot(value.translation.width, value.translation.height) > 3
+          guard
+            value.translation == .zero
+              || hypot(value.translation.width, value.translation.height) > 3
           else { return }
           if value.translation == .zero { return pressed() }
         }

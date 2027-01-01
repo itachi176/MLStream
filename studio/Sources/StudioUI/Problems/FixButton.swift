@@ -6,7 +6,7 @@ struct FixButton: View {
   let issue: Issue
 
   var body: some View {
-    if let fix = issue.fix, let label = document.label(of: fix) {
+    if let fix = issue.fix, let label = document.label(of: fix, for: issue) {
       Button(label) { document.apply(fix, of: issue) }
         .buttonStyle(SmallButtonStyle())
         .accessibilityIdentifier("fix.\(issue.code)")

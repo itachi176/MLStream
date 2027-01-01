@@ -56,6 +56,7 @@ struct OutputDot: View {
 
   var body: some View {
     let isBig = isSelected || isHovered
+    let count = document.count(at: end)
     let size = (isBig ? 20 : InputDot.size) * zoom
     Circle()
       .fill(isBig ? Look.ink : Look.panel)
@@ -70,12 +71,18 @@ struct OutputDot: View {
       .frame(width: size, height: size)
       .frame(width: Self.target * zoom, height: Self.target * zoom)
       .overlay(alignment: .leading) {
-        if let port = end.port {
-          Text(port)
-            .font(.system(size: 11 * zoom, weight: .medium))
+        if let text = count?.text ?? end.port {
+          let isUp = end.port == nil || end.port == document.firstPort(of: end.node)
+          Text(text)
+            .font(
+              .system(
+                size: 11 * zoom, weight: count.map { !$0.isEmpty } ?? true ? .medium : .regular)
+            )
             .foregroundStyle(Look.ink2)
+            .opacity(document.test.isOld && end.port == nil ? 0.45 : 1)
             .fixedSize()
-            .offset(x: 26 * zoom, y: port == document.firstPort(of: end.node) ? -9 * zoom : 9 * zoom)
+            .offset(
+              x: (isBig || end.port != nil ? 25 : 18) * zoom, y: isUp ? -10 * zoom : 10 * zoom)
         }
       }
       .contentShape(.circle)

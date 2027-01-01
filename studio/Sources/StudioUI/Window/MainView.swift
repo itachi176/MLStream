@@ -52,6 +52,7 @@ struct DocumentView: View {
                 if !Task.isCancelled { document.note = nil }
               }
           }
+          if document.test.isShown { TestBar(document: document) }
           if document.isPanelOpen, let node = document.selected {
             NodePanel(document: document, node: node)
           }
@@ -61,5 +62,6 @@ struct DocumentView: View {
       .overlay(alignment: .topLeading) { PickerLayer(document: document) }
       .coordinateSpace(.named(FlowCanvas.space))
       .background(Look.ground)
+      .modifier(CodeQuestion(document: document))
   }
 }

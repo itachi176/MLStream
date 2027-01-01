@@ -119,6 +119,7 @@ extension FlowDocument {
   /// changed in a long one; another part is another step to undo.
   public func set(_ setting: Setting, of id: String, to value: JSONValue, part: String? = nil) {
     let new = value == setting.standard ? nil : value
+    if let node = flow[id] { trustTyping(value, over: setting.value(in: node), setting) }
     let key = "\(id).\(setting.key)" + (part.map { ".\($0)" } ?? "")
     edit("Change \(setting.label)", key: key) { $0.set(setting.key, of: id, to: new) }
   }

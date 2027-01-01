@@ -8,7 +8,8 @@ import Observation
 public final class FlowDocument: Identifiable {
   public nonisolated let id = UUID()
   public let catalog: Catalog
-  @ObservationIgnored private let engine: any Engine
+  @ObservationIgnored let engine: any Engine
+  @ObservationIgnored let trusted: TrustedCode
 
   public private(set) var flow: Flow
   /// nil: never saved
@@ -36,11 +37,19 @@ public final class FlowDocument: Identifiable {
   /// Pictures of the videos and cameras.
   let stills: Stills
 
+  let test = TestRun()
+
   let canvas = CanvasState()
   @ObservationIgnored private var check: Task<Void, Never>?
   @ObservationIgnored var onChange: () -> Void = {}
+  /// A test begins: its pictures need room.
+  @ObservationIgnored var onTest: () -> Void = {}
 
-  public init(flow: Flow, file: FlowFile? = nil, catalog: Catalog, engine: any Engine) {
+  public init(
+    flow: Flow, file: FlowFile? = nil, catalog: Catalog, engine: any Engine,
+    trusted: TrustedCode = TrustedCode()
+  ) {
+    self.trusted = trusted
     self.flow = flow
     self.file = file
     self.catalog = catalog
@@ -103,6 +112,7 @@ public final class FlowDocument: Identifiable {
     let ids = Set(flow.nodes.map(\.id))
     if !selection.isSubset(of: ids) { selection.formIntersection(ids) }
     if let wire = selectedWire, !flow.wires.contains(wire) { selectedWire = nil }
+    if let tested = test.tested { test.isOld = !flow.worksLike(tested) }
     look()
     onChange()
   }
@@ -124,5 +134,8 @@ public final class FlowDocument: Identifiable {
   /// For tests: wait for the engine.
   public func settle() async { await check?.value }
 
-  public func issues(of id: String) -> [Issue] { report.issues.filter { $0.node == id } }
+  /// Also what the last test ran into, until the flow is changed.
+  public var issues: [Issue] { test.isOld ? report.issues : report.issues + test.issues }
+
+  public func issues(of id: String) -> [Issue] { issues.filter { $0.node == id } }
 }

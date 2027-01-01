@@ -25,6 +25,8 @@ struct WiresView: View {
         wires.strong.addPath(path)
       } else if off.contains(wire.from.node) || off.contains(wire.to) {
         wires.off.addPath(path)
+      } else if document.isTaken(wire) == true {
+        wires.taken.addPath(path)
       } else {
         wires.plain.addPath(path)
       }
@@ -47,6 +49,8 @@ private struct WireLayers: NSViewRepresentable {
     var width: CGFloat
     var plain = Path()
     var off = Path()
+    /// The shown image of a test went here.
+    var taken = Path()
     var strong = Path()
     var pending = Path()
     var isRefused = false
@@ -61,18 +65,20 @@ private struct WireLayers: NSViewRepresentable {
   final class LayersView: NSView {
     private let plain = CAShapeLayer()
     private let off = CAShapeLayer()
+    private let taken = CAShapeLayer()
     private let strong = CAShapeLayer()
     private let pending = CAShapeLayer()
 
     override init(frame: NSRect) {
       super.init(frame: frame)
       wantsLayer = true
-      for shape in [off, plain, strong, pending] {
+      for shape in [off, plain, taken, strong, pending] {
         shape.fillColor = nil
         layer?.addSublayer(shape)
       }
       plain.strokeColor = NSColor(Look.wire).cgColor
       off.strokeColor = NSColor(Look.wire.opacity(0.5)).cgColor
+      taken.strokeColor = NSColor(Look.ink.opacity(0.75)).cgColor
       strong.strokeColor = NSColor(Look.ink).cgColor
     }
 
@@ -82,7 +88,9 @@ private struct WireLayers: NSViewRepresentable {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func viewDidChangeBackingProperties() {
-      for shape in [off, plain, strong, pending] { shape.contentsScale = window?.backingScaleFactor ?? 2 }
+      for shape in [off, plain, taken, strong, pending] {
+        shape.contentsScale = window?.backingScaleFactor ?? 2
+      }
     }
 
     func show(_ wires: Wires) {
@@ -92,6 +100,8 @@ private struct WireLayers: NSViewRepresentable {
       plain.lineWidth = wires.width
       off.path = wires.off.cgPath
       off.lineWidth = wires.width
+      taken.path = wires.taken.cgPath
+      taken.lineWidth = wires.width
       strong.path = wires.strong.cgPath
       strong.lineWidth = wires.width * 1.7
       pending.path = wires.pending.cgPath

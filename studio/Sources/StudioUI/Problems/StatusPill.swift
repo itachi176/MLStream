@@ -7,7 +7,7 @@ struct StatusPill: View {
   @State private var isOpen = false
 
   var body: some View {
-    let issues = document.report.issues
+    let issues = document.issues
     let wrong = issues.filter { !$0.isWarning }.count
     Button {
       if let first = issues.first { document.go(to: first) }
@@ -18,7 +18,7 @@ struct StatusPill: View {
           Text("Add a Source to begin")
         } else if issues.isEmpty {
           Image(systemName: "checkmark").foregroundStyle(Look.green)
-          Text("Ready")
+          Text("Ready to test")
         } else {
           IssueMark(isWarning: wrong == 0)
           Text(
@@ -42,11 +42,11 @@ struct ProblemList: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
-        ForEach(Array(document.report.issues.enumerated()), id: \.offset) { _, issue in
+        ForEach(Array(document.issues.enumerated()), id: \.offset) { _, issue in
           ProblemRow(document: document, issue: issue)
           Divider()
         }
-        if document.report.issues.isEmpty {
+        if document.issues.isEmpty {
           Label("Nothing to fix", systemImage: "checkmark").padding(16)
         }
       }

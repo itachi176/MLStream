@@ -15,7 +15,7 @@ extension FlowDocument {
     flow.nodes.filter { $0.id != id && flow.leads(from: $0.id, to: id) }.flatMap(videos(of:))
   }
 
-  private func videos(of node: Node) -> [SourceVideo] {
+  func videos(of node: Node) -> [SourceVideo] {
     guard let type = catalog[node.type] else { return [] }
     for setting in type.settings where type.uses(setting, in: node) {
       let value = setting.value(in: node)

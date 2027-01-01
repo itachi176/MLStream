@@ -14,6 +14,24 @@ extension Flow {
     return false
   }
 
+  /// What is left without these nodes and all that comes after them.
+  public func without(_ ids: Set<String>) -> Flow {
+    var gone: Set<String> = []
+    for node in nodes where ids.contains(where: { leads(from: $0, to: node.id) }) {
+      gone.insert(node.id)
+    }
+    var left = self
+    left.nodes.removeAll { gone.contains($0.id) }
+    left.wires.removeAll { gone.contains($0.from.node) || gone.contains($0.to) }
+    for id in gone { left.places[id] = nil }
+    return left
+  }
+
+  /// Gives the same results: names and places on the canvas do not matter.
+  public func worksLike(_ other: Flow) -> Bool {
+    wires == other.wires && nodes == other.nodes
+  }
+
   /// A wire that would close a circle can never run.
   public func makesCircle(_ wire: Wire) -> Bool { leads(from: wire.to, to: wire.from.node) }
 

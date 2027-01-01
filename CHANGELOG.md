@@ -11,8 +11,12 @@ before 1.0 the API and ABI may change between minor versions.
   connect nodes, undo everything, and see at once what is wrong, with a button
   that repairs it. Every setting has a field of its own: lines and areas are drawn
   on a picture of the video, tests and names are chosen from what a node really
-  gets, and a new name can be changed in all nodes that use it. Test and Preview
-  come later
+  gets, and a new name can be changed in all nodes that use it. `Test` runs some
+  seconds of a video and shows the input and output of every node as image, table
+  or JSON; when nothing comes out of a node it says why. Preview comes later
+- Tests of flows: `cut` in the rows of Crop, the pieces that the next model gets.
+  Issues about a video say which one (`source`), and a video that is missing no
+  longer stops a test of another one
 - `mlstream-flow flow.json`: checks and runs a flow, nodes wired together in a
   JSON file (`configs/flow_plates.json`). It says what is wrong with a flow
   before it runs, prints what goes into and comes out of every node

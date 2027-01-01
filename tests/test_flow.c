@@ -700,7 +700,9 @@ test_fix (gconstpointer data)
   g_assert_cmpuint (issues->len, >, 0);
   first = g_ptr_array_index (issues, 0);
   g_test_message ("%s: %s, %s", first->code, first->text, first->fix);
-  g_assert_cmpint (first->source, ==, -1);
+  /* which video it is about, if it is about one */
+  g_assert_cmpint (first->source, ==,
+      g_str_equal (first->code, "file-missing") ? 0 : -1);
   g_assert_nonnull (first->fix);
   is = json_from_string (first->fix, NULL);
   g_assert_nonnull (is);
@@ -1392,6 +1394,42 @@ test_part (void)
   g_assert_false (ml_flow_test (flow, 0, 2, 1, &err));
   g_assert_nonnull (err);
   g_clear_error (&err);
+  ml_flow_free (flow);
+  log_clear (&log);
+}
+
+/* A video that is not there does not stop a test of another one. */
+static void
+test_part_of_two (void)
+{
+  MLFlow *flow = flow_new (FLOW (SET ("in", "source",
+              "'v': ['gone.mp4', 'clip.mp4'], 'size': '720p'") ","
+          NODE ("m", "maker") "," NODE ("out", "show"),
+          "['in', 'm'], ['m', 'out']"));
+  GPtrArray *issues = ml_flow_check (flow);
+  const MLFlowIssue *issue = g_ptr_array_index (issues, 0);
+  GError *err = NULL;
+  Log log;
+
+  g_assert_cmpuint (issues->len, ==, 1);
+  g_assert_cmpstr (issue->code, ==, "file-missing");
+  g_assert_cmpint (issue->source, ==, 0);
+  g_ptr_array_unref (issues);
+
+  log_init (&log, flow);
+  ml_flow_watch (flow, "m");
+  g_assert_false (ml_flow_test (flow, 0, 0, 1, &err));
+  g_assert_nonnull (err);
+  g_clear_error (&err);
+  g_assert_cmpstr (log.issues->str, ==, "in:file-missing");
+  g_string_truncate (log.issues, 0);
+  g_assert_true (ml_flow_test (flow, 1, 0, 1, &err));
+  g_assert_no_error (err);
+  wait_for (&log, 0);
+  g_assert_cmpuint (log.rows->len, ==, 30);
+  g_assert_cmpint (json_object_get_int_member (row (&log, 0), "source"), ==,
+      1);
+  g_assert_cmpstr (log.issues->str, ==, "");
   ml_flow_free (flow);
   log_clear (&log);
 }
@@ -2169,6 +2207,7 @@ main (int argc, char **argv)
     g_test_add_func ("/flow/run", test_run);
     g_test_add_func ("/flow/loop", test_loop);
     g_test_add_func ("/flow/part", test_part);
+    g_test_add_func ("/flow/part-of-two", test_part_of_two);
     g_test_add_func ("/flow/set", test_set);
     g_test_add_func ("/flow/pictures", test_pictures);
     g_test_add_func ("/flow/save", test_save);
