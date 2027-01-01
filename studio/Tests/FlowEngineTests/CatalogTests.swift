@@ -20,6 +20,15 @@ import Testing
     }
   }
 
+  /// Every guide that an issue can lead to, with the command of that issue.
+  @Test func guides() async throws {
+    let catalog = try await LiveEngine().catalog()
+    #expect(Set(catalog.guides.keys) == ["models", "python", "gstreamer", "app"])
+    let guide = try #require(catalog.guides["models"]).with("/a/export.sh")
+    #expect(guide.steps.compactMap(\.run) == ["brew install uv", "/a/export.sh"])
+    #expect(!guide.title.isEmpty && !guide.say.isEmpty)
+  }
+
   @Test func settingsThatDependOnOthers() async throws {
     let source = try #require(try await LiveEngine().catalog()["source"])
     let url = try #require(source.settings.first { $0.key == "url" })

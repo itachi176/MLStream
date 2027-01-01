@@ -1,4 +1,5 @@
 import FlowEngine
+import FlowModel
 import StudioUI
 import SwiftUI
 
@@ -43,10 +44,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // started from a terminal there is no bundle that says so
     NSApp.setActivationPolicy(.regular)
     NSApp.activate()
+    AppFiles.setModelPath()
     Task {
       let engine = LiveEngine()
       do {
-        let workspace = Workspace(catalog: try await engine.catalog(), engine: engine)
+        let workspace = Workspace(
+          catalog: try await engine.catalog(), engine: engine,
+          examples: Example.all(in: AppFiles.examples))
         waiting.forEach(workspace.open)
         state = .ready(workspace)
       } catch {

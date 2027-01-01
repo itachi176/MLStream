@@ -34,13 +34,11 @@ LANG_=${1:-en}
 DET=${2:-960x544}
 DET_W=${DET%x*}
 DET_H=${DET#*x}
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
-VENV="$ROOT/.venv-export"
+. "$(dirname "$0")/export_common.sh"      # ROOT, VENV, OUT
 PVENV="$VENV/paddle"
 SRC="$VENV/src/ppocr"
-OUT="$ROOT/models"
 URL=https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0
-mkdir -p "$SRC" "$OUT"
+mkdir -p "$SRC"
 case $LANG_ in
   en) REC=en_PP-OCRv5_mobile_rec ;;
   ch) REC=PP-OCRv5_mobile_rec ;;
@@ -50,15 +48,10 @@ DETM=PP-OCRv5_mobile_det
 (( DET_W % 32 == 0 && DET_H % 32 == 0 )) || {
   echo "det size must be multiples of 32" >&2; exit 1; }
 
-if [[ ! -x "$VENV/bin/python" ]]; then
-  uv venv --python 3.12 "$VENV"
-  uv pip install --python "$VENV/bin/python" ultralytics coremltools
-fi
-uv pip install --python "$VENV/bin/python" -q onnx onnxsim onnx2torch \
-  onnxruntime pyyaml
+packages onnx onnxsim onnx2torch onnxruntime pyyaml
 [[ -x "$PVENV/bin/python" ]] || uv venv -q --python 3.12 "$PVENV"
-uv pip install --python "$PVENV/bin/python" -q paddlepaddle paddle2onnx \
-  packaging
+uv pip install --python "$PVENV/bin/python" -q paddlepaddle==3.3.1 \
+  paddle2onnx==2.1.0 onnx==1.17.0 numpy==2.5.5 packaging
 
 for m in "$DETM" "$REC"; do
   if [[ ! -d "$SRC/${m}_infer" ]]; then

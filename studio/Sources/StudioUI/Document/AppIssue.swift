@@ -69,7 +69,7 @@ public struct AppIssue: Error, Sendable, Equatable, Identifiable {
     case .saveFailed: "Save it in another place. Your changes are still here."
     case .folderFailed: "Save somewhere else."
     case .engineMissing, .hostOld:
-      "Build the engine again, then start the app again."
+      "Install MLStream Studio again, then start it again."
     case .keychainRefused:
       "The keychain of this Mac did not take it. Unlock it in Keychain Access, then enter the password again."
     case .hostDied, .hostSilent: "Your flow is safe. Try again."

@@ -38,11 +38,20 @@ struct SettingsForm: View {
         if settings.contains(where: { $0.key == key && $0.isMore }) { showsMore = true }
         Task { withAnimation { scroller.scrollTo(key, anchor: .center) } }
       }
+      .onChange(of: issues.count) {
+        // they push the settings down
+        guard let key = document.shownSetting else { return }
+        Task { withAnimation { scroller.scrollTo(key, anchor: .center) } }
+      }
     }
     .id(node.id)
   }
 
-  private var issues: [Issue] { document.issues(of: node.id) }
+  private var issues: [Issue] {
+    let all = document.issues(of: node.id)
+    // the canvas says what comes next
+    return document.lonelySource == node.id ? all.filter { $0.code != "no-effect" } : all
+  }
 
   private var settings: [Setting] {
     guard let type else { return [] }

@@ -24,7 +24,8 @@ final class Stage {
     let catalog = try await engine.catalog()
     let folder = URL.temporaryDirectory.appending(path: "studio-\(UUID().uuidString)")
     workspace = Workspace(
-      catalog: catalog, engine: engine, drafts: Drafts(folder: folder), trusted: TrustedCode())
+      catalog: catalog, engine: engine, drafts: Drafts(folder: folder), trusted: TrustedCode(),
+      examples: Example.all(in: AppFiles.examples))
     if let file { workspace.open(file) }
     window = TestWindow(
       contentRect: CGRect(origin: .zero, size: size),

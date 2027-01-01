@@ -1,0 +1,75 @@
+{
+ "version": 1,
+ "name": "Read text",
+ "nodes": [
+  {
+   "id": "source",
+   "type": "source",
+   "set": {
+    "v": [],
+    "end": "stop"
+   }
+  },
+  {
+   "id": "text",
+   "type": "detect",
+   "set": {
+    "m": "text"
+   }
+  },
+  {
+   "id": "read",
+   "type": "readtext"
+  },
+  {
+   "id": "save",
+   "type": "save",
+   "set": {
+    "file": "text.csv",
+    "when": "change"
+   }
+  },
+  {
+   "id": "show",
+   "type": "show"
+  }
+ ],
+ "wires": [
+  [
+   "source",
+   "text"
+  ],
+  [
+   "text",
+   "read"
+  ],
+  [
+   "read",
+   "save"
+  ],
+  [
+   "read",
+   "show"
+  ]
+ ],
+ "ui": {
+  "guide": {
+   "say": "Find text in the picture and read it",
+   "steps": [
+    {
+     "say": "Choose your video or camera",
+     "node": "source",
+     "setting": "v"
+    },
+    {
+     "say": "Test 2 seconds of it",
+     "do": "test"
+    },
+    {
+     "say": "Run all of it",
+     "do": "run"
+    }
+   ]
+  }
+ }
+}

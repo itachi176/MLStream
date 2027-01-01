@@ -9,6 +9,8 @@ public struct Flow: Sendable, Equatable {
   public var wires: [Wire]
   /// Where the nodes are on the canvas: `ui` in the file.
   public var places: [String: CGPoint]
+  /// Of a sample flow, until it is not needed any more.
+  public private(set) var guide: FlowGuide?
   private let original: JSONObject
 
   public init(name: String? = nil, nodes: [Node] = [], wires: [Wire] = []) {
@@ -52,6 +54,7 @@ extension Flow {
     nodes = try Self.readNodes(object["nodes"])
     wires = try Self.readWires(object["wires"])
     places = [:]
+    guide = FlowGuide(object["ui"]?.objectValue?[FlowGuide.key])
     for (id, place) in object["ui"]?.objectValue?.pairs ?? [] {
       if let point = Self.point(place) { places[id] = point }
     }
@@ -103,6 +106,8 @@ extension Flow {
     return CGPoint(x: x, y: y)
   }
 
+  public mutating func dropGuide() { guide = nil }
+
   public var json: JSONValue {
     var root = original
     if name != root["name"]?.stringValue { root["name"] = name.map(JSONValue.string) }
@@ -112,6 +117,7 @@ extension Flow {
     for (id, value) in ui.pairs where Self.point(value) != nil && places[id] == nil {
       ui[id] = nil
     }
+    if guide == nil, FlowGuide(ui[FlowGuide.key]) != nil { ui[FlowGuide.key] = nil }
     for node in nodes {
       if let p = places[node.id] { ui[node.id] = [.number(p.x), .number(p.y)] }
     }

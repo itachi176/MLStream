@@ -24,7 +24,7 @@ extension FlowDocument {
     case .makeFolder: "Make this folder"
     case .again: "Try again"
     case .password: "Enter password"
-    case .guide: nil
+    case .guide(let about, _): catalog.guides[about].map { _ in "Show me how" }
     }
   }
 
@@ -61,6 +61,8 @@ extension FlowDocument {
         problem = AppIssue(.folderFailed, error.localizedDescription)
       }
       look()
+    case .guide(let about, let run):
+      guide = catalog.guides[about].map { ShownGuide(guide: $0.with(run), issue: issue) }
     default:
       var shown: String?
       edit(label(of: fix, for: issue) ?? "Repair") { shown = $0.apply(fix, to: issue.node, catalog: catalog) }

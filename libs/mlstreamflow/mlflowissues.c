@@ -17,7 +17,9 @@
  *   {"do": "folder", "path": "/a/b"}            make it
  *   {"do": "password", "source": 1}
  *   {"do": "again"}
- *   {"do": "guide", "about": "models"}          or python, gstreamer
+ *   {"do": "guide", "about": "models", "run": "/a/export_deim.sh"}
+ *                                               or python, gstreamer, app:
+ *                                               one of the guides below
  */
 #include "mlflow-private.h"
 
@@ -131,6 +133,36 @@ find_kind (const gchar *code)
   return NULL;
 }
 
+/* What a user has to do outside of an app, one step after the other. `run` is
+ * for Terminal; THIS: the `run` of the repair. */
+#define THIS "@"
+typedef struct {
+  const gchar *about, *title, *say;
+  struct { const gchar *say, *run; } steps[4];
+} Guide;
+
+static const Guide guides[] = {
+  {"models", "Get this model", "Models do not come with MLStream: each has a "
+      "license of its own. You do this once for each model. It is free.", {
+    {"Install uv, which brings the Python that is needed.", "brew install uv"},
+    {"Get the model. The first one takes about 2 GB of tools with it, the "
+        "next ones are quick.", THIS},
+    {"Come back here. MLStream finds the model by itself."},
+  }},
+  {"python", "Get Python", "Your own code runs with Python 3.", {
+    {"Install Python.", "brew install python"},
+    {"Come back here. MLStream finds it by itself."},
+  }},
+  {"gstreamer", "Install GStreamer again", "GStreamer reads the videos and "
+      "cameras. A part of it is missing or has changed.", {
+    {"Install it again.", "brew reinstall gstreamer"},
+    {"Quit MLStream and start it again."},
+  }},
+  {"app", "Install MLStream again", "Some of its own files are missing.", {
+    {"Install MLStream again, then start it again."},
+  }},
+};
+
 /* ---- issues --------------------------------------------------------------- */
 
 static void
@@ -237,6 +269,32 @@ ml_flow_issue_kinds (void)
     json_object_set_string_member (o, "code", kinds[i].code);
     json_object_set_string_member (o, "title", kinds[i].title);
     json_object_set_string_member (o, "help", kinds[i].help);
+    json_array_add_object_element (a, o);
+  }
+  return a;
+}
+
+JsonArray *
+ml_flow_guides (void)
+{
+  JsonArray *a = json_array_new ();
+
+  for (guint i = 0; i < G_N_ELEMENTS (guides); i++) {
+    JsonObject *o = json_object_new ();
+    JsonArray *steps = json_array_new ();
+
+    json_object_set_string_member (o, "about", guides[i].about);
+    json_object_set_string_member (o, "title", guides[i].title);
+    json_object_set_string_member (o, "say", guides[i].say);
+    for (guint k = 0; k < G_N_ELEMENTS (guides[i].steps) &&
+        guides[i].steps[k].say; k++) {
+      JsonObject *step = json_object_new ();
+      json_object_set_string_member (step, "say", guides[i].steps[k].say);
+      if (guides[i].steps[k].run)
+        json_object_set_string_member (step, "run", guides[i].steps[k].run);
+      json_array_add_object_element (steps, step);
+    }
+    json_object_set_array_member (o, "steps", steps);
     json_array_add_object_element (a, o);
   }
   return a;

@@ -179,6 +179,8 @@ void ml_flow_issue_set_fix (MLFlowIssue *issue, const gchar *what,
 const gchar *ml_flow_issue_setting (const gchar *code,
     const MLFlowNodeInfo *info);
 JsonArray *ml_flow_issue_kinds (void);
+/* What to do outside of an app, for the repair "guide". */
+JsonArray *ml_flow_guides (void);
 /* The one of `names` that was meant, if one is near; NULL: none. */
 const gchar *ml_flow_nearest_name (const gchar *name,
     const gchar *const *names);

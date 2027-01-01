@@ -1,0 +1,103 @@
+{
+ "version": 1,
+ "name": "Send an alert",
+ "nodes": [
+  {
+   "id": "source",
+   "type": "source",
+   "set": {
+    "v": [],
+    "end": "stop"
+   }
+  },
+  {
+   "id": "people",
+   "type": "detect",
+   "set": {
+    "look": [
+     "person"
+    ]
+   }
+  },
+  {
+   "id": "zone",
+   "type": "zone",
+   "set": {
+    "name": "Area"
+   }
+  },
+  {
+   "id": "anyone",
+   "type": "if",
+   "set": {
+    "if": [
+     {
+      "f": "in Area",
+      "op": ">=",
+      "v": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "send",
+   "type": "send"
+  },
+  {
+   "id": "show",
+   "type": "show"
+  }
+ ],
+ "wires": [
+  [
+   "source",
+   "people"
+  ],
+  [
+   "people",
+   "zone"
+  ],
+  [
+   "zone",
+   "anyone"
+  ],
+  [
+   "anyone:yes",
+   "send"
+  ],
+  [
+   "zone",
+   "show"
+  ]
+ ],
+ "ui": {
+  "guide": {
+   "say": "Tell another program when somebody is in an area",
+   "steps": [
+    {
+     "say": "Choose your video or camera",
+     "node": "source",
+     "setting": "v"
+    },
+    {
+     "say": "Draw the area",
+     "node": "zone",
+     "setting": "at"
+    },
+    {
+     "say": "Say where the message goes",
+     "node": "send",
+     "setting": "to"
+    },
+    {
+     "say": "Test 2 seconds of it",
+     "do": "test"
+    },
+    {
+     "say": "Run all of it",
+     "do": "run"
+    }
+   ]
+  }
+ }
+}

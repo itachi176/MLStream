@@ -21,11 +21,16 @@ public final class FlowDocument: Identifiable {
 
   /// Chosen nodes, or one wire.
   public var selection: Set<String> = [] {
-    didSet { if !selection.isEmpty { selectedWire = nil } }
+    didSet {
+      if !selection.isEmpty { selectedWire = nil }
+      if isPanelOpen, selection != oldValue { seen.formUnion(oldValue) }
+    }
   }
   public var selectedWire: Wire?
   /// The panel of the chosen node is open.
-  public var isPanelOpen = false
+  public var isPanelOpen = false {
+    didSet { if oldValue && !isPanelOpen { seen.formUnion(selection) } }
+  }
   /// A setting that an issue leads to.
   public var shownSetting: String?
   /// A short note on the canvas, such as why a wire was refused.
@@ -49,6 +54,11 @@ public final class FlowDocument: Identifiable {
   @ObservationIgnored var finishTyping: () -> Task<Void, Never>? = { nil }
   /// The camera whose password somebody is about to enter.
   var askedPassword: (node: String, source: Int)?
+  /// What to do outside of the app to solve an issue.
+  var guide: ShownGuide?
+  /// Nodes whose settings were open and are not any more: a step of a sample
+  /// flow that asks to look at them is done.
+  private(set) var seen: Set<String> = []
   /// Code that nobody here has allowed yet, and what was about to be done.
   var codeQuestion: CodeQuestion.Ask?
 
@@ -70,6 +80,7 @@ public final class FlowDocument: Identifiable {
     stills = Stills(engine: engine, catalog: catalog)
     passwords = CameraPasswords(store: engine.passwords)
     self.flow.placeNewNodes()
+    canvas.hasSteps = flow.guide != nil
     look()
   }
 
@@ -81,6 +92,9 @@ public final class FlowDocument: Identifiable {
   }
 
   public var isSaved: Bool { file.map { $0.flow == flow } ?? flow.nodes.isEmpty }
+
+  /// Nothing has been done with it yet.
+  public var isUntouched: Bool { file == nil && flow.nodes.isEmpty }
 
   /// Where the paths in the flow begin.
   public var folder: URL {
@@ -121,6 +135,7 @@ public final class FlowDocument: Identifiable {
 
   private func take(_ new: Flow) {
     flow = new
+    canvas.hasSteps = flow.guide != nil
     note = nil
     renaming = nil
     let ids = Set(flow.nodes.map(\.id))

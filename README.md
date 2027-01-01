@@ -440,7 +440,8 @@ files of the named models are looked for next to the library, or in
 `studio/` is a Mac app that builds these files: drag nodes, connect them, draw
 lines and areas on a picture of your video, repair what is wrong with one click,
 test some seconds of it to see what goes into and comes out of each node, and run
-it with a live picture while you change settings. How to build and start it: [studio/README.md](studio/README.md).
+it with a live picture while you change settings. It begins with a video, a camera
+or one of five sample flows. How to build and start it: [studio/README.md](studio/README.md).
 
 ## Python
 
@@ -799,6 +800,12 @@ tools/export_yolo.sh rtdetr-l         # RT-DETR-L (transformer detector)
 tools/export_deim.sh n                # DEIM-N (small DETR, Apache-2.0)
 tools/export_plate.sh                 # number plates (YOLOv9-t, MIT)
 ```
+
+The scripts need `uv` (`brew install uv`) and get the rest themselves, about 2 GB
+in `.venv-export/`, in the versions of `tools/export_versions.txt`. A flow looks for
+a model where its config says, then in the folders of `MLSTREAM_MODEL_PATH`
+(`a:b:c`; if not set, `~/Library/Application Support/MLStream/models`). When it is
+in none of them, the message has the command that gets it.
 
 Copy a config and change `model-location`. Export YOLO in fp16 (the
 default): the Neural Engine does not run fp32 models, Core ML then falls

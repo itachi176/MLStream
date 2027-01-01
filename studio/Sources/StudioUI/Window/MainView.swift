@@ -14,10 +14,11 @@ public struct MainView: View {
           if document.isPreview {
             PreviewView(document: document)
           } else {
-            DocumentView(document: document)
+            DocumentView(workspace: workspace, document: document)
           }
         }
         .modifier(CodeQuestion(document: document))
+        .modifier(GuideSheet(document: document))
         .id(document.id)
       }
     }
@@ -27,9 +28,7 @@ public struct MainView: View {
     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     .preferredColorScheme(.light)
     .dropDestination(for: URL.self) { urls, _ in
-      let flows = urls.filter { $0.pathExtension == "json" }
-      flows.forEach(workspace.open)
-      return !flows.isEmpty
+      workspace.take(urls)
     }
     .modifier(WorkspaceAlerts(workspace: workspace))
   }
@@ -37,11 +36,18 @@ public struct MainView: View {
 
 /// Canvas with its title, palette and the panel of the chosen node.
 struct DocumentView: View {
+  let workspace: Workspace
   let document: FlowDocument
 
   var body: some View {
     FlowCanvas(document: document)
-      .overlay(alignment: .top) { FlowHeader(document: document) }
+      .overlay { if document.isUntouched { StartView(workspace: workspace) } }
+      .overlay(alignment: .top) {
+        VStack(spacing: 10) {
+          FlowHeader(document: document)
+          if document.flow.guide != nil { StepsBar(document: document) }
+        }
+      }
       .overlay(alignment: .topLeading) {
         Palette(document: document).padding(.leading, 12).padding(.top, 92)
       }

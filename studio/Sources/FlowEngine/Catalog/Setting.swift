@@ -97,3 +97,14 @@ extension NodeType {
     return only.values.contains(other.value(in: node).stringValue ?? "")
   }
 }
+
+extension NodeType {
+  /// What must be chosen elsewhere so that this setting means something. nil:
+  /// the default.
+  public func choices(for setting: Setting) -> [(key: String, value: JSONValue?)] {
+    guard let only = setting.only, let value = only.values.first,
+      let other = settings.first(where: { $0.key == only.key })
+    else { return [] }
+    return [(only.key, other.standard == .string(value) ? nil : .string(value))]
+  }
+}

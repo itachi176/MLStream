@@ -717,6 +717,55 @@ test_fix (gconstpointer data)
   ml_flow_free (flow);
 }
 
+/* A model that is not next to our config files: the guide says how to get it,
+ * and it is found in the directories of MLSTREAM_MODEL_PATH. */
+static void
+test_model_path (void)
+{
+  const gchar *old = g_getenv ("MLSTREAM_MODEL_PATH");
+  gchar *keep = g_strdup (old), *dir = g_build_filename (tmp, "a b", NULL);
+  gchar *file = g_build_filename (dir, "gone.mlpackage", NULL);
+  gchar *names = g_build_filename (dir, "gone.txt", NULL), *list, *text;
+  MLFlow *flow = flow_new ("%s", FLOW (SRC "," SET ("d", "detect",
+              "'m': 'yolo', 'look': ['bird']") "," NODE ("out", "show"),
+          "['in', 'd'], ['d', 'out']"));
+  GPtrArray *issues = ml_flow_check (flow);
+  MLFlowIssue *x = g_ptr_array_index (issues, 0);
+
+  g_assert_cmpstr (x->code, ==, "model-missing");
+  g_assert_nonnull (strstr (x->text, "gone.mlpackage"));
+  g_assert_nonnull (strstr (x->fix, "\"about\":\"models\""));
+  g_assert_nonnull (strstr (x->fix, "tools/export_yolo.sh\""));
+  g_ptr_array_unref (issues);
+
+  g_assert_cmpint (g_mkdir (dir, 0700), ==, 0);
+  g_assert_true (g_file_set_contents (file, "x", -1, NULL));
+  g_assert_true (g_file_set_contents (names, "fish\nbird\n", -1, NULL));
+  list = g_strconcat ("/nowhere:", dir, NULL);
+  g_setenv ("MLSTREAM_MODEL_PATH", list, TRUE);
+  issues = ml_flow_check (flow);
+  g_assert_cmpuint (issues->len, ==, 0);
+  g_ptr_array_unref (issues);
+  text = ml_flow_describe (flow, NULL);
+  g_assert_nonnull (strstr (text, file));
+  g_assert_nonnull (strstr (text, names));
+  g_free (text);
+  ml_flow_free (flow);
+
+  if (keep)
+    g_setenv ("MLSTREAM_MODEL_PATH", keep, TRUE);
+  else
+    g_unsetenv ("MLSTREAM_MODEL_PATH");
+  g_unlink (file);
+  g_unlink (names);
+  g_rmdir (dir);
+  g_free (list);
+  g_free (names);
+  g_free (file);
+  g_free (dir);
+  g_free (keep);
+}
+
 /* ---- what there is to choose from -------------------------------------------- */
 
 static gchar *
@@ -1079,6 +1128,16 @@ test_catalog (void)
     JsonObject *k = json_array_get_object_element (nodes, i);
     g_assert_cmpstr (json_object_get_string_member (k, "title"), !=, "");
     g_assert_cmpstr (json_object_get_string_member (k, "help"), !=, "");
+  }
+  nodes = json_object_get_array_member (json_node_get_object (root),
+      "guides");
+  g_assert_cmpuint (json_array_get_length (nodes), ==, 4);
+  for (guint i = 0; i < json_array_get_length (nodes); i++) {
+    JsonObject *k = json_array_get_object_element (nodes, i);
+    JsonArray *steps = json_object_get_array_member (k, "steps");
+    g_assert_cmpstr (json_object_get_string_member (k, "title"), !=, "");
+    g_assert_cmpstr (json_object_get_string_member (k, "say"), !=, "");
+    g_assert_cmpuint (json_array_get_length (steps), >, 0);
   }
   nodes = json_object_get_array_member (json_node_get_object (root), "nodes");
   for (guint i = 0; i < json_array_get_length (nodes); i++) {
@@ -2299,7 +2358,9 @@ main (int argc, char **argv)
   for (guint i = 0; i < G_N_ELEMENTS (configs); i++)
     write_file (configs[i], "[model]\nmodel-location=fake.mlpackage\n"
         "labels-file=names.txt\n");
-  write_file ("yolov8n.ini", "[model]\nmodel-location=gone.mlpackage\n");
+  write_file ("yolov8n.ini", "[model]\nmodel-location=gone.mlpackage\n"
+      "labels-file=gone.txt\n");
+  g_setenv ("MLSTREAM_MODEL_PATH", "", TRUE);   /* not those of this Mac */
   write_file ("names.txt", "car\ndog\n");
   write_file ("text_labels.txt", "text\n");
   write_file ("fake.mlpackage", "");
@@ -2324,6 +2385,7 @@ main (int argc, char **argv)
   }
   g_test_add_func ("/flow/about", test_about);
   g_test_add_func ("/flow/check/too-big", test_too_big);
+  g_test_add_func ("/flow/check/model-path", test_model_path);
   g_test_add_func ("/flow/describe", test_describe);
   g_test_add_func ("/flow/passwords", test_passwords);
   g_test_add_func ("/flow/catalog", test_catalog);

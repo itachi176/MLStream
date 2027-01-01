@@ -16,7 +16,8 @@ let package = Package(
         .unsafeFlags(["-L\(libs)", "-Xlinker", "-rpath", "-Xlinker", libs])
       ]),
     .target(name: "StudioUI", dependencies: ["FlowModel", "FlowEngine"]),
-    .executableTarget(name: "MLStreamStudio", dependencies: ["StudioUI", "FlowEngine"]),
+    .executableTarget(name: "MLStreamStudio", dependencies: ["StudioUI", "FlowEngine", "FlowModel"]),
+    .executableTarget(name: "StudioStart"),
     .testTarget(name: "FlowModelTests", dependencies: ["FlowModel"]),
     .testTarget(name: "FlowEngineTests", dependencies: ["FlowEngine", "FlowModel"]),
     .testTarget(name: "StudioUITests", dependencies: ["StudioUI", "FlowEngine", "FlowModel"]),

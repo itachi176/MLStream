@@ -20,7 +20,7 @@ Contents
   share/gstreamer-1.0/     GStreamer plugin (mlurisrcbin, mldec, mlstreammux, mlinfer, ...)
   bin/                     mlstream-app, mlstream-flow, mlstream-dump, rtsp-test-server
   lib/mlstream/python/     Python package "mlstream"
-  share/mlstream/          configs, export_yolo.sh, examples
+  share/mlstream/          configs, scripts that get models, examples
 
 Documentation: https://github.com/itachi176/MLStream
 License: LGPL-2.1-or-later (see LICENSE). Models you export (e.g.

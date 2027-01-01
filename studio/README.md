@@ -14,10 +14,32 @@ studio/Scripts/make_app.sh           # makes "build/MLStream Studio.app"
 open "build/MLStream Studio.app"
 ```
 
-The app uses the engine in `build/libs`, so it runs on this Mac only. With an
-"Apple Development" certificate (Xcode, Settings, Accounts) the app is signed with
-it; without one macOS may ask for the saved passwords again after each build. To work on
-it, open the folder `studio` in Xcode: there is no project file.
+The engine is inside the app, so you can move it to `/Applications`. Two things are
+not in it:
+
+- GStreamer of Homebrew. Without it the app says so when it starts, with the command.
+- Models: each has a license of its own. When a node needs one that is not there,
+  `Show me how` next to the message has the command, and sees when the model has
+  arrived. The app looks in `~/Library/Application Support/MLStream/models`, and in
+  the `models/` folder of the repository that it was made in.
+
+It is signed for this Mac, not for giving it to others: another Mac does not open it
+just like that. With an "Apple Development" certificate (Xcode, Settings, Accounts)
+it is signed with that; without one macOS may ask for the saved passwords again
+after each build. To work on the app, open the folder `studio` in Xcode: there is no
+project file.
+
+## Start
+
+An empty flow shows three ways to begin:
+
+- `Drop a video here`, or click to choose one. It is then in a Source, and
+  `Add what comes next` shows the nodes that fit.
+- `Connect a camera`: type its address, `Try it` gets one picture.
+- An example: count cars, cars and plates, people in an area, read text, send an
+  alert. It opens as a new flow. The steps at the top say what is left to do, and a
+  click on a step takes you there: choose your video, draw the line, test, run. A
+  video can also be dropped on the card of an example.
 
 ## Keys
 
@@ -118,7 +140,12 @@ MLStreamStudio -> StudioUI -> FlowEngine -> FlowModel
 | `FlowModel` | reads, writes and changes flows; undo. Keeps everything in a file that it does not know |
 | `FlowEngine` | the only part that calls the C library: the catalog of nodes, issues and their repairs. Starts `mlstream-host`, another process, for pictures of videos and cameras, for tests, and one for each flow that runs. Passwords |
 | `StudioUI` | the window |
-| `MLStreamStudio` | starts the app |
+| `MLStreamStudio` | the app itself |
+| `StudioStart` | the program that macOS starts. Looks for GStreamer, then becomes `MLStreamStudio`, which cannot start without it |
+
+Sample flows are in `App/Examples`: files like any other, with the steps under
+`"ui"`, `"guide"`. A new file there is a new card. The icon is drawn by
+`Scripts/make_icon.swift`.
 
 The app has no rules of its own about flows. Nodes, settings, texts and repairs
 come from the catalog of the engine: a new node in the engine shows up in the
@@ -137,3 +164,5 @@ swift test --package-path studio
 
 They open windows for some seconds and send clicks to them; your own mouse and
 keyboard are not touched. `STUDIO_PICTURES=folder` keeps pictures of the windows.
+`STUDIO_PLATES=video` also compares the file of the plates example with the one of
+`mlstream-flow`.

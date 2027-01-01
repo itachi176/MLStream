@@ -36,6 +36,14 @@ extension FlowDocument {
 
   // MARK: The list of nodes
 
+  /// Only a Source is there, so it is not clear how to go on.
+  var lonelySource: String? {
+    guard flow.nodes.count == 1, let node = flow.nodes.first,
+      catalog[node.type]?.group == "Source"
+    else { return nil }
+    return node.id
+  }
+
   func openPicker(after id: String) { openPicker(after: WireEnd(id, port: firstPort(of: id))) }
 
   func openPicker(after end: WireEnd) {

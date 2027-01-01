@@ -4,10 +4,14 @@ import FlowModel
 public struct Catalog: Sendable, Equatable {
   public let nodes: [NodeType]
   public let issues: [String: IssueKind]
+  public let guides: [String: Guide]
 
-  public init(nodes: [NodeType], issues: [String: IssueKind] = [:]) {
+  public init(
+    nodes: [NodeType], issues: [String: IssueKind] = [:], guides: [String: Guide] = [:]
+  ) {
     self.nodes = nodes
     self.issues = issues
+    self.guides = guides
   }
 
   public init?(_ json: JSONValue) {
@@ -16,6 +20,9 @@ public struct Catalog: Sendable, Equatable {
       nodes: nodes.compactMap(NodeType.init),
       issues: Dictionary(
         (o["issues"]?.arrayValue ?? []).compactMap(IssueKind.init).map { ($0.code, $0) },
+        uniquingKeysWith: { a, _ in a }),
+      guides: Dictionary(
+        (o["guides"]?.arrayValue ?? []).compactMap(Guide.init).map { ($0.about, $0) },
         uniquingKeysWith: { a, _ in a }))
   }
 

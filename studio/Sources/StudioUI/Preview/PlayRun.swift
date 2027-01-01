@@ -45,6 +45,7 @@ final class PlayRun {
   @ObservationIgnored private var began = ContinuousClock.now
 
   var isRunning: Bool { state != .idle }
+  var hasRun: Bool { told != nil }
 
   /// Milliseconds of all nodes for an image, and the time until the next one.
   var time: (used: Double, room: Double?)? {

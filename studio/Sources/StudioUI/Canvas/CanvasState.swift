@@ -17,6 +17,9 @@ final class CanvasState {
   /// The bar of a test is there.
   @ObservationIgnored var hasBar = false
 
+  /// The steps of a sample flow are below the title.
+  @ObservationIgnored var hasSteps = false
+
   /// Nodes under the pointer and how far they have come. Only they read
   /// `delta`, so only they are drawn again.
   private(set) var moving: Set<String> = []
@@ -56,7 +59,7 @@ final class CanvasState {
 
   static let zooms: ClosedRange<CGFloat> = 0.25...2
   static let panelHeight: CGFloat = 300
-  private static let paletteWidth: CGFloat = 96
+  static let paletteWidth: CGFloat = 96
   private static let headerHeight: CGFloat = 72
 
   func point(_ place: CGPoint) -> CGPoint {
@@ -117,9 +120,10 @@ final class CanvasState {
 
   /// The part that no palette, title or panel covers.
   private func free(panelIsOpen: Bool) -> CGRect {
-    CGRect(
-      x: Self.paletteWidth, y: Self.headerHeight, width: size.width - Self.paletteWidth - 24,
-      height: size.height - Self.headerHeight - (panelIsOpen ? Self.panelHeight + 16 : 24)
+    let top = Self.headerHeight + (hasSteps ? StepsBar.height + 10 : 0)
+    return CGRect(
+      x: Self.paletteWidth, y: top, width: size.width - Self.paletteWidth - 24,
+      height: size.height - top - (panelIsOpen ? Self.panelHeight + 16 : 24)
         - (hasBar ? TestBar.height + 10 : 0))
   }
 

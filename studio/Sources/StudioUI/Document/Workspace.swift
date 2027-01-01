@@ -14,7 +14,10 @@ public final class Workspace {
   /// Waits for an answer: another program changed the file.
   public var changed: FlowDocument?
 
-  private let catalog: Catalog
+  /// Sample flows for the first screen.
+  public let examples: [Example]
+
+  let catalog: Catalog
   @ObservationIgnored private let engine: any Engine
   @ObservationIgnored private let drafts: Drafts
   @ObservationIgnored private let trusted: TrustedCode
@@ -22,8 +25,9 @@ public final class Workspace {
 
   public init(
     catalog: Catalog, engine: any Engine, drafts: Drafts = .standard,
-    trusted: TrustedCode = .standard
+    trusted: TrustedCode = .standard, examples: [Example] = []
   ) {
+    self.examples = examples
     self.trusted = trusted
     self.catalog = catalog
     self.engine = engine
@@ -48,6 +52,14 @@ public final class Workspace {
 
   public func new() {
     show(Flow(), nil)
+  }
+
+  /// In a tab of its own, or in place of one with nothing in it.
+  func openTab(_ flow: Flow, _ file: FlowFile? = nil) {
+    let empty = documents.first { $0.isUntouched }
+    show(flow, file)
+    if let empty { remove(empty) }
+    keep()
   }
 
   private func show(_ flow: Flow, _ file: FlowFile?) {
@@ -76,10 +88,7 @@ public final class Workspace {
       problem = AppIssue(error, file: url)
       return
     }
-    let empty = documents.first { $0.file == nil && $0.flow.nodes.isEmpty }
-    show(file.flow, file)
-    if let empty { remove(empty) }
-    keep()
+    openTab(file.flow, file)
   }
 
   /// Asks first when there is something to lose.

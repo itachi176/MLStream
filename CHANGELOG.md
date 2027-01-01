@@ -16,7 +16,16 @@ before 1.0 the API and ABI may change between minor versions.
   or JSON; when nothing comes out of a node it says why. `Preview` runs the whole
   flow with a live picture: images a second of each video, the time of each node,
   what was saved and sent, and settings that are used at once where the engine
-  can. Passwords of cameras are kept in the keychain of the Mac
+  can. Passwords of cameras are kept in the keychain of the Mac. It begins with a
+  video, a camera or one of five sample flows, which say step by step what is left
+  to do. `make_app.sh` puts the engine into the app, so it can be moved to
+  `/Applications`; GStreamer and the models stay outside, and the app shows how to
+  get what is missing
+- Flows find models in `MLSTREAM_MODEL_PATH`, too, and a missing model comes with
+  the command that gets it. The catalog has `guides`: what to do outside of the app
+- The export scripts use fixed versions of the Python packages
+  (`tools/export_versions.txt`): with the newest ones, and on a Mac without
+  `.venv-export/`, they did not work any more. They are installed with the library
 - Flows say what Save and Send have done (`did` in `MLFlowCallbacks`, `did` of
   `mlstream-host`), and passwords can be given for one name at a camera
   (`me@10.0.0.5`)

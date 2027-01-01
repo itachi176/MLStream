@@ -425,8 +425,13 @@ check_source (Plan *p, Node *x)
   }
   a = JSON_NODE_HOLDS_ARRAY (v) ? json_node_get_array (v) : NULL;
   len = a ? json_array_get_length (a) : 0;
+  if (a && len == 0) {
+    BAD (x, key, "empty", camera ? "type the address of a camera" :
+        "choose a video");
+    return;
+  }
   if (len == 0 || len > MAX_SOURCES) {
-    BAD (x, key, len || !a ? "bad-setting" : "empty", len ?
+    BAD (x, key, "bad-setting", len ?
         "%s: at most %d in one flow" : "expected a list of %s, 1 to %d",
         camera ? "addresses" : "files", MAX_SOURCES);
     return;
@@ -503,6 +508,59 @@ read_lines (const gchar *path)
   return lines;
 }
 
+/* Where models can be besides the place that our config files name: in the
+ * directories of MLSTREAM_MODEL_PATH (a:b:c). Without it: where the guide of
+ * an app puts them, which has none in it. */
+static gchar *
+elsewhere (const gchar *path)
+{
+  const gchar *env = g_getenv ("MLSTREAM_MODEL_PATH");
+  gchar *name = g_path_get_basename (path), *out = NULL;
+  gchar *standard = g_build_filename (g_get_home_dir (), "Library",
+      "Application Support", "MLStream", "models", NULL);
+  gchar **places = g_strsplit (env ? env : standard, ":", -1);
+
+  for (gchar **s = places; *s && !out; s++) {
+    gchar *f = g_build_filename (*s, name, NULL);
+    if (**s && g_file_test (f, G_FILE_TEST_EXISTS))
+      out = g_steal_pointer (&f);
+    g_free (f);
+  }
+  g_strfreev (places);
+  g_free (standard);
+  g_free (name);
+  return out;
+}
+
+/* The command that gets the model of this config file. */
+static gchar *
+how_to_get (Plan *p, const gchar *ini)
+{
+  static const struct { const gchar *ini, *script, *args; } all[] = {
+    {"deim_n.ini", "export_deim.sh", ""},
+    {"yolov8n.ini", "export_yolo.sh", ""},
+    {"yolov8n_cls.ini", "export_yolo.sh", " yolov8n-cls"},
+    {"plate.ini", "export_plate.sh", ""},
+    {"ppocrv5_det.ini", "export_ppocr.sh", ""},
+    {"ppocrv5_rec_en.ini", "export_ppocr.sh", ""},
+  };
+
+  for (guint i = 0; i < G_N_ELEMENTS (all); i++)
+    if (g_str_equal (all[i].ini, ini)) {
+      gchar *dir = g_path_get_dirname (p->config_dir);
+      gchar *file = g_build_filename (dir, "tools", all[i].script, NULL);
+      gchar *quoted = strpbrk (file, " '\"\\$`&()") ? g_shell_quote (file) :
+          g_strdup (file);
+      gchar *out = g_strconcat (quoted, all[i].args, NULL);
+
+      g_free (quoted);
+      g_free (file);
+      g_free (dir);
+      return out;
+    }
+  return NULL;
+}
+
 /* One of our config files: its model must be there. */
 static void
 use_config (Plan *p, Node *x, const gchar *key, const gchar *ini)
@@ -516,20 +574,33 @@ use_config (Plan *p, Node *x, const gchar *key, const gchar *ini)
   if (!g_key_file_load_from_file (kf, m->ini, G_KEY_FILE_NONE, &err)) {
     BAD (x, key, "model-missing", "%s: %s (MLSTREAM_CONFIG_DIR is the "
         "directory of the config files)", m->ini, err->message);
+    FIX ("guide", NULL, "about", "app", NULL);
     g_error_free (err);
   } else if (!m->own) {
     file = g_key_file_get_string (kf, "model", "model-location", NULL);
     full = beside (m->ini, file ? g_strstrip (file) : "");
-    if (!g_file_test (full, G_FILE_TEST_EXISTS))
-      BAD (x, key, "model-missing", "the model %s is not there (README: "
-          "Exporting models)", full);
+    if (!g_file_test (full, G_FILE_TEST_EXISTS) &&
+        !(m->file = elsewhere (full))) {
+      gchar *name = g_path_get_basename (full), *run = how_to_get (p, ini);
+
+      BAD (x, key, "model-missing", "%s is not there. To get it: %s", name,
+          run ? run : "see \"Exporting models\" in the README");
+      FIX ("guide", NULL, "about", "models", run ? "run" : NULL, run);
+      g_free (run);
+      g_free (name);
+    }
     g_free (full);
     labels = m->labels_file ? NULL : g_key_file_get_string (kf, "model",
         "labels-file", NULL);
-    full = m->labels_file ? g_strdup (m->labels_file) : labels ?
-        beside (m->ini, g_strstrip (labels)) : NULL;
-    m->names = read_lines (full);
-    g_free (full);
+    if (labels) {
+      full = beside (m->ini, g_strstrip (labels));
+      if (!g_file_test (full, G_FILE_TEST_EXISTS))
+        m->labels_file = elsewhere (full);
+      m->names = read_lines (m->labels_file ? m->labels_file : full);
+      g_free (full);
+    } else {
+      m->names = read_lines (m->labels_file);
+    }
     g_free (labels);
     g_free (file);
   }
@@ -1857,7 +1928,7 @@ add_model (GPtrArray *chain, Plan *p, const Node *x, gint index)
   e->queue = TRUE;
   json_object_set_string_member (model, "compute-units",
       get_text (x, "chip"));
-  if (m->own)
+  if (m->file)
     json_object_set_string_member (model, "model-location", m->file);
   if (m->labels_file)
     json_object_set_string_member (model, "labels-file", m->labels_file);

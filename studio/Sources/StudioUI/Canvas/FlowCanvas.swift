@@ -125,6 +125,12 @@ private struct CanvasOverlays: View {
         .offset(x: marquee.minX, y: marquee.minY)
         .allowsHitTesting(false)
     }
+    if let first = document.lonelySource, canvas.picker == nil {
+      let dot = canvas.point(document.geometry.output(WireEnd(first)))
+      Button("Add what comes next") { document.openPicker(after: first) }
+        .buttonStyle(MainButtonStyle())
+        .offset(x: dot.x + 18, y: dot.y - 15)
+    }
     if let wire = document.selectedWire {
       let middle = canvas.point(document.geometry.path(wire).middle)
       Button("Delete this wire", systemImage: "xmark") { document.deleteSelection() }

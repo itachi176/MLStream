@@ -338,6 +338,7 @@ ml_flow_catalog (void)
   json_object_set_int_member (root, "version", 1);
   json_object_set_array_member (root, "nodes", a);
   json_object_set_array_member (root, "issues", ml_flow_issue_kinds ());
+  json_object_set_array_member (root, "guides", ml_flow_guides ());
   text = ml_flow_json_object_text (root);
   json_object_unref (root);
   return text;

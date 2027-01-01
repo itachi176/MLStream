@@ -27,10 +27,8 @@ set -euo pipefail
 
 SIZE=${1:-384}
 PRECISION=${2:-fp16}
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
-VENV="$ROOT/.venv-export"
+. "$(dirname "$0")/export_common.sh"      # ROOT, VENV, OUT
 CACHE=${MLSTREAM_EXPORT_CACHE:-$VENV/src/weights}
-OUT="$ROOT/models"
 URL=https://github.com/ankandrew/open-image-models/releases/download/assets
 case $SIZE in
   384) SUM=888397b96d761c89db40bc9c305838e8652660f5e282c2cadebbe8d2951a77a8 ;;
@@ -39,16 +37,8 @@ case $SIZE in
   *) echo "size must be 256, 384, 416, 512 or 640" >&2; exit 1 ;;
 esac
 
-if [[ ! -x "$VENV/bin/python" ]]; then
-  uv venv --python 3.12 "$VENV"
-  uv pip install --python "$VENV/bin/python" ultralytics coremltools
-fi
-if ! "$VENV/bin/python" -c "import onnx, onnxsim, onnx2torch, onnxruntime" \
-    2>/dev/null; then
-  uv pip install --python "$VENV/bin/python" -q onnx onnxsim onnx2torch \
-    onnxruntime
-fi
-mkdir -p "$OUT" "$CACHE"
+packages onnx onnxsim onnx2torch onnxruntime
+mkdir -p "$CACHE"
 W="$CACHE/yolo-v9-t-$SIZE-license-plates-end2end.onnx"
 if [[ ! -s "$W" ]]; then
   curl -fL --progress-bar -o "$W.part" "$URL/$(basename "$W")"

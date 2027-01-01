@@ -19,7 +19,8 @@ public enum Fix: Sendable, Equatable {
   case makeFolder(String)
   case password(source: Int?)
   case again
-  case guide(String)
+  /// Something to do outside of the app; `run`: the command for it.
+  case guide(String, run: String?)
 
   /// nil: a newer engine knows something that we do not. The text still helps.
   init?(_ json: JSONValue) {
@@ -62,7 +63,7 @@ public enum Fix: Sendable, Equatable {
       self = .makeFolder(path)
     case "password": self = .password(source: number("source"))
     case "again": self = .again
-    case "guide": self = .guide(text("about") ?? "")
+    case "guide": self = .guide(text("about") ?? "", run: text("run"))
     default: return nil
     }
   }
@@ -86,7 +87,7 @@ extension Flow {
     case .addBefore(let type, let next):
       return add(type, before: next, port: catalog[type]?.firstPort)
     case .addAfter(let type, let end): return add(type, after: end)
-    case .addSource(let type): return addFirst(type)
+    case .addSource(let type): return addSource(type)
     case .removeNode(let id): remove([id])
     case .removeWire(let wire): disconnect(wire)
     case .connect(let wire):
@@ -101,7 +102,7 @@ extension Flow {
   }
 
   /// In front of all, wired to the first node that waits for a wire.
-  private mutating func addFirst(_ type: String) -> String {
+  public mutating func addSource(_ type: String) -> String {
     let first = inOrder.first { wires(into: $0).isEmpty }
     let left = places.values.map(\.x).min() ?? CanvasGrid.column
     let y = first.flatMap { places[$0]?.y } ?? 0

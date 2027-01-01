@@ -1,0 +1,118 @@
+{
+ "version": 1,
+ "name": "Count cars",
+ "nodes": [
+  {
+   "id": "source",
+   "type": "source",
+   "set": {
+    "v": [],
+    "end": "stop"
+   }
+  },
+  {
+   "id": "cars",
+   "type": "detect",
+   "set": {
+    "look": [
+     "car",
+     "truck",
+     "bus"
+    ]
+   }
+  },
+  {
+   "id": "track",
+   "type": "track"
+  },
+  {
+   "id": "line",
+   "type": "line",
+   "set": {
+    "name": "Road"
+   }
+  },
+  {
+   "id": "crossed",
+   "type": "filter",
+   "set": {
+    "all": "any",
+    "if": [
+     {
+      "f": "Road crossed",
+      "op": "=",
+      "v": "in"
+     },
+     {
+      "f": "Road crossed",
+      "op": "=",
+      "v": "out"
+     }
+    ]
+   }
+  },
+  {
+   "id": "save",
+   "type": "save",
+   "set": {
+    "file": "cars.csv",
+    "when": "change"
+   }
+  },
+  {
+   "id": "show",
+   "type": "show"
+  }
+ ],
+ "wires": [
+  [
+   "source",
+   "cars"
+  ],
+  [
+   "cars",
+   "track"
+  ],
+  [
+   "track",
+   "line"
+  ],
+  [
+   "line",
+   "crossed"
+  ],
+  [
+   "crossed",
+   "save"
+  ],
+  [
+   "line",
+   "show"
+  ]
+ ],
+ "ui": {
+  "guide": {
+   "say": "How many cars cross a line, in each direction",
+   "steps": [
+    {
+     "say": "Choose your video or camera",
+     "node": "source",
+     "setting": "v"
+    },
+    {
+     "say": "Put the line across the road",
+     "node": "line",
+     "setting": "at"
+    },
+    {
+     "say": "Test 2 seconds of it",
+     "do": "test"
+    },
+    {
+     "say": "Run all of it",
+     "do": "run"
+    }
+   ]
+  }
+ }
+}

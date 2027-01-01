@@ -138,3 +138,12 @@ install_data(
   '../configs/yolov8n.ini',
   '../configs/yolov8n_cls.ini',
   install_dir : get_option('datadir') / 'mlstream' / 'configs')
+install_data(
+  '../tools/export_common.sh',
+  '../tools/export_deim.sh',
+  '../tools/export_plate.sh',
+  '../tools/export_ppocr.sh',
+  '../tools/export_versions.txt',
+  '../tools/export_yolo.sh',
+  install_mode : 'rwxr-xr-x',
+  install_dir : get_option('datadir') / 'mlstream' / 'tools')
