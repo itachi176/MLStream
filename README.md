@@ -434,6 +434,12 @@ commands are at the top of `tools/mlstream-host.c`). Your own node is a subclass
 files of the named models are looked for next to the library, or in
 `MLSTREAM_CONFIG_DIR`.
 
+### With the mouse: MLStream Studio
+
+`studio/` is a Mac app that builds these files: drag nodes, connect them, and
+repair what is wrong with one click. It cannot run flows yet. How to build and
+start it: [studio/README.md](studio/README.md).
+
 ## Python
 
 ### Running Python code
@@ -983,6 +989,7 @@ bindings/python/         Python package `mlstream`
 examples/python/         Python examples
 configs/                 model config files for mlinfer
 scripts/                 install
+studio/                  MLStream Studio, the Mac app (Swift)
 tools/                   demos, benchmarks, model export, sample download, dev tools
 tests/                   C and Python tests (meson test)
 .github/workflows/       CI: build and tests on GitHub

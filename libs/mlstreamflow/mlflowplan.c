@@ -1032,16 +1032,37 @@ place_model (Plan *p, guint i)
 
 /* ---- what nodes need ------------------------------------------------------ */
 
+/* A Track on another branch that follows the things of this node: a second one
+ * would be too much. -1: none. */
+static gint
+other_track (Plan *p, guint i)
+{
+  for (guint j = 0; j < p->n; j++) {
+    if (p->nodes[j].type != T_TRACK || BEFORE (j, i))
+      continue;
+    for (guint d = 0; d < p->n; d++)
+      if (p->nodes[d].type == T_DETECT && p->nodes[d].primary &&
+          BEFORE (i, d) && BEFORE (j, d))
+        return (gint) j;
+  }
+  return -1;
+}
+
 static void
 fix_needs (Plan *p, guint i, const gchar *type)
 {
+  gint track = g_str_equal (type, "track") ? other_track (p, i) : -1;
+
   for (guint j = 0; j < p->n; j++)
     if (BEFORE (i, j) && p->nodes[j].type == T_OFF &&
         g_str_equal (p->nodes[j].n->type, type)) {
       FIX ("on", NULL, "node", p->nodes[j].n->id);
       return;
     }
-  FIX ("add", NULL, "type", type, "before", p->nodes[i].n->id);
+  if (track >= 0)
+    FIX ("wire", NULL, "from", p->nodes[track].n->id, "to", p->nodes[i].n->id);
+  else
+    FIX ("add", NULL, "type", type, "before", p->nodes[i].n->id);
 }
 
 static void
@@ -1208,19 +1229,22 @@ is_built_in (const gchar *name)
       g_strv_contains (line_names, name);
 }
 
-/* "label 2" */
+/* "label 2", or "count2" after a Count of each kind: "count ..." is always the
+ * count of one of them. */
 static void
 fix_name (Plan *p, guint i, GPtrArray *gives, const gchar *key,
     const gchar *name)
 {
-  const gchar *by;
-  gchar *other = NULL;
+  const gchar *by, *gap;
+  gchar *other;
 
   if (g_strcmp0 (key, "name") != 0)
     return;
-  for (guint k = 2; !other || is_taken (p, i, gives, other, &by); k++) {
+  other = g_strdup_printf ("%s ?", name);
+  gap = is_taken (p, i, gives, other, &by) ? "" : " ";
+  for (guint k = 2; k == 2 || is_taken (p, i, gives, other, &by); k++) {
     g_free (other);
-    other = g_strdup_printf ("%s %u", name, k);
+    other = g_strdup_printf ("%s%s%u", name, gap, k);
   }
   fix_value (p, key, text_node (other), other);
   g_free (other);

@@ -1,0 +1,122 @@
+import FlowEngine
+import FlowModel
+import Foundation
+import Observation
+
+/// An open flow: what is in it, what is chosen, what is wrong with it.
+@MainActor @Observable
+public final class FlowDocument: Identifiable {
+  public nonisolated let id = UUID()
+  public let catalog: Catalog
+  @ObservationIgnored private let engine: any Engine
+
+  public private(set) var flow: Flow
+  /// nil: never saved
+  public internal(set) var file: FlowFile?
+  public private(set) var history = History()
+  public private(set) var report = FlowReport()
+  /// False until the engine has seen the newest changes.
+  public private(set) var isChecked = false
+
+  /// Chosen nodes, or one wire.
+  public var selection: Set<String> = [] {
+    didSet { if !selection.isEmpty { selectedWire = nil } }
+  }
+  public var selectedWire: Wire?
+  /// The panel of the chosen node is open.
+  public var isPanelOpen = false
+  /// A setting that an issue leads to.
+  public var shownSetting: String?
+  /// A short note on the canvas, such as why a wire was refused.
+  public var note: String?
+  /// For the alert.
+  public var problem: AppIssue?
+
+  let canvas = CanvasState()
+  @ObservationIgnored private var check: Task<Void, Never>?
+  @ObservationIgnored var onChange: () -> Void = {}
+
+  public init(flow: Flow, file: FlowFile? = nil, catalog: Catalog, engine: any Engine) {
+    self.flow = flow
+    self.file = file
+    self.catalog = catalog
+    self.engine = engine
+    self.flow.placeNewNodes()
+    look()
+  }
+
+  // MARK: Names
+
+  public var title: String {
+    if let name = flow.name, !name.isEmpty { return name }
+    return file?.url.deletingPathExtension().lastPathComponent ?? "New flow"
+  }
+
+  public var isSaved: Bool { file.map { $0.flow == flow } ?? flow.nodes.isEmpty }
+
+  /// Where the paths in the flow begin.
+  public var folder: URL {
+    file?.url.deletingLastPathComponent() ?? URL.homeDirectory
+  }
+
+  public func title(of id: String) -> String {
+    guard let node = flow[id] else { return id }
+    return catalog[node.type]?.title ?? node.type
+  }
+
+  /// The one chosen node.
+  public var selected: Node? { selection.count == 1 ? selection.first.flatMap { flow[$0] } : nil }
+
+  // MARK: Changes
+
+  /// The only way to change the flow: each change can be undone. Changes with
+  /// the same key, one after the other, are one step.
+  public func edit(_ name: String, key: String? = nil, _ change: (inout Flow) -> Void) {
+    var new = flow
+    change(&new)
+    guard new != flow else { return }
+    history.record(flow, name: name, key: key)
+    take(new)
+  }
+
+  public func undo() {
+    guard let old = history.undo(flow) else { return }
+    take(old)
+  }
+
+  public func redo() {
+    guard let new = history.redo(flow) else { return }
+    take(new)
+  }
+
+  public func endTyping() { history.endTyping() }
+
+  private func take(_ new: Flow) {
+    flow = new
+    note = nil
+    let ids = Set(flow.nodes.map(\.id))
+    if !selection.isSubset(of: ids) { selection.formIntersection(ids) }
+    if let wire = selectedWire, !flow.wires.contains(wire) { selectedWire = nil }
+    look()
+    onChange()
+  }
+
+  // MARK: Issues
+
+  /// Ask the engine what is wrong. Also after files may have come or gone.
+  public func look() {
+    isChecked = false
+    check?.cancel()
+    check = Task { [engine, flow, folder] in
+      let report = await engine.look(at: flow, folder: folder)
+      guard !Task.isCancelled else { return }
+      if report != self.report { self.report = report }
+      isChecked = true
+    }
+  }
+
+  /// For tests: wait for the engine.
+  public func settle() async { await check?.value }
+
+  public func issues(of id: String) -> [Issue] { report.issues.filter { $0.node == id } }
+}

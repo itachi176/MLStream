@@ -7,6 +7,9 @@ before 1.0 the API and ABI may change between minor versions.
 
 ### Added
 
+- MLStream Studio (`studio/`), a Mac app to build flows with the mouse: drag and
+  connect nodes, undo everything, and see at once what is wrong, with a button
+  that repairs it. Test and Preview come later
 - `mlstream-flow flow.json`: checks and runs a flow, nodes wired together in a
   JSON file (`configs/flow_plates.json`). It says what is wrong with a flow
   before it runs, prints what goes into and comes out of every node

@@ -571,6 +571,11 @@ static const struct {
         NODE ("a", "zone") "," NODE ("b", "zone") "," NODE ("out", "show"),
         "['in', 'd'], ['d', 'a'], ['a', 'b'], ['b', 'out']"),
         "b.name:name-twice"},
+  /* "count 2" would be the count of things called "2" */
+  {"name-twice-count", FLOW (SRC "," NODE ("d", "detect") ","
+        NODE ("a", "count") "," NODE ("b", "count") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'a'], ['a', 'b'], ['b', 'out']"),
+        "b.name:name-twice"},
   {"name-twice-python", FLOW (SRC "," SET ("p", "python", "'gives': "
             "[{'name': 'box', 'type': 'number'}]") "," NODE ("out", "show"),
         "['in', 'p'], ['p', 'out']"), "p.gives:name-twice"},
@@ -656,6 +661,11 @@ static const struct {
   {"same-file", FLOW (SRC "," SET ("a", "save", "'file': 'x.csv'") ","
         SET ("b", "save", "'file': 'x.csv'"), "['in', 'a'], ['in', 'b']"),
         "{'do':'value','setting':'file','say':'x_2.csv','value':'x_2.csv'}"},
+  /* a second Track would be one too many */
+  {"other-track", FLOW (SRC "," NODE ("d", "detect") "," NODE ("t", "track")
+        "," NODE ("l", "line") "," NODE ("out", "show"), "['in', 'd'], "
+        "['d', 't'], ['d', 'l'], ['t', 'out'], ['l', 'out']"),
+        "{'do':'wire','from':'t','to':'l'}"},
   {"choose", FLOW (SRC "," NODE ("d", "detect") "," NODE ("a", "detect")
         "," NODE ("b", "detect") "," NODE ("r", "readtext") ","
         NODE ("out", "show"), "['in', 'd'], ['d', 'a'], ['d', 'b'], "

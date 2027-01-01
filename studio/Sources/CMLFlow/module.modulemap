@@ -1,0 +1,5 @@
+module CMLFlow [system] {
+  header "../../../libs/include/mlstream/mlflow.h"
+  link "mlstreamflow"
+  export *
+}

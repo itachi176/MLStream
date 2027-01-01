@@ -1,0 +1,70 @@
+import AppKit
+import FlowEngine
+import FlowModel
+
+/// The button next to an issue.
+extension FlowDocument {
+  /// nil: there is nothing that a click can do here.
+  func label(of fix: Fix) -> String? {
+    let name = { (type: String) in self.catalog[type]?.title ?? type }
+    return switch fix {
+    case .value(_, let value, let say):
+      value == nil ? "Use the default" : "Use \(say ?? value?.text ?? "")"
+    case .addBefore(let type, _), .addAfter(let type, _), .addSource(let type): "Add \(name(type))"
+    case .removeNode(let id): "Delete \(title(of: id))"
+    case .removeWire: "Remove wire"
+    case .connect(let wire): "Connect to \(title(of: wire.from.node))"
+    case .turnOn(let id): "Turn on \(title(of: id))"
+    case .show: "Show me"
+    case .chooseFile: "Choose a file"
+    case .makeFolder: "Make this folder"
+    case .password, .again, .guide: nil
+    }
+  }
+
+  func apply(_ fix: Fix, of issue: Issue) {
+    switch fix {
+    case .show(let setting, _):
+      if let node = issue.node { choose(node, setting: setting) }
+    case .chooseFile(let setting, let old, _):
+      if let node = issue.node, let url = FilePanels.chooseFile(
+        like: old, kind: FilePanels.kind(of: self.setting(setting, of: node)), in: folder)
+      {
+        replaceFile(old, with: url, setting: setting, of: node)
+      }
+    case .makeFolder(let path):
+      do { try Folders.make(path) } catch {
+        problem = AppIssue(.folderFailed, error.localizedDescription)
+      }
+      look()
+    default:
+      var shown: String?
+      edit(label(of: fix) ?? "Repair") { shown = $0.apply(fix, to: issue.node, catalog: catalog) }
+      if let shown, flow[shown] != nil { choose(shown) }
+    }
+  }
+
+  func setting(_ key: String, of id: String) -> Setting? {
+    flow[id].flatMap { catalog[$0.type]?.settings.first { $0.key == key } }
+  }
+
+  /// `old` is a path in the setting, which may hold many.
+  func replaceFile(_ old: String?, with url: URL, setting key: String, of id: String) {
+    let path = FilePaths.short(url, from: folder)
+    edit("Choose File") { flow in
+      let now = flow[id]?.settings[key]
+      if let old, let now, now.replacing(old, with: path) != now {
+        flow.set(key, of: id, to: now.replacing(old, with: path))
+      } else if setting(key, of: id)?.editor == "files" {
+        flow.set(key, of: id, to: .array((now?.arrayValue ?? []) + [.string(path)]))
+      } else {
+        flow.set(key, of: id, to: .string(path))
+      }
+    }
+  }
+
+  /// To the node and the setting.
+  func go(to issue: Issue) {
+    if let node = issue.node, flow[node] != nil { choose(node, setting: issue.setting) }
+  }
+}

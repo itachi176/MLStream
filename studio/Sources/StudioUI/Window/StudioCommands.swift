@@ -1,0 +1,66 @@
+import FlowModel
+import SwiftUI
+
+/// The menu bar.
+public struct StudioCommands: Commands {
+  let workspace: Workspace?
+
+  public init(workspace: Workspace?) { self.workspace = workspace }
+
+  public var body: some Commands {
+    CommandGroup(replacing: .newItem) {
+      Button("New Flow") { workspace?.new() }.keyboardShortcut("n")
+      Button("Open…") { FilePanels.chooseFlows().forEach { workspace?.open($0) } }
+        .keyboardShortcut("o")
+      Button("Close Flow") { if let document { workspace?.close(document) } }
+        .keyboardShortcut("w")
+    }
+    CommandGroup(replacing: .saveItem) {
+      Button("Save") {
+        if let document { workspace?.save(document, place: WorkspaceAlerts.place) }
+      }
+      .keyboardShortcut("s")
+      Button("Save As…") {
+        if let document, let url = WorkspaceAlerts.place(document) {
+          workspace?.save(document, as: url)
+        }
+      }
+      .keyboardShortcut("s", modifiers: [.command, .shift])
+    }
+    CommandGroup(replacing: .undoRedo) {
+      Button("Undo \(document?.history.undoName ?? "")") { document?.undo() }
+        .keyboardShortcut("z")
+        .disabled(document?.history.undoName == nil)
+      Button("Redo \(document?.history.redoName ?? "")") { document?.redo() }
+        .keyboardShortcut("z", modifiers: [.command, .shift])
+        .disabled(document?.history.redoName == nil)
+    }
+    CommandMenu("Node") {
+      if let document, !document.selection.isEmpty {
+        NodeMenu(document: document, ids: document.selection, hasKeys: true)
+      } else {
+        Text("Choose a node first")
+      }
+    }
+    CommandGroup(before: .toolbar) {
+      Button("Show All") {
+        if let document { document.canvas.showAll(document.flow, panelIsOpen: document.isPanelOpen) }
+      }
+      .keyboardShortcut("0")
+      Button("Zoom In") { zoom(1.25) }.keyboardShortcut("+")
+      Button("Zoom Out") { zoom(0.8) }.keyboardShortcut("-")
+      Button("Tidy Up") { document?.arrange() }.keyboardShortcut("t", modifiers: [.command, .shift])
+      Divider()
+      Button("Next Flow") { workspace?.step(1) }.keyboardShortcut(.tab, modifiers: .control)
+      Button("Previous Flow") { workspace?.step(-1) }
+        .keyboardShortcut(.tab, modifiers: [.control, .shift])
+      Divider()
+    }
+  }
+
+  private var document: FlowDocument? { workspace?.current }
+
+  private func zoom(_ factor: CGFloat) {
+    if let canvas = document?.canvas { canvas.zoom(by: factor, at: canvas.middle) }
+  }
+}
