@@ -75,7 +75,7 @@ private let show = "{'id': 'out', 'type': 'show'}"
     let flow = try flow("\(source), \(detect), {'id': 't', 'type': 'track'}", "['in', 'd'], ['d', 't']")
     let report = await engine.look(at: flow, folder: folder)
     #expect(report.nodes["in"]?.after == [])
-    #expect(report.nodes["t"] == NodeReport(before: ["things"], after: ["things", "id"]))
+    #expect(report.nodes["t"]?.before == ["things"] && report.nodes["t"]?.after == ["things", "id"])
   }
 
   /// The same as the command line, which is what "ready" means.

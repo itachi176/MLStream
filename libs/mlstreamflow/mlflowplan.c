@@ -250,7 +250,8 @@ check_settings (Plan *p, Node *x)
       v = NULL;
       ok = FALSE;
     }
-    for (const MLFlowOption *o = s->options; v && o && o->value; o++)
+    for (const MLFlowOption *o = s->options; v && is_text (v) && o &&
+        o->value; o++)
       if (o->later && g_str_equal (o->value, json_node_get_string (v))) {
         BAD (x, s->key, "not-yet", "'%s' does not work yet", o->label);
         v = NULL;
@@ -631,10 +632,6 @@ check_model (Plan *p, Node *x)
     x->model.labels_file = g_build_filename (p->config_dir,
         "text_labels.txt", NULL);
     use_config (p, x, "m", "ppocrv5_det.ini");
-  } else if (x->type == T_DETECT && (g_strcmp0 (name, "face") == 0 ||
-          g_strcmp0 (name, "code") == 0)) {
-    BAD (x, "m", "not-yet", "'%s' does not work yet",
-        g_str_equal (name, "face") ? "Faces" : "Barcodes");
   } else {
     BAD (x, "m", "bad-setting", x->type == T_DETECT ?
         "expected \"deim\", \"yolo\", \"plate\", \"text\" or {\"file\": ..., "
@@ -1287,7 +1284,7 @@ type_name (MLValueType type)
       "text" : NULL;
 }
 
-static void
+static JsonObject *
 add_value (JsonArray *to, const gchar *name, const gchar *type,
     gboolean on_image, const gchar *from, gboolean groups)
 {
@@ -1301,6 +1298,7 @@ add_value (JsonArray *to, const gchar *name, const gchar *type,
   if (groups)
     json_object_set_boolean_member (o, "groups", TRUE);
   json_array_add_object_element (to, o);
+  return o;
 }
 
 static void
@@ -1309,12 +1307,19 @@ add_values_of (Plan *p, JsonArray *to, guint i, GArray *values,
 {
   for (guint m = 0; m < values->len; m++) {
     const MLFlowValueInfo *v = &g_array_index (values, MLFlowValueInfo, m);
+    JsonObject *o;
 
     if (!type_name (v->type) || *v->name == '.' || (on_image_only &&
             !v->on_image))
       continue;
-    add_value (to, v->name, type_name (v->type), v->on_image,
+    o = add_value (to, v->name, type_name (v->type), v->on_image,
         p->nodes[i].n->id, v->groups);
+    if (v->words) {
+      JsonArray *words = json_array_new ();
+      for (const gchar *const *w = v->words; *w; w++)
+        json_array_add_string_element (words, *w);
+      json_object_set_array_member (o, "words", words);
+    }
     if (makes_text (&p->nodes[i])) {
       gchar *score = g_strconcat (v->name, " score", NULL);
       add_value (to, score, "number", v->on_image, p->nodes[i].n->id, FALSE);

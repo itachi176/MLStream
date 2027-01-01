@@ -1,3 +1,4 @@
+import FlowEngine
 import FlowModel
 import Foundation
 
@@ -11,6 +12,9 @@ public struct AppIssue: Error, Sendable, Equatable, Identifiable {
     case saveFailed = "save-failed"
     case folderFailed = "folder-failed"
     case engineMissing = "engine-missing"
+    case hostDied = "host-died"
+    case hostSilent = "host-silent"
+    case hostOld = "host-old"
   }
 
   public var id: String { code.rawValue + detail }
@@ -32,6 +36,15 @@ public struct AppIssue: Error, Sendable, Equatable, Identifiable {
     }
   }
 
+  init(_ problem: HostProblem) {
+    switch problem {
+    case .missing(let text): self.init(.engineMissing, text)
+    case .died: self.init(.hostDied, "")
+    case .silent: self.init(.hostSilent, "")
+    case .old: self.init(.hostOld, "")
+    }
+  }
+
   public var title: String {
     switch code {
     case .flowUnreadable: "This file cannot be opened"
@@ -40,6 +53,9 @@ public struct AppIssue: Error, Sendable, Equatable, Identifiable {
     case .saveFailed: "The flow was not saved"
     case .folderFailed: "The folder was not made"
     case .engineMissing: "A part of MLStream is missing"
+    case .hostDied: "The engine stopped"
+    case .hostSilent: "The engine does not answer"
+    case .hostOld: "The engine is from another version"
     }
   }
 
@@ -50,7 +66,9 @@ public struct AppIssue: Error, Sendable, Equatable, Identifiable {
     case .flowChanged: "Save your version over it, or open the version in the file."
     case .saveFailed: "Save it in another place. Your changes are still here."
     case .folderFailed: "Save somewhere else."
-    case .engineMissing: "Build the engine again, then start the app again."
+    case .engineMissing, .hostOld:
+      "Build the engine again, then start the app again."
+    case .hostDied, .hostSilent: "Your flow is safe. Try again."
     }
   }
 }

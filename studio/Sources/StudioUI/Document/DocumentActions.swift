@@ -1,6 +1,7 @@
 import CoreGraphics
 import FlowEngine
 import FlowModel
+import Foundation
 
 /// Where a new node goes.
 public enum NodeTarget: Hashable, Sendable {
@@ -114,9 +115,21 @@ extension FlowDocument {
 
   // MARK: Settings
 
-  /// The value that the engine takes anyway is not written.
-  public func set(_ setting: Setting, of id: String, to value: JSONValue) {
+  /// The value that the engine takes anyway is not written. `part`: what is
+  /// changed in a long one; another part is another step to undo.
+  public func set(_ setting: Setting, of id: String, to value: JSONValue, part: String? = nil) {
     let new = value == setting.standard ? nil : value
-    edit("Change \(setting.label)", key: "\(id).\(setting.key)") { $0.set(setting.key, of: id, to: new) }
+    let key = "\(id).\(setting.key)" + (part.map { ".\($0)" } ?? "")
+    edit("Change \(setting.label)", key: key) { $0.set(setting.key, of: id, to: new) }
+  }
+
+  /// A model of the user, read in the same way as the one before.
+  public func useModel(_ url: URL, _ setting: Setting, of id: String) {
+    guard let node = flow[id] else { return }
+    var model = setting.value(in: node).objectValue ?? JSONObject()
+    model["file"] = .string(FilePaths.short(url, from: folder))
+    if model["kind"] == nil, let kind = setting.kinds.first { model["kind"] = .string(kind.value) }
+    endTyping()
+    set(setting, of: id, to: .object(model))
   }
 }

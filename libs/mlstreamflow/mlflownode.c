@@ -411,7 +411,17 @@ void
 ml_flow_values_add (GArray *values, const gchar *name, MLValueType type,
     gboolean on_image)
 {
-  MLFlowValueInfo v = { g_strdup (name), type, on_image, FALSE };
+  MLFlowValueInfo v = { g_strdup (name), type, on_image, FALSE, NULL };
+  g_array_append_val (values, v);
+}
+
+void
+ml_flow_values_add_words (GArray *values, const gchar *name,
+    const gchar *const *words, gboolean on_image)
+{
+  MLFlowValueInfo v = { g_strdup (name), ML_VALUE_TEXT, on_image, FALSE,
+    words
+  };
   g_array_append_val (values, v);
 }
 

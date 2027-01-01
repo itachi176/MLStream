@@ -51,17 +51,43 @@ static const MLFlowOption chip_options[] = {
     .restart = TRUE}
 #define CHIP {"chip", "Runs with", PICK, "\"all\"", .options = chip_options, \
     .more = TRUE, .restart = TRUE}
-#define WHERE {"on", "Look at", TEXT, "\"\"", .more = TRUE, .restart = TRUE, \
-    .editor = "node"}
+static const MLFlowOption on_options[] = {
+  {"", "the nearest Detect"}, {NULL}
+};
+#define WHERE {"on", "Look at", TEXT, "\"\"", .options = on_options, \
+    .more = TRUE, .restart = TRUE, .editor = "node"}
 
+static const MLFlowOption detect_models[] = {
+  {"deim", "Everyday things", .note = "DEIM-N, 80 kinds: people, cars, dogs, "
+        "bottles. License Apache-2.0."},
+  {"yolo", "Everyday things, faster", .note = "YOLOv8n, 80 kinds. License "
+        "AGPL-3.0: ask a lawyer before you sell a product with it."},
+  {"plate", "Number plates", .note = "YOLOv9-t. Works best after Crop. "
+        "License MIT."},
+  {"text", "Text", .note = "PP-OCRv5: where text is. Read text then reads it. "
+        "License Apache-2.0."},
+  {"face", "Faces", .later = TRUE}, {"code", "Barcodes", .later = TRUE},
+  {NULL}
+};
+static const MLFlowOption detect_kinds[] = {
+  {"yolo", "YOLOv8, YOLO11"}, {"detr", "RT-DETR, D-FINE, DEIM"}, {NULL}
+};
+static const MLFlowOption look_options[] = { {"all", "everything"}, {NULL} };
+static const MLFlowOption classify_models[] = {
+  {"yolo", "1000 kinds of things", .note = "YOLOv8n-cls. License AGPL-3.0: "
+        "ask a lawyer before you sell a product with it."},
+  {NULL}
+};
 static const MLFlowOption twin_options[] = {
   {"one", "keep the better"}, {"both", "keep both"}, {NULL}
 };
 static const MLFlowSetting detect_settings[] = {
   /* "deim", "yolo", "plate", "text" or {"file": "my.mlpackage", "kind": "yolo"} */
-  {"m", "Find with", JSON, "\"deim\"", .restart = TRUE, .editor = "model"},
+  {"m", "Find with", JSON, "\"deim\"", .options = detect_models,
+      .restart = TRUE, .editor = "model", .kinds = detect_kinds},
   SCORE,
-  {"look", "Look for", JSON, "\"all\"", .restart = TRUE, .editor = "labels"},
+  {"look", "Look for", JSON, "\"all\"", .options = look_options,
+      .restart = TRUE, .editor = "labels"},
   /* null: 1, and 5 behind a Crop of each thing */
   {"n", "Runs on one image of", NUMBER, "null", 1, 100, 1},
   {"twin", "Two names for one thing", PICK, "\"one\"",
@@ -75,7 +101,8 @@ static const MLFlowSetting detect_settings[] = {
 };
 static const MLFlowSetting classify_settings[] = {
   /* "yolo" or {"file": "my.mlpackage"} */
-  {"m", "Model", JSON, "\"yolo\"", .restart = TRUE, .editor = "model"},
+  {"m", "Model", JSON, "\"yolo\"", .options = classify_models,
+      .restart = TRUE, .editor = "model"},
   SCORE,
   WHERE,
   {"name", "Name of the value", TEXT, "\"label\"", .restart = TRUE,
@@ -133,7 +160,7 @@ static const MLFlowSetting crop_settings[] = {
   {"of", "Cut out", PICK, "\"each\"", .options = of_options,
       .restart = TRUE},
   /* two corners for each source */
-  {"at", "Area", JSON, "null", .only = "of=area", .editor = "box"},
+  {"at", "Area", JSON, "null", 2, 2, .only = "of=area", .editor = "box"},
   {"pad", "Space around each thing", NUMBER, "0", 0, 100, 5, "%",
       .only = "of=each"},
   {NULL}
@@ -204,6 +231,22 @@ set_text (JsonObject *o, const gchar *key, const gchar *text)
     json_object_set_string_member (o, key, text);
 }
 
+static void
+set_options (JsonObject *o, const gchar *key, const MLFlowOption *list)
+{
+  JsonArray *a = json_array_new ();
+
+  for (const MLFlowOption *p = list; p->value; p++) {
+    JsonObject *q = json_object_new ();
+    set_text (q, "value", p->value);
+    set_text (q, "label", p->label);
+    set_text (q, "note", p->note);
+    json_object_set_boolean_member (q, "ready", !p->later);
+    json_array_add_object_element (a, q);
+  }
+  json_object_set_array_member (o, key, a);
+}
+
 static JsonObject *
 setting_json (const MLFlowSetting *s)
 {
@@ -222,17 +265,14 @@ setting_json (const MLFlowSetting *s)
     json_object_set_double_member (o, "step", s->step);
     set_text (o, "unit", s->unit);
   }
-  if (s->options) {
-    JsonArray *a = json_array_new ();
-    for (const MLFlowOption *p = s->options; p->value; p++) {
-      JsonObject *q = json_object_new ();
-      set_text (q, "value", p->value);
-      set_text (q, "label", p->label);
-      json_object_set_boolean_member (q, "ready", !p->later);
-      json_array_add_object_element (a, q);
-    }
-    json_object_set_array_member (o, "options", a);
+  if (s->type == ML_FLOW_SETTING_JSON && s->max > 0) {
+    json_object_set_double_member (o, "min", s->min);
+    json_object_set_double_member (o, "max", s->max);
   }
+  if (s->options)
+    set_options (o, "options", s->options);
+  if (s->kinds)
+    set_options (o, "kinds", s->kinds);
   set_text (o, "editor", s->editor);
   set_text (o, "only", s->only);
   json_object_set_boolean_member (o, "more", s->more);

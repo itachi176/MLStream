@@ -51,7 +51,24 @@ struct SmallButtonStyle: ButtonStyle {
       .padding(.horizontal, 10)
       .frame(height: 26)
       .background(configuration.isPressed ? Look.soft : Look.panel, in: .rect(cornerRadius: 7))
-      .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Color(hex: 0xCDD2D9)) }
+      .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Look.edge) }
+      .contentShape(.rect)
+  }
+}
+
+/// Dashed: one more of what is above.
+struct AddButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .font(.system(size: 12, weight: .medium))
+      .foregroundStyle(Look.ink)
+      .padding(.horizontal, 10)
+      .frame(height: 26)
+      .background(configuration.isPressed ? Look.soft : .clear, in: .rect(cornerRadius: 7))
+      .overlay {
+        RoundedRectangle(cornerRadius: 7)
+          .strokeBorder(Look.edge, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+      }
       .contentShape(.rect)
   }
 }

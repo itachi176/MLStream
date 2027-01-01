@@ -74,9 +74,12 @@ static const MLFlowOption whens[] = {
   {"gone", "the thing is gone"}, {"line", "it crosses a line"},
   {"time", "some time is over"}, {NULL}
 };
+static const MLFlowOption whats[] = {
+  {"", "the last text or label before it"}, {NULL}
+};
 static const MLFlowSetting settings[] = {
-  /* "": what the nearest Read text or Classify says */
-  {"what", "Best of", ML_FLOW_SETTING_TEXT, "\"\"", .editor = "value"},
+  {"what", "Best of", ML_FLOW_SETTING_TEXT, "\"\"", .options = whats,
+      .editor = "value"},
   {"keep", "Keep", ML_FLOW_SETTING_PICK, "\"most\"", .options = keeps},
   {"when", "Send it when", ML_FLOW_SETTING_PICK, "\"gone\"",
       .options = whens},

@@ -1,6 +1,7 @@
 import FlowEngine
 import FlowModel
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import StudioUI
@@ -22,6 +23,9 @@ struct FakeEngine: Engine {
 
   func catalog() throws -> Catalog { Catalog(try JSONValue(parsing: Self.json))! }
   func look(at flow: Flow, folder: URL) async -> FlowReport { FlowReport() }
+  func still(of video: Video, at second: Double) async throws(StillProblem) -> Still {
+    throw .host(.missing("fake"))
+  }
 }
 
 @MainActor @Suite struct WorkspaceTests {
@@ -56,13 +60,27 @@ struct FakeEngine: Engine {
     #expect(type.summary(of: document.flow["blur"]!) == "a lot")
     document.set(type.settings[0], of: "blur", to: "soft")
     #expect(document.flow["blur"]!.settings.isEmpty, "the default is not written")
+
+    // an editor that nobody has heard of is a line of JSON, and is drawn
+    document.set(type.settings[1], of: "blur", to: ["a": [1, 2]])
+    let view = NSHostingView(
+      rootView: SettingsForm(document: document, node: document.flow["blur"]!, type: type)
+        .frame(width: 440, height: 300))
+    view.frame = CGRect(x: 0, y: 0, width: 440, height: 300)
+    view.layoutSubtreeIfNeeded()
+    func fields(_ view: NSView) -> [String] {
+      (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(fields)
+    }
+    #expect(fields(view).contains { $0.contains(#""a""#) })
   }
 
   /// To the last byte, with every flow of the repository.
   @Test func savingChangesNothing() throws {
     let configs = repo.appending(path: "configs")
-    let files = try FileManager.default.contentsOfDirectory(at: configs, includingPropertiesForKeys: nil)
-      .filter { $0.lastPathComponent.hasPrefix("flow") && $0.pathExtension == "json" }
+    let files = try FileManager.default.contentsOfDirectory(
+      at: configs, includingPropertiesForKeys: nil
+    )
+    .filter { $0.lastPathComponent.hasPrefix("flow") && $0.pathExtension == "json" }
     #expect(files.count >= 2)
     let workspace = try workspace()
     for file in files {

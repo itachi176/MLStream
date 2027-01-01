@@ -9,7 +9,10 @@ before 1.0 the API and ABI may change between minor versions.
 
 - MLStream Studio (`studio/`), a Mac app to build flows with the mouse: drag and
   connect nodes, undo everything, and see at once what is wrong, with a button
-  that repairs it. Test and Preview come later
+  that repairs it. Every setting has a field of its own: lines and areas are drawn
+  on a picture of the video, tests and names are chosen from what a node really
+  gets, and a new name can be changed in all nodes that use it. Test and Preview
+  come later
 - `mlstream-flow flow.json`: checks and runs a flow, nodes wired together in a
   JSON file (`configs/flow_plates.json`). It says what is wrong with a flow
   before it runs, prints what goes into and comes out of every node
@@ -36,7 +39,8 @@ before 1.0 the API and ABI may change between minor versions.
   own (JSON lines, pictures over `mlstream/mlpictureport.h`); a repair for each
   issue and a list of all codes in the catalog; `ml_flow_about()` (values and
   names to choose from); the callback `frame` with the clean pictures of a
-  test; `editor` for settings; `"off": true` for a node
+  test; `editor` for settings, with the models that there are and their
+  licenses; `"off": true` for a node
 - Flows check before they run that files, folders and Python are there
 - Flows and `ml-source-reconnect` say why there is no picture: wrong password,
   wrong path, other format, or no answer; and `stuck` after 10 s without images

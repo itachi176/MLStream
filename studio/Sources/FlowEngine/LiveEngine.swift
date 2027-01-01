@@ -12,7 +12,15 @@ public actor LiveEngine: Engine {
   private let queue = DispatchSerialQueue(label: "engine", qos: .userInitiated)
   public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
+  private let stills = StillMaker()
+
   public init() {}
+
+  public nonisolated func still(of video: Video, at second: Double) async throws(StillProblem)
+    -> Still
+  {
+    try await stills.still(of: video, at: second)
+  }
 
   public func catalog() throws -> Catalog {
     guard let text = Self.take(ml_flow_catalog()), let json = try? JSONValue(parsing: text),

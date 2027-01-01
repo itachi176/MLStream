@@ -56,9 +56,11 @@ static const MLFlowOption hows[] = {
 static const MLFlowOption overs[] = {
   {"now", "this image"}, {"min", "a minute"}, {"hour", "an hour"}, {NULL}
 };
+static const MLFlowOption bys[] = { {"all", "all together"}, {NULL} };
 static const MLFlowSetting settings[] = {
   {"how", "Count", ML_FLOW_SETTING_PICK, "\"things\"", .options = hows},
-  {"by", "Count each", ML_FLOW_SETTING_TEXT, "\"name\"", .editor = "value"},
+  {"by", "Count each", ML_FLOW_SETTING_TEXT, "\"name\"", .options = bys,
+      .editor = "value"},
   {"over", "Over", ML_FLOW_SETTING_PICK, "\"now\"", .options = overs},
   {"name", "Name", ML_FLOW_SETTING_TEXT, "\"count\"", .editor = "name"},
   {NULL}

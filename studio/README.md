@@ -4,9 +4,11 @@ A Mac app to build flows with the mouse: nodes, wires, settings, and a repair
 next to each issue. It opens and saves the same JSON files that `mlstream-flow`
 runs.
 
-Not ready yet: Test and Preview (the buttons are grey), and special fields for
-models, lines, areas and rules (they are text fields for now). Until then run a
-saved flow with `build/tools/mlstream-flow flow.json`.
+Not ready yet: Test and Preview (the buttons are grey). Until then run a saved
+flow with `build/tools/mlstream-flow flow.json`.
+
+Passwords of cameras are kept in the file of the flow for now, as plain text. The
+app says so next to the address.
 
 ## Build and start
 
@@ -34,6 +36,23 @@ it, open the folder `studio` in Xcode: there is no project file.
 | `Cmd 0`, `Cmd +`, `Cmd -` | see all, zoom |
 | `Cmd N`, `Cmd O`, `Cmd S`, `Cmd W` | new, open, save, close a flow |
 
+## Settings
+
+Click a node. Each kind of setting has its own field:
+
+| Setting | How to change it |
+|---|---|
+| Videos | choose them or drop them from the Finder; shows a picture and the length |
+| Cameras | type the address, `Try it` gets one picture |
+| Model | one that the engine knows, with its license, or your own Core ML file |
+| Look for | everything, or names from the list of the model |
+| Line, area, box | drag the points on a picture of your video, for all videos or only one. The arrows at the top right open it large, with a slider for the time |
+| Tests of Filter and If | a value, a comparison, and a number, a name or a text. Only what this node really gets is in the list |
+| Names of values | when you change one, `Change there too` renames it in the nodes that use it |
+| Code | with numbers of the lines |
+
+`#` in "looks like" is any digit, `@` any letter.
+
 ## Parts
 
 ```
@@ -43,13 +62,15 @@ MLStreamStudio -> StudioUI -> FlowEngine -> FlowModel
 | Part | What it does |
 |---|---|
 | `FlowModel` | reads, writes and changes flows; undo. Keeps everything in a file that it does not know |
-| `FlowEngine` | the only part that calls the C library: the catalog of nodes, issues and their repairs |
+| `FlowEngine` | the only part that calls the C library: the catalog of nodes, issues and their repairs. Starts `mlstream-host`, another process, to get pictures of videos and cameras |
 | `StudioUI` | the window |
 | `MLStreamStudio` | starts the app |
 
 The app has no rules of its own about flows. Nodes, settings, texts and repairs
 come from the catalog of the engine: a new node in the engine shows up in the
-app without a change here.
+app without a change here. Fields for settings are in
+`StudioUI/Settings/Editors`, one for each `editor` of the catalog; a setting with
+an unknown `editor` is a line of text.
 
 Do not name a folder `Models`, `Samples`, `Docs`, `Build` or `Dist`: the
 `.gitignore` of the repository leaves these out.

@@ -29,7 +29,7 @@ static const MLFlowOption spots[] = {
 static const MLFlowSetting settings[] = {
   {"at", "Area", ML_FLOW_SETTING_JSON,
       "{\"*\":[[0.25,0.25],[0.75,0.25],[0.75,0.75],[0.25,0.75]]}",
-      .editor = "area"},
+      3, 20, .editor = "area"},
   {"spot", "Point that counts", ML_FLOW_SETTING_PICK, "\"feet\"",
       .options = spots},
   {"name", "Name", ML_FLOW_SETTING_TEXT, "\"Area 1\"", .editor = "name"},
@@ -109,9 +109,10 @@ zone_process (MLFlowNode *node, MLFlowFrame *frame)
 static void
 zone_gives (MLFlowNode *node, GArray *values)
 {
+  static const gchar *const words[] = { "inside", "outside", NULL };
   MLFlowZone *self = (MLFlowZone *) node;
 
-  ml_flow_values_add (values, self->name, ML_VALUE_TEXT, FALSE);
+  ml_flow_values_add_words (values, self->name, words, FALSE);
   if (*self->name) {
     ml_flow_values_add (values, g_quark_to_string (self->q_in),
         ML_VALUE_NUMBER, TRUE);

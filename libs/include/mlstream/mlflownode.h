@@ -58,6 +58,7 @@ typedef struct {
   const gchar *value;
   const gchar *label;
   gboolean later;               /* planned: an error for now */
+  const gchar *note;            /* one more sentence, or NULL */
 } MLFlowOption;
 
 /* The only description of a setting: values are checked against it, and an
@@ -68,9 +69,12 @@ typedef struct {
   MLFlowSettingType type;
   /* default, as JSON: "3", "\"all\"", "[]"; "null": the node decides */
   const gchar *def;
-  gdouble min, max, step;       /* NUMBER; step >= 1: whole numbers */
+  /* NUMBER; step >= 1: whole numbers. line, area, box: how many points */
+  gdouble min, max, step;
   const gchar *unit;
-  const MLFlowOption *options;  /* PICK; ends with a NULL value */
+  /* PICK: all there are. TEXT, JSON: what it may be, too. Ends with a NULL
+   * value. */
+  const MLFlowOption *options;
   const gchar *only;            /* "from=file": used with this value only */
   gboolean more;                /* rarely changed: under "More settings" */
   gboolean restart;             /* a running flow must start again for it */
@@ -84,6 +88,7 @@ typedef struct {
    *   save             a file to write       code     a program
    *   outputs          names and types of values */
   const gchar *editor;
+  const MLFlowOption *kinds;    /* model: "kind" of a file; NULL: no kinds */
 } MLFlowSetting;
 
 typedef enum {
@@ -116,6 +121,7 @@ typedef struct {
   MLValueType type;
   gboolean on_image;            /* of the image, not of a row */
   gboolean groups;              /* also "<name> car", "<name> truck", ... */
+  const gchar *const *words;    /* static: all that a text can be, or NULL */
 } MLFlowValueInfo;
 
 guint ml_flow_node_info_get_n_ports (const MLFlowNodeInfo *info);
@@ -259,6 +265,9 @@ void ml_flow_node_set_report (MLFlowNode *self, MLFlowNodeReport report,
 MLFlowNodeFlags ml_flow_node_needs (MLFlowNode *self);
 void ml_flow_node_gives (MLFlowNode *self, GArray *values);
 void ml_flow_node_reads (MLFlowNode *self, GPtrArray *names);
+/* A text that is always one of these words; `words` ends with NULL and stays. */
+void ml_flow_values_add_words (GArray *values, const gchar *name,
+    const gchar *const *words, gboolean on_image);
 void ml_flow_values_add (GArray *values, const gchar *name, MLValueType type,
     gboolean on_image);
 

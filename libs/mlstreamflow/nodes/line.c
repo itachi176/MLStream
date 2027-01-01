@@ -52,7 +52,7 @@ static const MLFlowOption dirs[] = {
 };
 static const MLFlowSetting settings[] = {
   {"at", "Line", ML_FLOW_SETTING_JSON, "{\"*\":[[0.1,0.5],[0.9,0.5]]}",
-      .editor = "line"},
+      2, 2, .editor = "line"},
   {"dir", "Count", ML_FLOW_SETTING_PICK, "\"both\"", .options = dirs},
   {"name", "Name", ML_FLOW_SETTING_TEXT, "\"Door\"", .editor = "name"},
   {NULL}
@@ -213,13 +213,15 @@ line_process (MLFlowNode *node, MLFlowFrame *frame)
 static void
 line_gives (MLFlowNode *node, GArray *values)
 {
+  static const gchar *const sides[] = { "left side", "right side", NULL };
+  static const gchar *const ways[] = { "in", "out", NULL };
   MLFlowLine *self = (MLFlowLine *) node;
 
-  ml_flow_values_add (values, self->name, ML_VALUE_TEXT, FALSE);
+  ml_flow_values_add_words (values, self->name, sides, FALSE);
   if (!*self->name)
     return;
-  ml_flow_values_add (values, g_quark_to_string (self->q_crossed),
-      ML_VALUE_TEXT, FALSE);
+  ml_flow_values_add_words (values, g_quark_to_string (self->q_crossed),
+      ways, FALSE);
   if (self->in)
     ml_flow_values_add (values, g_quark_to_string (self->q_in),
         ML_VALUE_NUMBER, TRUE);

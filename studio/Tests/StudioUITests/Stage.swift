@@ -76,7 +76,9 @@ final class Stage {
     for i in 1...steps {
       let t = CGFloat(i) / CGFloat(steps)
       try await Task.sleep(for: .milliseconds(8))
-      send(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t))
+      send(
+        .leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
+      )
     }
     try await Task.sleep(for: .milliseconds(20))
     send(.leftMouseUp, to)
@@ -135,9 +137,9 @@ final class Stage {
   // MARK: Picture
 
   /// STUDIO_PICTURES=folder keeps pictures of the window there.
-  func picture(_ name: String) throws {
+  func picture(_ name: String, of other: NSWindow? = nil) throws {
     guard let folder = ProcessInfo.processInfo.environment["STUDIO_PICTURES"] else { return }
-    let view = window.contentView!.superview!
+    let view = (other ?? window).contentView!.superview!
     let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
     view.cacheDisplay(in: view.bounds, to: image)
     try image.representation(using: .png, properties: [:])!

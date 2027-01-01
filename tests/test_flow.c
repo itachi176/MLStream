@@ -776,6 +776,15 @@ test_about (void)
   json_node_unref (n);
   g_free (text);
   ml_flow_free (flow);
+
+  flow = flow_new (FLOW (SRC "," NODE ("d", "detect") "," NODE ("t", "track")
+          "," NODE ("l", "line") "," NODE ("f", "filter"),
+          "['in', 'd'], ['d', 't'], ['t', 'l'], ['l', 'f']"));
+  text = ml_flow_about (flow);
+  g_assert_nonnull (strstr (text, "\"left side\""));
+  g_assert_nonnull (strstr (text, "\"words\""));
+  g_free (text);
+  ml_flow_free (flow);
 }
 
 static void
@@ -954,6 +963,37 @@ test_passwords (void)
 }
 
 /* The settings that the nodes really take are those in the catalog. */
+/* What the catalog offers is not refused, unless it says so. */
+static void
+check_options (const gchar *type, const gchar *key, JsonObject *s,
+    const gchar *list, const gchar *format)
+{
+  JsonArray *a = json_object_has_member (s, list) ?
+      json_object_get_array_member (s, list) : NULL;
+
+  for (guint i = 0; a && i < json_array_get_length (a); i++) {
+    JsonObject *o = json_array_get_object_element (a, i);
+    gchar **parts = g_strsplit (format, "%s", 2);
+    gchar *value = g_strjoinv (json_object_get_string_member (o, "value"),
+        parts);
+    MLFlow *flow = flow_new ("{'version': 1, 'nodes': [{'id': 'x', 'type': "
+        "'%s', 'set': {'%s': %s}}]}", type, key, value);
+    gchar *issues = issues_of (flow);
+    const gchar *code = json_object_get_boolean_member (o, "ready") ?
+        "bad-setting" : "not-yet";
+    gchar *bad = g_strdup_printf ("x.%s:%s", key, code);
+
+    g_assert_cmpstr (json_object_get_string_member (o, "label"), !=, "");
+    if (!strstr (issues, bad) == !json_object_get_boolean_member (o, "ready"))
+      g_error ("%s.%s = %s: %s", type, key, value, issues);
+    g_free (bad);
+    g_free (issues);
+    ml_flow_free (flow);
+    g_free (value);
+    g_strfreev (parts);
+  }
+}
+
 static void
 test_catalog (void)
 {
@@ -1006,6 +1046,8 @@ test_catalog (void)
       g_free (json);
       ml_flow_free (flow);
       json_node_unref (node);
+      check_options (type, key, s, "options", "'%s'");
+      check_options (type, key, s, "kinds", "{'file': 'x', 'kind': '%s'}");
     }
   }
   g_assert_cmpuint (ready, >=, 16);

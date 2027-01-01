@@ -45,5 +45,5 @@ struct ValueField: View {
       text.split(separator: ",").map { .string($0.trimmingCharacters(in: .whitespaces)) })
   }
 
-  private var isList: Bool { ["labels", "cameras"].contains(setting.editor) }
+  private var isList: Bool { setting.standard.arrayValue != nil }
 }

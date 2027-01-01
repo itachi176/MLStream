@@ -62,8 +62,8 @@ gchar *ml_flow_catalog (void);
  *                       "from": "read"}, ...],
  *           "gives": [...], "things": [{"from": "car", "names": ["car"]}]}}
  * before, after: there is a Detect, Track, Read text before it (or it is one).
- * values: those it may use ("groups": also NAME car, NAME truck, ...); gives:
- * its own. things: what each Detect before it looks for; names null: only
+ * values: those it may use ("groups": also NAME car, NAME truck, ...; "words":
+ * all that this text can be); gives: its own. things: what each Detect before it looks for; names null: only
  * known to the model. A Detect also has "labels": all that its model knows. */
 gchar *ml_flow_about (MLFlow *flow);
 

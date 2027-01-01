@@ -8,6 +8,10 @@ enum Look {
   static let panel = Color.white
   static let hair = Color(hex: 0xE4E7EB)
   static let soft = Color(hex: 0xECEFF3)
+  /// Around fields and small buttons.
+  static let edge = Color(hex: 0xCDD2D9)
+  /// Lines and areas on a picture.
+  static let shape = Color(hex: 0x6A4CE2)
   static let wire = Color(hex: 0xA9B0BA)
   static let red = Color(hex: 0xC22029)
   static let orange = Color(hex: 0xA65B00)

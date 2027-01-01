@@ -31,6 +31,10 @@ public final class FlowDocument: Identifiable {
   public var note: String?
   /// For the alert.
   public var problem: AppIssue?
+  /// Other nodes still use the old name of a value.
+  public internal(set) var renaming: Renaming?
+  /// Pictures of the videos and cameras.
+  let stills: Stills
 
   let canvas = CanvasState()
   @ObservationIgnored private var check: Task<Void, Never>?
@@ -41,6 +45,7 @@ public final class FlowDocument: Identifiable {
     self.file = file
     self.catalog = catalog
     self.engine = engine
+    stills = Stills(engine: engine, catalog: catalog)
     self.flow.placeNewNodes()
     look()
   }
@@ -94,6 +99,7 @@ public final class FlowDocument: Identifiable {
   private func take(_ new: Flow) {
     flow = new
     note = nil
+    renaming = nil
     let ids = Set(flow.nodes.map(\.id))
     if !selection.isSubset(of: ids) { selection.formIntersection(ids) }
     if let wire = selectedWire, !flow.wires.contains(wire) { selectedWire = nil }

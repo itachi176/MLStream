@@ -436,8 +436,9 @@ files of the named models are looked for next to the library, or in
 
 ### With the mouse: MLStream Studio
 
-`studio/` is a Mac app that builds these files: drag nodes, connect them, and
-repair what is wrong with one click. It cannot run flows yet. How to build and
+`studio/` is a Mac app that builds these files: drag nodes, connect them, draw
+lines and areas on a picture of your video, and repair what is wrong with one
+click. It cannot run flows yet. How to build and
 start it: [studio/README.md](studio/README.md).
 
 ## Python

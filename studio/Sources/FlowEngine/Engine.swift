@@ -9,6 +9,8 @@ public protocol Engine: Sendable {
   /// What is wrong with a flow, and what its nodes can choose from. Paths in it
   /// begin in `folder`.
   func look(at flow: Flow, folder: URL) async -> FlowReport
+  /// One picture of a video or camera, at about this second of a video.
+  func still(of video: Video, at second: Double) async throws(StillProblem) -> Still
 }
 
 public struct FlowReport: Sendable, Equatable {
@@ -19,23 +21,5 @@ public struct FlowReport: Sendable, Equatable {
   public init(issues: [Issue] = [], nodes: [String: NodeReport] = [:]) {
     self.issues = issues
     self.nodes = nodes
-  }
-}
-
-/// What there is for a node: "things", "id", "text", as in `NodeType.needs`.
-public struct NodeReport: Sendable, Equatable {
-  public var before: Set<String>
-  public var after: Set<String>
-
-  public init(before: Set<String> = [], after: Set<String> = []) {
-    self.before = before
-    self.after = after
-  }
-
-  init(_ o: JSONObject) {
-    let list = { (key: String) in
-      Set(o[key]?.arrayValue?.compactMap(\.stringValue) ?? [])
-    }
-    self.init(before: list("before"), after: list("after"))
   }
 }
