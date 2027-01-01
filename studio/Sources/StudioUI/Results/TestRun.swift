@@ -39,8 +39,6 @@ final class TestRun {
   private(set) var explanations: [Explanation] = []
   /// The flow has changed since then.
   var isOld = false
-  /// Python code that nobody here has allowed yet.
-  var asks: [Node] = []
 
   /// The shown image: all nodes show the same one.
   var current = 0

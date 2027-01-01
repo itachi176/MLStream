@@ -303,11 +303,18 @@ full_path (Plan *p, const gchar *path)
 }
 
 static const gchar *
-password_for (Plan *p, const gchar *host)
+password_for (Plan *p, const gchar *user, gsize len, const gchar *host)
 {
-  const gchar *pw = g_hash_table_lookup (p->flow->passwords, host);
-  gchar *var;
+  /* "me%40home" is the name "me@home" */
+  gchar *plain = g_uri_unescape_segment (user, user + len, NULL);
+  gchar *both = plain ? g_strdup_printf ("%s@%s", plain, host) :
+      g_strdup_printf ("%.*s@%s", (gint) len, user, host), *var;
+  const gchar *pw = g_hash_table_lookup (p->flow->passwords, both);
 
+  g_free (plain);
+  g_free (both);
+  if (!pw)
+    pw = g_hash_table_lookup (p->flow->passwords, host);
   if (!pw)
     pw = g_hash_table_lookup (p->flow->passwords, "");
   if (pw)
@@ -336,7 +343,7 @@ with_password (Plan *p, const gchar *url)
   host = g_strndup (at + 1, end - at - 1);
   if (host[0] != '[' && strchr (host, ':'))
     *strchr (host, ':') = '\0';
-  pw = password_for (p, host);
+  pw = password_for (p, start, (gsize) (at - start), host);
   g_free (host);
   if (!pw)
     return g_strdup (url);
@@ -1991,12 +1998,18 @@ add_show (GPtrArray *show, Plan *p, guint i, const Node *source, gint index)
   const Node *x = &p->nodes[i];
   FlowElement *e = element (show, "mltiler", x, "-GRID", index);
   guint64 seen = x->plan.upstream;
-  guint w, h;
+  guint w, h, columns = 1, rows;
   gchar *shapes;
 
   picture_size (source, &w, &h);
-  set (e, "width", "%u", MIN (w, 1920));
-  set (e, "height", "%u", MIN (h, 1080));
+  w = MIN (w, 1920);
+  h = MIN (h, 1080);
+  /* as mltiler does it; each video keeps its shape, also in a grid of 2 x 1 */
+  while (columns * columns < p->uris->len)
+    columns++;
+  rows = (MAX (p->uris->len, 1) + columns - 1) / columns;
+  set (e, "width", "%u", w);
+  set (e, "height", "%u", h / columns * rows);
 
   e = element (show, "mlosd", x, NULL, index);
   set (e, "display-bbox", "%s", json_node_get_boolean (get (x, "draw")) ?

@@ -379,7 +379,7 @@ write_picture (const Line *l, GError **error)
 }
 
 static gboolean
-write_line (Line *l, gchar **last_picture, GError **error)
+write_line (Line *l, gchar **last_picture, FlowDone *done, GError **error)
 {
   gchar *text;
   gboolean ok;
@@ -397,6 +397,8 @@ write_line (Line *l, gchar **last_picture, GError **error)
   ok = fprintf (l->to->fp, "%s\n", text) > 0;
   if (!ok)
     set_write_error (error, "cannot write", l->to->path);
+  else
+    ml_flow_done_add (done, l->o);
   g_free (text);
   return ok;
 }
@@ -410,6 +412,17 @@ flush (Target *t, GError **error)
   return FALSE;
 }
 
+/* It is in the file now. */
+static void
+say_done (MLFlowSave *self, FlowDone *done, const Target *t)
+{
+  gchar *text = t ? ml_flow_done_say (done, "file", t->path) : NULL;
+
+  if (text)
+    ml_flow_node_did (ML_FLOW_NODE (self), text);
+  g_free (text);
+}
+
 static gpointer
 write_thread (gpointer data)
 {
@@ -417,6 +430,7 @@ write_thread (gpointer data)
   Target *now = NULL;
   gchar *last_picture = NULL;
   gint64 flushed = g_get_monotonic_time ();
+  FlowDone done = { 0 };
   gboolean written;
   GError *err = NULL;
   Line *l;
@@ -443,18 +457,20 @@ write_thread (gpointer data)
 
     if (l) {
       if (now != l->to) {
-        flush (now, &err);
+        if (flush (now, &err))
+          say_done (self, &done, now);
         target_unref (now);
         now = target_ref (l->to);
       }
       if (!err)
-        write_line (l, &last_picture, &err);
+        write_line (l, &last_picture, &done, &err);
       line_free (l);
     }
     written = !err && (!l || g_get_monotonic_time () >= flushed +
         G_TIME_SPAN_SECOND);
     if (written) {
-      flush (now, &err);
+      if (flush (now, &err))
+        say_done (self, &done, now);
       flushed = g_get_monotonic_time ();
     }
     g_mutex_lock (&self->lock);
@@ -464,8 +480,9 @@ write_thread (gpointer data)
   }
   g_mutex_unlock (&self->lock);
 
-  if (!err)
-    flush (now, &err);
+  if (!err && flush (now, &err))
+    say_done (self, &done, now);
+  ml_flow_done_clear (&done);
   if (err)
     ml_flow_node_fail_error (ML_FLOW_NODE (self), err);
   g_clear_error (&err);

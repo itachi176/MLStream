@@ -257,6 +257,7 @@ test_show (void)
   for (guint slow = 0; slow < 2; slow++) {
     Seen s;
     MLPicturePort *port = listen_for (&s);
+    JsonObject *o;
     gint64 t;
     Host h;
 
@@ -267,6 +268,12 @@ test_show (void)
     tell (&h, "{'do': 'start', 'n': 1, 'dir': '%s', 'pictures': true, "
         "'flow': " FLOW ("stop") "}", tmp);
     wait_for (&h, "started");
+    o = wait_for (&h, "did");
+    g_assert_cmpint (NUMBER (o, "run"), ==, 1);
+    g_assert_cmpstr (json_object_get_string_member (o, "node"), ==, "s");
+    g_assert_cmpint (NUMBER (o, "count"), >, 0);
+    g_assert_true (g_str_has_suffix (json_object_get_string_member (o,
+                "file"), "/out.csv"));
     wait_for (&h, "ended");
     t = g_get_monotonic_time () - t;
     g_test_message ("%u pictures in %g s", count (&s, ML_PICTURE_SHOW), t / 1e6);

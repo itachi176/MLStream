@@ -65,6 +65,7 @@ struct SettingsForm: View {
 private struct IssueBox: View {
   let document: FlowDocument
   let issue: Issue
+  @Environment(\.isNarrow) private var isNarrow
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 9) {
@@ -74,10 +75,13 @@ private struct IssueBox: View {
         Text([issue.sentence, kind?.help ?? ""].joined(separator: " "))
           .font(.system(size: 12))
           .foregroundStyle(Look.ink2)
+        if isNarrow, !isShownBelow {
+          FixButton(document: document, issue: issue).padding(.top, 4)
+        }
       }
       .fixedSize(horizontal: false, vertical: true)
-      Spacer(minLength: 8)
-      if !isShownBelow { FixButton(document: document, issue: issue) }
+      Spacer(minLength: isNarrow ? 0 : 8)
+      if !isNarrow, !isShownBelow { FixButton(document: document, issue: issue) }
     }
     .padding(12)
     .background(

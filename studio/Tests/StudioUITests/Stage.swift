@@ -20,7 +20,7 @@ final class Stage {
   {
     NSApplication.shared.setActivationPolicy(.accessory)
     takeFirstClicks
-    let engine = LiveEngine()
+    let engine = LiveEngine(passwords: MemoryPasswords())
     let catalog = try await engine.catalog()
     let folder = URL.temporaryDirectory.appending(path: "studio-\(UUID().uuidString)")
     workspace = Workspace(

@@ -38,6 +38,19 @@ public final class FlowDocument: Identifiable {
   let stills: Stills
 
   let test = TestRun()
+  let play = PlayRun()
+  /// Preview is open, not Build.
+  public var isPreview = false {
+    didSet { if isPreview != oldValue { isPanelOpen = false } }
+  }
+  let passwords: CameraPasswords
+  /// Takes what is in a field that waits for its end. The task: a password is
+  /// being saved.
+  @ObservationIgnored var finishTyping: () -> Task<Void, Never>? = { nil }
+  /// The camera whose password somebody is about to enter.
+  var askedPassword: (node: String, source: Int)?
+  /// Code that nobody here has allowed yet, and what was about to be done.
+  var codeQuestion: CodeQuestion.Ask?
 
   let canvas = CanvasState()
   @ObservationIgnored private var check: Task<Void, Never>?
@@ -55,6 +68,7 @@ public final class FlowDocument: Identifiable {
     self.catalog = catalog
     self.engine = engine
     stills = Stills(engine: engine, catalog: catalog)
+    passwords = CameraPasswords(store: engine.passwords)
     self.flow.placeNewNodes()
     look()
   }
@@ -115,6 +129,7 @@ public final class FlowDocument: Identifiable {
     if let tested = test.tested { test.isOld = !flow.worksLike(tested) }
     look()
     onChange()
+    tellPlay()
   }
 
   // MARK: Issues
@@ -128,14 +143,24 @@ public final class FlowDocument: Identifiable {
       guard !Task.isCancelled else { return }
       if report != self.report { self.report = report }
       isChecked = true
+      if play.refused != nil { tellPlay() }
     }
   }
 
   /// For tests: wait for the engine.
   public func settle() async { await check?.value }
 
-  /// Also what the last test ran into, until the flow is changed.
-  public var issues: [Issue] { test.isOld ? report.issues : report.issues + test.issues }
+  /// Also what the last test ran into, until the flow is changed, and the
+  /// running flow.
+  public var issues: [Issue] {
+    var all = report.issues
+    let isSame = play.isRunning || play.told.map(flow.worksLike) == true
+    for issue in (test.isOld ? [] : test.issues) + (isSame ? play.problems.map(\.issue) : [])
+    where !all.contains(where: { $0.code == issue.code && $0.node == issue.node && $0.source == issue.source }) {
+      all.append(issue)
+    }
+    return all
+  }
 
   public func issues(of id: String) -> [Issue] { issues.filter { $0.node == id } }
 }

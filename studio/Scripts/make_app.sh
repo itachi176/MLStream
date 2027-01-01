@@ -15,5 +15,9 @@ mkdir -p "$app/Contents/MacOS"
 cp "$studio/App/Info.plist" "$app/Contents/Info.plist"
 cp "$(swift build --package-path "$studio" -c "$kind" --show-bin-path)/MLStreamStudio" \
   "$app/Contents/MacOS/MLStreamStudio"
-codesign --force --sign - "$app"
+# With a certificate the keychain knows the app again after each build, and
+# does not ask for every password once more.
+name=$(security find-identity -v -p codesigning |
+  awk '/"Apple Development:/ { print $2; exit }')
+codesign --force --sign "${name:--}" "$app"
 echo "$(cd "$app" && pwd)"

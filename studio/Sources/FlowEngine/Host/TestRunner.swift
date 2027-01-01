@@ -15,7 +15,12 @@ actor TestRunner {
   /// One after the other: the host runs one flow.
   private var last: Task<Void, Never>?
 
-  init(room: Int = 400_000_000) { self.room = room }
+  private let passwords: any PasswordStore
+
+  init(room: Int = 400_000_000, passwords: any PasswordStore) {
+    self.room = room
+    self.passwords = passwords
+  }
 
   /// A cancelled test gives what it has found so far.
   func test(
@@ -46,6 +51,7 @@ actor TestRunner {
   ) async throws(HostProblem) -> TestResult {
     let host = try await ready()
     host.log.clear()
+    await host.process.tell(passwords, for: flow.json)
     let command = JSONObject([
       ("do", "test"), ("flow", flow.json), ("dir", .string(folder.path(percentEncoded: false))),
       ("source", .number(Double(part.source))), ("from", .number(part.from)),

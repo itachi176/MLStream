@@ -354,3 +354,47 @@ ml_flow_news_pick (MLFlowNews *self, const MLFlowFrame *frame,
   if (!out->len)
     g_ptr_array_add (out, NULL);
 }
+
+/* ---- what an output node has done ---------------------------------------- */
+
+#define NEWEST 5
+
+void
+ml_flow_done_add (FlowDone *d, JsonObject *row)
+{
+  d->count++;
+  g_queue_push_tail (&d->rows, json_object_ref (row));
+  if (d->rows.length > NEWEST)
+    json_object_unref (g_queue_pop_head (&d->rows));
+}
+
+gchar *
+ml_flow_done_say (FlowDone *d, const gchar *key, const gchar *where)
+{
+  JsonObject *o, *row;
+  JsonArray *rows;
+  gchar *text;
+
+  if (d->count == d->said)
+    return NULL;
+  o = json_object_new ();
+  rows = json_array_new ();
+  while ((row = g_queue_pop_head (&d->rows)))
+    json_array_add_object_element (rows, row);
+  json_object_set_int_member (o, "count", (gint64) d->count);
+  json_object_set_string_member (o, key, where);
+  json_object_set_array_member (o, "rows", rows);
+  text = ml_flow_json_object_text (o);
+  json_object_unref (o);
+  d->said = d->count;
+  d->t_said = g_get_monotonic_time ();
+  return text;
+}
+
+void
+ml_flow_done_clear (FlowDone *d)
+{
+  g_queue_clear_full (&d->rows, (GDestroyNotify) json_object_unref);
+  d->count = d->said = 0;
+  d->t_said = 0;
+}

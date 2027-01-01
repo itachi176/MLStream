@@ -54,6 +54,9 @@ enum FilePanels {
     return panel.runModal() == .OK ? panel.url : nil
   }
 
+  /// Chosen in a Finder window.
+  static func show(_ file: URL) { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+
   private static func set(_ panel: NSOpenPanel, _ kind: Kind, _ folder: URL) {
     panel.directoryURL = folder
     switch kind {

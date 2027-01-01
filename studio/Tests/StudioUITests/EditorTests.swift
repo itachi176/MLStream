@@ -156,6 +156,9 @@ extension WindowTests {
         #"{"id": "s", "type": "source", "set": {"from": "rtsp"}}"#, "", choose: "s")
       defer { stage.close() }
       try await write("rtsp://127.0.0.1:1/x", in: try #require(fields(stage).first), stage)
+      // not yet: it could be the beginning of a password
+      #expect(stage.document.flow["s"]?.settings["url"] == nil)
+      await stage.document.finishTyping()?.value
       #expect(stage.document.flow["s"]?.settings["url"] == ["rtsp://127.0.0.1:1/x"])
       let stills = stage.document.stills
       await stills.load(.camera("rtsp://127.0.0.1:1/x"), again: true)

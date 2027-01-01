@@ -10,6 +10,7 @@ struct SettingRow: View {
   let isWrong: Bool
   let isShown: Bool
   @State private var isLarge = false
+  @Environment(\.isNarrow) private var isNarrow
 
   var body: some View {
     layout {
@@ -22,7 +23,7 @@ struct SettingRow: View {
           IconButton("Larger", symbol: "arrow.up.left.and.arrow.down.right") { isLarge = true }
         }
       }
-      .frame(width: isTall ? nil : 170, alignment: .leading)
+      .frame(width: isTall ? nil : isNarrow ? 118 : 170, alignment: .leading)
       SettingEditor(document: document, node: node, setting: setting)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: setting.editor == "code" ? 180 : nil)

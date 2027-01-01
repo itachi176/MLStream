@@ -175,11 +175,22 @@ on_report (MLFlowNode *node, gboolean failed, const gchar *code,
         (NULL), ("ml-code", G_TYPE_STRING, code, NULL));
 }
 
+/* For mlflowrun.c. */
+static void
+on_did (MLFlowNode *node, const gchar *json, gpointer data)
+{
+  (void) node;
+  gst_element_post_message (GST_ELEMENT (data), gst_message_new_element
+      (GST_OBJECT (data), gst_structure_new ("ml-node-did", "json",
+              G_TYPE_STRING, json, NULL)));
+}
+
 static void
 end_node (MLFlowNode *node)
 {
   ml_flow_node_stop (node);     /* may still say something */
   ml_flow_node_set_report (node, NULL, NULL);
+  ml_flow_node_set_did (node, NULL, NULL);
   g_object_unref (node);
 }
 
@@ -210,6 +221,7 @@ gst_ml_node_start (GstBaseTransform *trans)
           self->out_port, n_ports);
     else if (ml_flow_node_configure_json (node, settings, &err)) {
       ml_flow_node_set_report (node, on_report, self);
+      ml_flow_node_set_did (node, on_did, self);
       ml_flow_node_start (node, &err);
     }
   }

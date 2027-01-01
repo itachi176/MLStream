@@ -14,6 +14,7 @@ extension FlowDocument {
   /// Runs all that can run. `trusting`: the user has allowed the code.
   func startTest(trusting: Bool = false) {
     guard canTest else { return }
+    let saving = finishTyping()
     let videos = testVideos
     if !videos.contains(where: { $0.id == test.part.source }) { test.part.source = 0 }
     test.begin()
@@ -24,6 +25,7 @@ extension FlowDocument {
         test.end()
         canvas.hasBar = test.isShown
       }
+      await saving?.value
       let (works, problem) = await engine.partThatWorks(
         of: flow, folder: folder, source: part.source)
       guard let works else {
@@ -32,7 +34,11 @@ extension FlowDocument {
         if let problem { go(to: problem) }
         return
       }
-      if !mayRun(works, trusting: trusting) || Task.isCancelled { return }
+      if !mayRun(works, trusting: trusting, again: { self.startTest(trusting: true) })
+        || Task.isCancelled
+      {
+        return
+      }
       onTest()
       let result = await engine.test(works, folder: folder, part: part) { [test] in test.came($0) }
       // values and words as they were, also if the flow has changed by now
@@ -84,13 +90,18 @@ extension FlowDocument {
     }
   }
 
-  /// Asks the user if not.
-  private func mayRun(_ flow: Flow, trusting: Bool) -> Bool {
+  /// Asks the user if not. `again`: when they allow it.
+  func mayRun(_ flow: Flow, trusting: Bool, again: @escaping @MainActor () -> Void) -> Bool {
     let codes = codes(in: flow)
     if trusting { codes.forEach { trusted.add($0.code) } }
-    test.asks = codes.filter { !trusted.contains($0.code) }.map(\.node)
+    let new = codes.first { !trusted.contains($0.code) }?.node
+    codeQuestion = new.map { CodeQuestion.Ask(node: $0, run: again) }
     trusted.keep(codes.map(\.code))
-    return test.asks.isEmpty
+    return new == nil
+  }
+
+  func isTrusted(_ flow: Flow) -> Bool {
+    codes(in: flow).allSatisfy { trusted.contains($0.code) }
   }
 
   /// Typing goes on from code that was trusted.

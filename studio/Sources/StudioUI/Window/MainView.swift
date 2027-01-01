@@ -10,7 +10,15 @@ public struct MainView: View {
   public var body: some View {
     Group {
       if let document = workspace.current {
-        DocumentView(document: document).id(document.id)
+        Group {
+          if document.isPreview {
+            PreviewView(document: document)
+          } else {
+            DocumentView(document: document)
+          }
+        }
+        .modifier(CodeQuestion(document: document))
+        .id(document.id)
       }
     }
     .frame(minWidth: 900, minHeight: 600)
@@ -62,6 +70,5 @@ struct DocumentView: View {
       .overlay(alignment: .topLeading) { PickerLayer(document: document) }
       .coordinateSpace(.named(FlowCanvas.space))
       .background(Look.ground)
-      .modifier(CodeQuestion(document: document))
   }
 }

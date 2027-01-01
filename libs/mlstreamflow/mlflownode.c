@@ -14,6 +14,8 @@ typedef struct {
   GMutex report_lock;
   MLFlowNodeReport report;
   gpointer report_data;
+  MLFlowNodeDid did;
+  gpointer did_data;
   gint failed;                  /* atomic */
 } MLFlowNodePrivate;
 
@@ -319,6 +321,30 @@ ml_flow_node_set_report (MLFlowNode *self, MLFlowNodeReport report,
   g_mutex_lock (&priv->report_lock);
   priv->report = report;
   priv->report_data = data;
+  g_mutex_unlock (&priv->report_lock);
+}
+
+void
+ml_flow_node_set_did (MLFlowNode *self, MLFlowNodeDid did, gpointer data)
+{
+  MLFlowNodePrivate *priv = ml_flow_node_get_instance_private (self);
+
+  g_return_if_fail (ML_IS_FLOW_NODE (self));
+  g_mutex_lock (&priv->report_lock);
+  priv->did = did;
+  priv->did_data = data;
+  g_mutex_unlock (&priv->report_lock);
+}
+
+void
+ml_flow_node_did (MLFlowNode *self, const gchar *json)
+{
+  MLFlowNodePrivate *priv = ml_flow_node_get_instance_private (self);
+
+  g_return_if_fail (ML_IS_FLOW_NODE (self));
+  g_mutex_lock (&priv->report_lock);
+  if (priv->did)
+    priv->did (self, json, priv->did_data);
   g_mutex_unlock (&priv->report_lock);
 }
 

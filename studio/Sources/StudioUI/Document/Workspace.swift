@@ -95,6 +95,7 @@ public final class Workspace {
   public func remove(_ document: FlowDocument) {
     guard let i = documents.firstIndex(where: { $0 === document }) else { return }
     document.closeTest()
+    document.stopPlay()
     documents.remove(at: i)
     if documents.isEmpty { new() }
     if current === document { current = documents[min(i, documents.count - 1)] }
@@ -110,6 +111,7 @@ public final class Workspace {
   public func save(
     _ document: FlowDocument, _ overwrite: Overwrite = .ask, place: (FlowDocument) -> URL?
   ) -> Bool {
+    _ = document.finishTyping()
     guard let file = document.file else {
       guard let url = place(document) else { return false }
       return save(document, as: url)
@@ -128,6 +130,7 @@ public final class Workspace {
   /// Videos and models are found from the new place too.
   @discardableResult
   public func save(_ document: FlowDocument, as url: URL) -> Bool {
+    _ = document.finishTyping()
     if document.file != nil { document.movePaths(to: url.deletingLastPathComponent()) }
     do { document.file = try FlowFile.create(document.flow, at: url) } catch {
       if case .failed(let text) = error { problem = AppIssue(.saveFailed, text) }

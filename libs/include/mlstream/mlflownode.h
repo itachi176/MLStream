@@ -261,6 +261,13 @@ typedef void (*MLFlowNodeReport) (MLFlowNode *self, gboolean failed,
     const gchar *code, const gchar *text, gpointer data);
 void ml_flow_node_set_report (MLFlowNode *self, MLFlowNodeReport report,
     gpointer data);
+/* What an output node has done since it began: {"count": 12, "file" or "to":
+ * where, "rows": [the newest]}. Not for each row, but once in a while. */
+void ml_flow_node_did (MLFlowNode *self, const gchar *json);
+typedef void (*MLFlowNodeDid) (MLFlowNode *self, const gchar *json,
+    gpointer data);
+void ml_flow_node_set_did (MLFlowNode *self, MLFlowNodeDid did,
+    gpointer data);
 
 MLFlowNodeFlags ml_flow_node_needs (MLFlowNode *self);
 void ml_flow_node_gives (MLFlowNode *self, GArray *values);

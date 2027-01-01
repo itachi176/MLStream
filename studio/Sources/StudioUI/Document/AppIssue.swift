@@ -15,6 +15,7 @@ public struct AppIssue: Error, Sendable, Equatable, Identifiable {
     case hostDied = "host-died"
     case hostSilent = "host-silent"
     case hostOld = "host-old"
+    case keychainRefused = "keychain-refused"
   }
 
   public var id: String { code.rawValue + detail }
@@ -56,6 +57,7 @@ public struct AppIssue: Error, Sendable, Equatable, Identifiable {
     case .hostDied: "The engine stopped"
     case .hostSilent: "The engine does not answer"
     case .hostOld: "The engine is from another version"
+    case .keychainRefused: "The password was not saved"
     }
   }
 
@@ -68,6 +70,8 @@ public struct AppIssue: Error, Sendable, Equatable, Identifiable {
     case .folderFailed: "Save somewhere else."
     case .engineMissing, .hostOld:
       "Build the engine again, then start the app again."
+    case .keychainRefused:
+      "The keychain of this Mac did not take it. Unlock it in Keychain Access, then enter the password again."
     case .hostDied, .hostSilent: "Your flow is safe. Try again."
     }
   }

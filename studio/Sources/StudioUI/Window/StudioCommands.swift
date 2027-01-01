@@ -60,7 +60,20 @@ public struct StudioCommands: Commands {
       Button("Close Results") { document?.closeTest() }
         .disabled(document?.test.isShown != true)
     }
+    CommandMenu("Preview") {
+      Button("Run") { document?.startPlay() }
+        .keyboardShortcut("r", modifiers: [.command, .shift])
+        .disabled(document?.canPlay != true || document?.isWrong == true)
+      Button("Stop") { document?.stopPlay() }
+        .keyboardShortcut(".", modifiers: [.command, .shift])
+        .disabled(document?.play.isRunning != true)
+      Button("Restart") { document?.restartPlay() }
+        .disabled(document?.play.state != .running)
+    }
     CommandGroup(before: .toolbar) {
+      Button("Build") { document?.isPreview = false }.keyboardShortcut("1")
+      Button("Preview") { document?.isPreview = true }.keyboardShortcut("2")
+      Divider()
       Button("Show All") {
         if let document { document.canvas.showAll(document.flow, panelIsOpen: document.isPanelOpen) }
       }

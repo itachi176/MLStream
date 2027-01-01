@@ -12,11 +12,20 @@ public actor LiveEngine: Engine {
   private let queue = DispatchSerialQueue(label: "engine", qos: .userInitiated)
   public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
-  private let stills = StillMaker()
+  private let stills: StillMaker
   let tests: TestRunner
+  public nonisolated let passwords: any PasswordStore
 
   /// `room`: bytes of pictures that a test may keep.
-  public init(room: Int = 400_000_000) { tests = TestRunner(room: room) }
+  public init(room: Int = 400_000_000, passwords: any PasswordStore = KeychainPasswords()) {
+    self.passwords = passwords
+    stills = StillMaker(passwords: passwords)
+    tests = TestRunner(room: room, passwords: passwords)
+  }
+
+  public nonisolated func play(_ flow: Flow, folder: URL, on screen: PlayScreen) -> any Player {
+    FlowPlayer(flow, folder: folder, screen: screen, passwords: passwords)
+  }
 
   public nonisolated func test(
     _ flow: Flow, folder: URL, part: TestPart,

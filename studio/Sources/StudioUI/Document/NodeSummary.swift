@@ -53,7 +53,11 @@ extension Setting {
     if editor == "rules" { return value.arrayValue.flatMap(Self.sayRules) }
     let words = value.arrayValue?.compactMap(\.stringValue) ?? [value.stringValue].compactMap(\.self)
     let names = words.filter { !$0.isEmpty }.map {
-      editor == "files" || editor == "model" ? String($0.split(separator: "/").last ?? "") : $0
+      switch editor {
+      case "files", "model", "save": String($0.split(separator: "/").last ?? "")
+      case "cameras": CameraAddress($0)?.host ?? $0
+      default: $0
+      }
     }
     guard let first = names.first else { return nil }
     return names.count > 2 ? "\(first) and \(names.count - 1) more" : names.joined(separator: ", ")

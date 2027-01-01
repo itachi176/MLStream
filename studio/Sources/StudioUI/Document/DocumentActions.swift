@@ -53,6 +53,7 @@ extension FlowDocument {
 
   public func choose(_ id: String, setting: String? = nil) {
     selection = [id]
+    askedPassword = nil
     shownSetting = setting
     isPanelOpen = true
     canvas.reveal(id, in: flow, panelIsOpen: true)

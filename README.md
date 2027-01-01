@@ -419,7 +419,8 @@ else.**
 
 Do not write camera passwords into the file: with `rtsp://me@192.168.1.20/...`
 the password comes from `MLSTREAM_PASSWORD_192_168_1_20`, or
-`MLSTREAM_PASSWORD` for all cameras.
+`MLSTREAM_PASSWORD` for all cameras. In a program: `ml_flow_set_password()`, for
+a camera or for one name at a camera (`me@192.168.1.20`).
 
 Every message has a code (`[camera-password]`, `[disk-full]`, ...).
 `--catalog` lists them all under `"issues"`, each with a title and what to do.
@@ -438,8 +439,8 @@ files of the named models are looked for next to the library, or in
 
 `studio/` is a Mac app that builds these files: drag nodes, connect them, draw
 lines and areas on a picture of your video, repair what is wrong with one click,
-and test some seconds of it to see what goes into and comes out of each node. It
-has no live preview yet. How to build and start it: [studio/README.md](studio/README.md).
+test some seconds of it to see what goes into and comes out of each node, and run
+it with a live picture while you change settings. How to build and start it: [studio/README.md](studio/README.md).
 
 ## Python
 

@@ -13,7 +13,13 @@ before 1.0 the API and ABI may change between minor versions.
   on a picture of the video, tests and names are chosen from what a node really
   gets, and a new name can be changed in all nodes that use it. `Test` runs some
   seconds of a video and shows the input and output of every node as image, table
-  or JSON; when nothing comes out of a node it says why. Preview comes later
+  or JSON; when nothing comes out of a node it says why. `Preview` runs the whole
+  flow with a live picture: images a second of each video, the time of each node,
+  what was saved and sent, and settings that are used at once where the engine
+  can. Passwords of cameras are kept in the keychain of the Mac
+- Flows say what Save and Send have done (`did` in `MLFlowCallbacks`, `did` of
+  `mlstream-host`), and passwords can be given for one name at a camera
+  (`me@10.0.0.5`)
 - Tests of flows: `cut` in the rows of Crop, the pieces that the next model gets.
   Issues about a video say which one (`source`), and a video that is missing no
   longer stops a test of another one

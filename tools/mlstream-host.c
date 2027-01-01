@@ -17,8 +17,9 @@
  *    "from": 5, "to": 7}     watch: if not given, all nodes
  *   {"do": "set", "n": 3, "node": "car", "set": {"s": 0.6}}
  *   {"do": "watch", "n": 4, "node": "car"}            null: none, "*": all
- *   {"do": "password", "n": 5, "host": "10.0.0.5", "password": "..."}
- *                            for every flow from now on; host null: any
+ *   {"do": "password", "n": 5, "host": "me@10.0.0.5", "password": "..."}
+ *                            for every flow from now on; host null: any;
+ *                            "10.0.0.5": all names there
  *   {"do": "probe", "n": 6, "file": "/a/b.mp4", "at": 3}
  *   {"do": "probe", "n": 7, "camera": "rtsp://..."}   what is in this video?
  *   {"do": "stop", "n": 8}
@@ -33,6 +34,8 @@
  * and, of a flow that start, test or probe has begun ("run" is their "n"):
  *   {"is": "rows", "run": 1, "node": "car", "source": 0, ...}
  *   {"is": "stats", "run": 1, "fps": [30], ...}    see mlstream/mlflow.h
+ *   {"is": "did", "run": 1, "node": "save", "count": 12, "file": "/a/b.csv",
+ *    "rows": [{...}]}                            what Save and Send have done
  *   {"is": "issue", "run": 1, "code": "...", "text": "...", "warning": true,
  *    "node": "car", "setting": "m", "source": 0, "fix": {...}}
  *   {"is": "ended", "run": 1, "why": "done"}       stopped, error
@@ -226,6 +229,19 @@ on_stats (const gchar *json, gpointer data)
 }
 
 static void
+on_did (const gchar *node, const gchar *json, gpointer data)
+{
+  const Run *run = data;
+  JsonNode *n = json_node_init_string (json_node_alloc (), node);
+  gchar *id = ml_flow_json_text (n);
+
+  say_line (g_strdup_printf ("{\"is\":\"did\",\"run\":%" G_GINT64_FORMAT
+          ",\"node\":%s,%s\n", run->n, id, json + 1), MUST);
+  g_free (id);
+  json_node_unref (n);
+}
+
+static void
 on_issue (const MLFlowIssue *x, gpointer data)
 {
   Run *run = data;
@@ -376,7 +392,7 @@ static Run *
 run_new (JsonObject *flow, const gchar *dir, gint64 n, GError **error)
 {
   static const MLFlowCallbacks callbacks = {
-    on_rows, on_picture, on_stats, on_issue, on_ended, on_frame
+    on_rows, on_picture, on_stats, on_issue, on_ended, on_frame, on_did
   };
   gchar *json = ml_flow_json_object_text (flow);
   MLFlow *f = ml_flow_new_from_json (json, dir, error);

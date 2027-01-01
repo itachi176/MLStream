@@ -9,16 +9,21 @@ actor HostProcess {
   private let process = Process()
   private let input: FileHandle
   private let onEvent: @Sendable (JSONObject) -> Void
+  private let onEnd: @Sendable (HostProblem) -> Void
   private var number = 0
   private var waiting: [Int: CheckedContinuation<JSONObject, any Error>] = [:]
   private(set) var ended: HostProblem?
 
-  /// `onEvent`: rows, stats, issues and ends of flows, in their order.
+  /// `onEvent`: rows, stats, issues and ends of flows, in their order. `onEnd`:
+  /// it is gone, and was not told to go.
   init(
-    _ files: HostFiles, pictures: String?, onEvent: @escaping @Sendable (JSONObject) -> Void
+    _ files: HostFiles, pictures: String?,
+    onEnd: @escaping @Sendable (HostProblem) -> Void = { _ in },
+    onEvent: @escaping @Sendable (JSONObject) -> Void
   ) throws(HostProblem) {
     let (toHost, fromHost) = (Pipe(), Pipe())
     self.onEvent = onEvent
+    self.onEnd = onEnd
     input = toHost.fileHandleForWriting
     process.executableURL = files.program
     process.arguments = pictures.map { ["--pictures", $0] } ?? []
@@ -93,6 +98,7 @@ actor HostProcess {
     if why != .died { process.terminate() }
     for continuation in waiting.values { continuation.resume(throwing: why) }
     waiting = [:]
+    onEnd(why)
   }
 
   /// One JSON object a line, until the process is gone.

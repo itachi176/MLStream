@@ -208,9 +208,9 @@ extension WindowTests {
       let document = stage.document
       document.startTest()
       await document.test.task?.value
-      #expect(document.test.asks.map(\.id) == ["py"])
+      #expect(document.codeQuestion?.node.id == "py")
       #expect(document.test.images.isEmpty && !document.test.isRunning && !document.canvas.hasBar)
-      document.test.asks = []
+      document.codeQuestion = nil
       // allowed once: not asked again, also not after typing here
       document.startTest(trusting: true)
       await document.test.task?.value
@@ -221,13 +221,13 @@ extension WindowTests {
         setting, of: "py", to: "def run(rows, values):\n    return rows\n")
       document.startTest()
       await document.test.task?.value
-      #expect(document.test.asks.isEmpty && !document.test.images.isEmpty)
+      #expect(document.codeQuestion == nil && !document.test.images.isEmpty)
       // from somewhere else
       document.edit("Paste") { $0.set("code", of: "py", to: "def run(r, v):\n    return r\n") }
       document.startTest()
       await document.test.task?.value
-      #expect(document.test.asks.map(\.id) == ["py"])
-      document.test.asks = []
+      #expect(document.codeQuestion?.node.id == "py")
+      document.codeQuestion = nil
     }
 
     @Test func aKilledHostIsSaidAndTheNextTestWorks() async throws {

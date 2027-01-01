@@ -18,7 +18,9 @@ struct StatusPill: View {
           Text("Add a Source to begin")
         } else if issues.isEmpty {
           Image(systemName: "checkmark").foregroundStyle(Look.green)
-          Text("Ready to test")
+          Text(
+            document.play.isRunning
+              ? "Running" : document.isPreview ? "Ready to run" : "Ready to test")
         } else {
           IssueMark(isWarning: wrong == 0)
           Text(

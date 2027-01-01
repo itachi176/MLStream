@@ -294,6 +294,17 @@ gchar *ml_runner_perf_text (MLRunner *runner, guint n_sources,
  * Before gst_init (). */
 void ml_runner_find_plugin (void);
 
+/* What an output node has done, and the newest rows of it. */
+typedef struct {
+  guint64 count, said;
+  gint64 t_said;
+  GQueue rows;                  /* JsonObject *, a few */
+} FlowDone;
+void ml_flow_done_add (FlowDone *d, JsonObject *row);
+/* NULL: nothing new. key: "file" or "to". */
+gchar *ml_flow_done_say (FlowDone *d, const gchar *key, const gchar *where);
+void ml_flow_done_clear (FlowDone *d);
+
 G_END_DECLS
 
 #endif /* __ML_FLOW_PRIVATE_H__ */

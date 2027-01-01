@@ -25,6 +25,7 @@
 #define MAX_PAUSE_S 60
 #define END_S 8
 #define WARN_EVERY_S 10
+#define SAY_EVERY_MS 500
 
 typedef struct {
   MLFlowNode parent;
@@ -46,6 +47,7 @@ typedef struct {
   guint lost;                   /* not said yet */
   gchar *why;
   gint64 warned;
+  FlowDone done;                /* thread */
 } MLFlowSend;
 
 typedef struct {
@@ -209,6 +211,37 @@ say_lost (MLFlowSend *self, gboolean now)
   g_mutex_lock (&self->lock);
 }
 
+/* With the lock: what has arrived. */
+static void
+say_done (MLFlowSend *self)
+{
+  gchar *to, *text;
+
+  if (!self->hurry && !self->closing && g_get_monotonic_time () <
+      self->done.t_said + SAY_EVERY_MS * G_TIME_SPAN_MILLISECOND)
+    return;
+  to = ml_hide_passwords (self->to);
+  text = ml_flow_done_say (&self->done, "to", to);
+  g_free (to);
+  if (!text)
+    return;
+  g_mutex_unlock (&self->lock);
+  ml_flow_node_did (ML_FLOW_NODE (self), text);
+  g_free (text);
+  g_mutex_lock (&self->lock);
+}
+
+/* Takes text. */
+static void
+add_done (MLFlowSend *self, gchar *text)
+{
+  JsonNode *n = json_from_string (text, NULL);
+
+  ml_flow_done_add (&self->done, json_node_get_object (n));
+  json_node_unref (n);
+  g_free (text);
+}
+
 /* With the lock. Not in a hurry: so long, or until something changes. */
 static void
 pause_for (MLFlowSend *self, gdouble seconds)
@@ -232,12 +265,13 @@ send_thread (gpointer data)
     gchar *text = g_queue_pop_head (&self->texts), *why = NULL;
 
     if (!text) {
-      if (self->lost)
+      if (self->lost || self->done.count != self->done.said)
         g_cond_wait_until (&self->cond, &self->lock, g_get_monotonic_time () +
             G_TIME_SPAN_SECOND);
       else
         g_cond_wait (&self->cond, &self->lock);
       say_lost (self, FALSE);
+      say_done (self);
       continue;
     }
     self->busy = TRUE;
@@ -271,7 +305,10 @@ send_thread (gpointer data)
     }
     if (text && (why || !self->answers))
       lose (self, 1, why);
+    else if (text)
+      add_done (self, g_steal_pointer (&text));
     g_free (text);
+    say_done (self);            /* before finish () goes on */
     self->busy = FALSE;
     g_cond_broadcast (&self->cond);
     if (!self->closing)         /* then stop() says it, with the others */
@@ -281,7 +318,9 @@ send_thread (gpointer data)
     while (self->hurry && !self->answers && !self->closing)
       g_cond_wait (&self->cond, &self->lock);
   }
+  say_done (self);
   g_mutex_unlock (&self->lock);
+  ml_flow_done_clear (&self->done);
   curl_easy_cleanup (c);
   curl_slist_free_all (headers);
   return NULL;

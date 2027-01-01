@@ -300,6 +300,9 @@ add_type (JsonArray *a, const MLFlowNodeInfo *info, gboolean ready)
   json_object_set_boolean_member (o, "ready", ready);
   json_object_set_boolean_member (o, "output",
       (info->flags & ML_FLOW_NODE_IS_OUTPUT) != 0);
+  /* the pictures of a flow that runs come from this one */
+  json_object_set_boolean_member (o, "shows", g_str_equal (info->type,
+          "show"));
   for (guint i = 0; i < G_N_ELEMENTS (needs); i++)
     if (info->flags & needs[i].flag)
       json_array_add_string_element (list, needs[i].name);

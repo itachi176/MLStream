@@ -19,9 +19,12 @@ actor StillMaker {
     let inbox: Inbox
   }
 
+  private let passwords: any PasswordStore
   private var host: Host?
   /// One after the other: the host does one thing at a time.
   private var last: Task<Void, Never>?
+
+  init(passwords: any PasswordStore) { self.passwords = passwords }
 
   func still(of video: Video, at second: Double) async throws(StillProblem) -> Still {
     let before = last
@@ -50,6 +53,7 @@ actor StillMaker {
     let (host, n, answer): (Host, Int, JSONObject)
     do throws(HostProblem) {
       host = try await ready()
+      await host.process.tell(passwords, for: .object(command))
       (n, answer) = try await host.process.ask(command, within: .seconds(30))
     } catch {
       self.host = nil

@@ -68,7 +68,8 @@ gchar *ml_flow_catalog (void);
 gchar *ml_flow_about (MLFlow *flow);
 
 /* For cameras whose address has a name but no password, rtsp://user@host/...
- * `host` NULL: any camera. Not in the file, and used from the next start on. */
+ * `host`: "user@host", or "host" for all names, or NULL for any camera. Not in
+ * the file, and used from the next start on. */
 void ml_flow_set_password (MLFlow *flow, const gchar *host,
     const gchar *password);
 
@@ -122,6 +123,11 @@ typedef struct {
    * the `rows` about it. A copy: keep as many as you like. */
   void (*frame) (const MLFlowPicture *about, CVPixelBufferRef picture,
       gpointer data);
+  /* About once a second, what Save and Send have done since the start:
+   *   {"count": 12, "file": "/a/plates.csv", "rows": [{...}, ...]}
+   * Send has "to" for "file". rows: the newest ones, 5 at most, as in the
+   * file. Not in a test, which writes and sends nothing. */
+  void (*did) (const gchar *node, const gchar *json, gpointer data);
 } MLFlowCallbacks;
 
 /* Before start. */

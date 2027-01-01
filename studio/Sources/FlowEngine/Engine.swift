@@ -18,6 +18,11 @@ public protocol Engine: Sendable {
     _ flow: Flow, folder: URL, part: TestPart,
     progress: @escaping @MainActor @Sendable (Int) -> Void
   ) async -> TestResult
+  /// Runs a whole flow without errors, as it will be used: Save writes and Send
+  /// sends. The pictures of Show come to the screen.
+  func play(_ flow: Flow, folder: URL, on screen: PlayScreen) -> any Player
+  /// Of the cameras. Used from the next start on.
+  var passwords: any PasswordStore { get }
 }
 
 extension Engine {

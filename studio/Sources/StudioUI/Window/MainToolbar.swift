@@ -10,15 +10,19 @@ struct MainToolbar: ToolbarContent {
     ToolbarSpacer(.flexible)
     ToolbarItem(placement: .primaryAction) {
       HStack(spacing: 12) {
-        Picker("View", selection: .constant(0)) {
-          Text("Build").tag(0)
-          Text("Preview").tag(1)
+        if let document = workspace.current {
+          Picker("View", selection: Bindable(document).isPreview) {
+            Text("Build").tag(false)
+            Text("Preview").tag(true)
+          }
+          .pickerStyle(.segmented)
+          .labelsHidden()
+          if document.isPreview {
+            RunButton(document: document)
+          } else {
+            TestButton(document: document).id(document.id)
+          }
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .disabled(true)
-        .help("Preview comes in a later version")
-        if let document = workspace.current { TestButton(document: document).id(document.id) }
       }
       .padding(.trailing, 4)
     }
@@ -47,6 +51,12 @@ private struct FlowTab: View {
   var body: some View {
     let isCurrent = workspace.current === document
     HStack(spacing: 4) {
+      if document.play.isRunning {
+        Image(systemName: "play.fill")
+          .font(.system(size: 8))
+          .foregroundStyle(Look.green)
+          .accessibilityLabel("Running")
+      }
       Button(document.title) { workspace.current = document }
         .buttonStyle(.plain)
         .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))

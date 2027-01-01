@@ -656,6 +656,12 @@ on_message (GstMessage *msg, gpointer data)
 
   if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_ASYNC_DONE) {
     on_ready (run);
+  } else if (gst_message_has_name (msg, "ml-node-did")) {
+    const FlowElement *e = element_of (run, GST_MESSAGE_SRC (msg));
+    if (e && run->flow->cb.did)
+      run->flow->cb.did (plan_node (run, e->node)->id,
+          gst_structure_get_string (gst_message_get_structure (msg), "json"),
+          run->flow->cb_data);
   } else if (gst_message_has_name (msg, "ml-source-reconnect")) {
     const FlowElement *e = element_of (run, GST_MESSAGE_SRC (msg));
     const GstStructure *st = gst_message_get_structure (msg);

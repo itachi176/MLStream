@@ -956,6 +956,23 @@ test_passwords (void)
   HAS (text, "uri=rtsp://10.0.0.3/c");
   g_free (text);
   ml_flow_set_password (flow, "10.0.0.2", NULL);
+  /* for one name only */
+  ml_flow_set_password (flow, "you@10.0.0.2", "other");
+  text = describe (flow);
+  HAS (text, "uri=\"rtsp://me@10.0.0.2:554/b\"");
+  g_free (text);
+  ml_flow_set_password (flow, "me@10.0.0.2", "p@ss/word");
+  text = describe (flow);
+  g_assert_null (strstr (text, "uri=\"rtsp://me@10.0.0.2:554/b\""));
+  g_free (text);
+  ml_flow_set_password (flow, "me@10.0.0.2", NULL);
+  /* a name as people write it */
+  ml_flow_set_password (flow, "a b@10.0.0.4", "pw");
+  ml_flow_set (flow, "in", "{\"url\": [\"rtsp://a%20b@10.0.0.4/x\"]}", NULL);
+  text = describe (flow);
+  g_assert_null (strstr (text, "uri=\"rtsp://a%20b@10.0.0.4/x\""));
+  g_free (text);
+  ml_flow_set (flow, "in", "{\"url\": [\"rtsp://me@10.0.0.2:554/b\"]}", NULL);
   g_setenv ("MLSTREAM_PASSWORD_10_0_0_2", "abc", TRUE);
   text = describe (flow);
   g_assert_null (strstr (text, "uri=\"rtsp://me@10.0.0.2:554/b\""));
@@ -1063,6 +1080,12 @@ test_catalog (void)
     g_assert_cmpstr (json_object_get_string_member (k, "title"), !=, "");
     g_assert_cmpstr (json_object_get_string_member (k, "help"), !=, "");
   }
+  nodes = json_object_get_array_member (json_node_get_object (root), "nodes");
+  for (guint i = 0; i < json_array_get_length (nodes); i++) {
+    JsonObject *k = json_array_get_object_element (nodes, i);
+    g_assert_cmpint (json_object_get_boolean_member (k, "shows"), ==,
+        g_str_equal (json_object_get_string_member (k, "type"), "show"));
+  }
   json_node_unref (root);
   g_free (text);
 }
@@ -1082,6 +1105,8 @@ typedef struct {
   GstElement *model;            /* the mlinfer of the pipeline, see below */
   guint frames;                 /* of a test */
   guint64 last_frame;
+  gchar *did;                   /* the last one */
+  guint dids;
 } Log;
 
 static void
@@ -1177,11 +1202,25 @@ on_ended (MLFlowEnd why, gpointer data)
   g_mutex_unlock (&log->lock);
 }
 
+static void
+on_did (const gchar *node, const gchar *json, gpointer data)
+{
+  Log *log = data;
+
+  g_assert_cmpstr (node, ==, "s");
+  g_mutex_lock (&log->lock);
+  g_assert_cmpuint (log->ended, ==, 0);
+  g_free (log->did);
+  log->did = g_strdup (json);
+  log->dids++;
+  g_mutex_unlock (&log->lock);
+}
+
 static const MLFlowCallbacks callbacks = {
-  on_rows, on_picture, on_stats, on_issue, on_ended, NULL
+  on_rows, on_picture, on_stats, on_issue, on_ended, NULL, on_did
 };
 static const MLFlowCallbacks callbacks_frames = {
-  on_rows, on_picture, on_stats, on_issue, on_ended, on_frame
+  on_rows, on_picture, on_stats, on_issue, on_ended, on_frame, on_did
 };
 
 static void
@@ -1202,6 +1241,7 @@ log_clear (Log *log)
   g_ptr_array_unref (log->rows);
   g_string_free (log->issues, TRUE);
   g_free (log->fix);
+  g_free (log->did);
   g_mutex_clear (&log->lock);
   g_cond_clear (&log->cond);
 }
@@ -1615,6 +1655,28 @@ run_to_end (MLFlow *flow, MLFlowEnd why)
         "'end': '" end "', 'size': '720p'") "," NODE ("m", "maker") "," \
     SET ("s", "save", "'file': 'out.csv'"), "['in', 'm'], ['m', 's']")
 
+/* What Save or Send has done by the end. */
+static void
+check_did (Log *log, gint64 count, const gchar *key, const gchar *end)
+{
+  JsonNode *n = json_from_string (log->did ? log->did : "{}", NULL);
+  JsonObject *o = json_node_get_object (n), *last;
+  JsonArray *rows;
+
+  g_test_message ("%u times: %s", log->dids, log->did);
+  g_assert_cmpint (json_object_get_int_member_with_default (o, "count", 0),
+      ==, count);
+  g_assert_true (g_str_has_suffix (json_object_get_string_member (o, key),
+          end));
+  rows = json_object_get_array_member (o, "rows");
+  g_assert_cmpuint (json_array_get_length (rows), >, 0);
+  g_assert_cmpuint (json_array_get_length (rows), <=, 5);
+  last = json_array_get_object_element (rows, json_array_get_length (rows) -
+      1);
+  g_assert_cmpint (json_object_get_int_member (last, "number"), ==, 60);
+  json_node_unref (n);
+}
+
 /* The file is beside the flow, and its columns are the values before it. */
 static void
 test_save (void)
@@ -1632,12 +1694,17 @@ test_save (void)
   wait_for (&log, 0);
   g_assert_cmpuint (log.rows->len, ==, 30);
   g_assert_null (read_tmp ("out.csv"));
+  g_assert_cmpuint (log.dids, ==, 0);
   log_clear (&log);
-  ml_flow_set_callbacks (flow, NULL, NULL);
 
-  said = run_to_end (flow, ML_FLOW_END_DONE);
-  g_assert_cmpstr (said, ==, "");
-  g_free (said);
+  /* all lines are told, before the end */
+  log_init (&log, flow);
+  start (flow);
+  wait_for (&log, 0);
+  ml_flow_free (flow);
+  g_assert_cmpstr (log.issues->str, ==, "");
+  check_did (&log, 60, "file", "/out.csv");
+  log_clear (&log);
   text = read_tmp ("out.csv");
   g_assert_cmpuint (count_lines (text), ==, 61 + 60);   /* two in a word */
   g_assert_true (g_str_has_prefix (text, "time,video_time,source,image,name,"
@@ -1986,6 +2053,70 @@ test_send_off (void)
   remove_tmp ("fast.jsonl");
 }
 
+/* Takes every message. */
+static gboolean
+on_post (GThreadedSocketService *service, GSocketConnection *c, GObject *o,
+    gpointer data)
+{
+  GInputStream *in = g_io_stream_get_input_stream (G_IO_STREAM (c));
+  GOutputStream *out = g_io_stream_get_output_stream (G_IO_STREAM (c));
+  GString *text = g_string_new (NULL);
+  gchar buf[4096];
+  gssize n;
+
+  (void) service;
+  (void) o;
+  while ((n = g_input_stream_read (in, buf, sizeof (buf), NULL, NULL)) > 0) {
+    const gchar *body, *length;
+
+    g_string_append_len (text, buf, n);
+    while ((body = strstr (text->str, "\r\n\r\n")) && (length = strstr
+            (text->str, "Content-Length: "))) {
+      gsize all = (gsize) (body + 4 - text->str) + (gsize) g_ascii_strtoull
+          (length + 16, NULL, 10);
+      if (text->len < all)
+        break;
+      g_string_erase (text, 0, (gssize) all);
+      g_atomic_int_inc ((gint *) data);
+      g_output_stream_write_all (out, "HTTP/1.1 200 OK\r\nContent-Length: 0"
+          "\r\n\r\n", 38, NULL, NULL, NULL);
+    }
+  }
+  g_string_free (text, TRUE);
+  return TRUE;
+}
+
+static void
+test_send (void)
+{
+  GSocketService *service = g_threaded_socket_service_new (4);
+  gint came = 0;
+  guint16 port = g_socket_listener_add_any_inet_port (G_SOCKET_LISTENER
+      (service), NULL, NULL);
+  MLFlow *flow;
+  Log log;
+
+  g_signal_connect (service, "run", G_CALLBACK (on_post), &came);
+  g_socket_service_start (service);
+  flow = flow_new (FLOW (SET ("in", "source", "'v': ['clip.mp4'], 'end': "
+              "'stop'") "," NODE ("m", "maker") "," SET ("s", "send",
+              "'to': 'http://me:pw@127.0.0.1:%u/x', 'when': 'all', 'rest': "
+              "0"), "['in', 'm'], ['m', 's']"), port);
+  log_init (&log, flow);
+  start (flow);
+  /* connections come in the main context */
+  while (!g_atomic_int_get (&log.ended))
+    g_main_context_iteration (NULL, FALSE) ? (void) 0 : g_usleep (1000);
+  ml_flow_free (flow);
+  g_assert_cmpstr (log.issues->str, ==, "");
+  g_assert_cmpint (g_atomic_int_get (&came), ==, 60);
+  g_assert_null (strstr (log.did, "pw@"));
+  check_did (&log, 60, "to", "/x");
+  log_clear (&log);
+  g_socket_service_stop (service);
+  g_object_unref (service);
+}
+
 static void
 test_python (void)
 {
@@ -2214,6 +2345,7 @@ main (int argc, char **argv)
     g_test_add_func ("/flow/save-loop", test_save_loop);
     g_test_add_func ("/flow/save-nowhere", test_save_nowhere);
     g_test_add_func ("/flow/send-off", test_send_off);
+    g_test_add_func ("/flow/send", test_send);
     g_test_add_func ("/flow/python", test_python);
     g_test_add_func ("/flow/broken", test_broken);
     g_test_add_func ("/flow/cameras", test_cameras);

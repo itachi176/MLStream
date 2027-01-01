@@ -30,6 +30,17 @@ struct FakeEngine: Engine {
     _ flow: Flow, folder: URL, part: TestPart,
     progress: @escaping @MainActor @Sendable (Int) -> Void
   ) async -> TestResult { TestResult(problem: .missing("fake")) }
+  func play(_ flow: Flow, folder: URL, on screen: PlayScreen) -> any Player { FakePlayer() }
+  let passwords: any PasswordStore = MemoryPasswords()
+}
+
+struct FakePlayer: Player {
+  let events = AsyncStream<PlayEvent> {
+    $0.yield(.ended(.host(.missing("fake"))))
+    $0.finish()
+  }
+  func set(_ node: String, _ settings: JSONObject) -> SetAnswer { .later }
+  func stop() {}
 }
 
 @MainActor @Suite struct WorkspaceTests {

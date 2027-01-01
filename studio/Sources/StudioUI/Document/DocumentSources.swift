@@ -27,7 +27,8 @@ extension FlowDocument {
         }
       case "cameras":
         return texts.enumerated().map { i, address in
-          SourceVideo(id: i, name: URL(string: address)?.host() ?? address, video: .camera(address))
+          SourceVideo(
+            id: i, name: CameraAddress(address)?.host ?? "Camera \(i + 1)", video: .camera(address))
         }
       default: continue
       }

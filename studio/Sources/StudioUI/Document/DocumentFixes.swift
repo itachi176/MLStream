@@ -23,7 +23,8 @@ extension FlowDocument {
     case .chooseFile: "Choose a file"
     case .makeFolder: "Make this folder"
     case .again: "Try again"
-    case .password, .guide: nil
+    case .password: "Enter password"
+    case .guide: nil
     }
   }
 
@@ -50,6 +51,11 @@ extension FlowDocument {
       {
         replaceFile(old, with: url, setting: setting, of: node)
       }
+    case .password(let source):
+      if let node = issue.node {
+        choose(node, setting: issue.setting ?? cameraSetting(of: node))
+        askedPassword = (node, source ?? issue.source ?? 0)
+      }
     case .makeFolder(let path):
       do { try Folders.make(path) } catch {
         problem = AppIssue(.folderFailed, error.localizedDescription)
@@ -60,6 +66,10 @@ extension FlowDocument {
       edit(label(of: fix, for: issue) ?? "Repair") { shown = $0.apply(fix, to: issue.node, catalog: catalog) }
       if let shown, flow[shown] != nil { choose(shown) }
     }
+  }
+
+  private func cameraSetting(of id: String) -> String? {
+    flow[id].flatMap { catalog[$0.type]?.settings.first { $0.editor == "cameras" }?.key }
   }
 
   func setting(_ key: String, of id: String) -> Setting? {

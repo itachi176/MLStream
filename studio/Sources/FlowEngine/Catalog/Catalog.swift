@@ -41,6 +41,8 @@ public struct NodeType: Sendable, Equatable, Identifiable {
   public let isReady: Bool
   /// Shows, saves or sends.
   public let isOutput: Bool
+  /// The pictures of a running flow come from it.
+  public let isScreen: Bool
   /// "things", "id", "text": what must be there before it.
   public let needs: Set<String>
   /// Names of its outputs; empty: one without a name.
@@ -56,6 +58,7 @@ public struct NodeType: Sendable, Equatable, Identifiable {
     group = o["group"]?.stringValue ?? "Other"
     isReady = o["ready"]?.boolValue ?? false
     isOutput = o["output"]?.boolValue ?? false
+    isScreen = o["shows"]?.boolValue ?? false
     needs = Set(list("needs"))
     ports = list("ports")
     settings = o["settings"]?.arrayValue?.compactMap(Setting.init) ?? []
