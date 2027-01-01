@@ -5,13 +5,16 @@
  * The nodes are put in the order of the wires. A wire is a mark on images and
  * objects: a node gets the marks of the output ports wired to it (in-marks)
  * and leaves its own (out-port). Crop has no element: it tells the next model
- * where to look, and what goes into it is what comes out.
+ * where to look, and what goes into it is what comes out. Nor has a node that is
+ * switched off.
  */
 #include "mlflow-private.h"
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <math.h>
 #include <string.h>
+#include <unistd.h>
 #include <mlstream/mlutil.h>
 
 #define MAX_PORTS 64
@@ -27,6 +30,7 @@ typedef enum {
   T_CROP,
   T_SHOW,
   T_LIGHT,                      /* MLFlowNode, in an mlnode */
+  T_OFF,                        /* switched off: what comes in goes out */
 } Type;
 
 typedef struct {
@@ -55,7 +59,6 @@ typedef struct {
                                  * file and what the flow fills in */
   MLFlowNode *node;             /* T_LIGHT, to ask it */
   GArray *in;                   /* Input */
-  gboolean leads_on;            /* a wire starts here */
   gint port;                    /* -1: none */
   gint crop;                    /* node index, or as above */
   gboolean crop_used;
@@ -79,33 +82,6 @@ typedef struct {
 
 /* ---- issues --------------------------------------------------------------- */
 
-MLFlowIssue *
-ml_flow_issue_new (const gchar *node, const gchar *setting,
-    const gchar *code, gboolean warning, const gchar *format, ...)
-{
-  MLFlowIssue *s = g_new0 (MLFlowIssue, 1);
-  va_list args;
-
-  s->node = g_strdup (node);
-  s->setting = g_strdup (setting);
-  s->code = g_intern_string (code);
-  s->warning = warning;
-  va_start (args, format);
-  s->text = g_strdup_vprintf (format, args);
-  va_end (args);
-  return s;
-}
-
-void
-ml_flow_issue_free (gpointer p)
-{
-  MLFlowIssue *s = p;
-  g_free (s->node);
-  g_free (s->setting);
-  g_free (s->text);
-  g_free (s);
-}
-
 #define BAD(node, setting, code, ...) \
   G_STMT_START { \
     Node *bad_node_ = (node); \
@@ -116,6 +92,54 @@ ml_flow_issue_free (gpointer p)
 #define WARN(node, code, ...) \
   g_ptr_array_add (p->issues, ml_flow_issue_new ((node)->n->id, NULL, code, \
           TRUE, __VA_ARGS__))
+/* A better repair for what was said last. */
+#define FIX(what, value, ...) \
+  ml_flow_issue_set_fix (g_ptr_array_index (p->issues, p->issues->len - 1), \
+      what, value, __VA_ARGS__, NULL)
+
+static JsonNode *
+text_node (const gchar *text)
+{
+  return json_node_init_string (json_node_alloc (), text);
+}
+
+/* Use `value` (taken) for this setting; `say`: what an app calls it. */
+static void
+fix_value (Plan *p, const gchar *setting, JsonNode *value, const gchar *say)
+{
+  FIX ("value", value, "setting", setting, say ? "say" : NULL, say);
+}
+
+/* The same with every text `from` in it replaced. */
+static JsonNode *
+with_other_text (JsonNode *n, const gchar *from, const gchar *to)
+{
+  JsonNode *out;
+
+  if (JSON_NODE_HOLDS_ARRAY (n)) {
+    JsonArray *a = json_node_get_array (n), *b = json_array_new ();
+    for (guint i = 0; i < json_array_get_length (a); i++)
+      json_array_add_element (b, with_other_text (json_array_get_element (a,
+                  i), from, to));
+    out = json_node_new (JSON_NODE_ARRAY);
+    json_node_take_array (out, b);
+  } else if (JSON_NODE_HOLDS_OBJECT (n)) {
+    JsonObject *o = json_node_get_object (n), *b = json_object_new ();
+    GList *keys = json_object_get_members (o);
+    for (GList *k = keys; k; k = k->next)
+      json_object_set_member (b, k->data, with_other_text
+          (json_object_get_member (o, k->data), from, to));
+    g_list_free (keys);
+    out = json_node_new (JSON_NODE_OBJECT);
+    json_node_take_object (out, b);
+  } else if (JSON_NODE_HOLDS_VALUE (n) && json_node_get_value_type (n) ==
+      G_TYPE_STRING && g_str_equal (json_node_get_string (n), from)) {
+    out = text_node (to);
+  } else {
+    out = json_node_copy (n);
+  }
+  return out;
+}
 
 /* ---- settings ------------------------------------------------------------- */
 
@@ -172,6 +196,29 @@ without_key (const gchar *key, const gchar *text)
       text;
 }
 
+/* The nearest value that is allowed. */
+static void
+fix_setting (Plan *p, const MLFlowSetting *s, JsonNode *v)
+{
+  GType type = JSON_NODE_HOLDS_VALUE (v) ? json_node_get_value_type (v) :
+      G_TYPE_INVALID;
+
+  if (s->type == ML_FLOW_SETTING_NUMBER && (type == G_TYPE_INT64 ||
+          type == G_TYPE_DOUBLE)) {
+    gdouble n = CLAMP (json_node_get_double (v), s->min, s->max);
+    GString *say = g_string_new (NULL);
+
+    if (s->step >= 1)
+      n = round (n);
+    ml_flow_json_append_number (say, n);
+    fix_value (p, s->key, json_from_string (say->str, NULL), say->str);
+    g_string_free (say, TRUE);
+  } else if (s->type != ML_FLOW_SETTING_TEXT &&
+      s->type != ML_FLOW_SETTING_JSON) {
+    fix_value (p, s->key, json_node_new (JSON_NODE_NULL), NULL);
+  }
+}
+
 static void
 check_settings (Plan *p, Node *x)
 {
@@ -186,6 +233,7 @@ check_settings (Plan *p, Node *x)
     if (!s || !s->key || s->hidden) {
       BAD (x, k->data, "unknown-setting", "%s has no setting '%s'",
           x->info->title, (gchar *) k->data);
+      fix_value (p, k->data, json_node_new (JSON_NODE_NULL), NULL);
       ok = FALSE;
     }
   }
@@ -197,6 +245,7 @@ check_settings (Plan *p, Node *x)
 
     if (v && !ml_flow_setting_check (s, v, &err)) {
       BAD (x, s->key, "bad-setting", "%s", err->message);
+      fix_setting (p, s, v);
       g_clear_error (&err);
       v = NULL;
       ok = FALSE;
@@ -296,6 +345,14 @@ with_password (Plan *p, const gchar *url)
 }
 
 static void
+missing_file (Plan *p, Node *x, const gchar *key, const gchar *what,
+    const gchar *name, const gchar *path)
+{
+  BAD (x, key, "file-missing", "%s %s", what, path);
+  FIX ("file", NULL, "setting", key, "old", name);
+}
+
+static void
 add_source (Plan *p, Node *x, const gchar *key, const gchar *v,
     gboolean camera)
 {
@@ -318,7 +375,7 @@ add_source (Plan *p, Node *x, const gchar *key, const gchar *v,
     if (g_file_test (path, G_FILE_TEST_IS_REGULAR))
       uri = gst_filename_to_uri (path, NULL);
     else
-      BAD (x, key, "bad-setting", "there is no file %s", path);
+      missing_file (p, x, key, "there is no file", v, path);
     g_free (path);
   }
   g_free (shown);
@@ -335,6 +392,9 @@ check_source (Plan *p, Node *x)
   JsonArray *a;
   guint len;
 
+  if (!camera && g_strcmp0 (json_object_get_string_member_with_default
+          (x->n->set, "from", "file"), "file") != 0)
+    return;                     /* said already */
   if (is_text (v) && camera) {
     add_source (p, x, key, json_node_get_string (v), camera);
     return;
@@ -342,9 +402,9 @@ check_source (Plan *p, Node *x)
   a = JSON_NODE_HOLDS_ARRAY (v) ? json_node_get_array (v) : NULL;
   len = a ? json_array_get_length (a) : 0;
   if (len == 0 || len > MAX_SOURCES) {
-    BAD (x, key, "bad-setting", len ? "%s: at most %d in one flow" :
-        "expected a list of %s, 1 to %d", camera ? "addresses" : "files",
-        MAX_SOURCES);
+    BAD (x, key, len || !a ? "bad-setting" : "empty", len ?
+        "%s: at most %d in one flow" : "expected a list of %s, 1 to %d",
+        camera ? "addresses" : "files", MAX_SOURCES);
     return;
   }
   for (guint i = 0; i < len; i++) {
@@ -471,12 +531,13 @@ use_own_model (Plan *p, Node *x, JsonObject *o)
   g_list_free (members);
 
   if (!is_text (file)) {
-    BAD (x, "m", "bad-setting", "file: expected the path of a Core ML "
-        "model");
+    BAD (x, "m", file ? "bad-setting" : "empty", "file: expected the path "
+        "of a Core ML model");
   } else {
     m->file = full_path (p, json_node_get_string (file));
     if (!g_file_test (m->file, G_FILE_TEST_EXISTS))
-      BAD (x, "m", "model-missing", "the model %s is not there", m->file);
+      missing_file (p, x, "m", "there is no model", json_node_get_string
+          (file), m->file);
     else if (!g_str_has_suffix (m->file, ".mlpackage") &&
         !g_str_has_suffix (m->file, ".mlmodel") &&
         !g_str_has_suffix (m->file, ".mlmodelc"))
@@ -487,7 +548,10 @@ use_own_model (Plan *p, Node *x, JsonObject *o)
     m->labels_file = is_text (labels) ?
         full_path (p, json_node_get_string (labels)) : NULL;
     m->names = read_lines (m->labels_file);
-    if (!m->names)
+    if (m->labels_file && !g_file_test (m->labels_file, G_FILE_TEST_EXISTS))
+      missing_file (p, x, "m", "labels: there is no file",
+          json_node_get_string (labels), m->labels_file);
+    else if (!m->names)
       BAD (x, "m", "bad-setting", "labels: expected a text file with one "
           "name on each line");
   }
@@ -519,7 +583,8 @@ check_look (Plan *p, Node *x)
   if (is_text (look) && g_str_equal (json_node_get_string (look), "all"))
     return;
   if (!a || json_array_get_length (a) == 0) {
-    BAD (x, "look", "bad-setting", "expected \"all\" or a list of names");
+    BAD (x, "look", a ? "empty" : "bad-setting", "expected \"all\" or a list "
+        "of names");
     return;
   }
   for (guint i = 0; i < json_array_get_length (a); i++) {
@@ -530,10 +595,17 @@ check_look (Plan *p, Node *x)
       return;
     }
     if (names && !g_strv_contains ((const gchar * const *) names,
-            json_node_get_string (e)))
+            json_node_get_string (e))) {
+      const gchar *name = json_node_get_string (e);
+      const gchar *near = ml_flow_nearest_name (name,
+          (const gchar * const *) names);
+
       BAD (x, "look", "bad-setting", "the model does not know '%s', but %s%s",
-          json_node_get_string (e), names[0], g_strv_length (names) > 1 ?
+          name, near ? near : names[0], g_strv_length (names) > 1 ?
           " and others" : "");
+      if (near)
+        fix_value (p, "look", with_other_text (look, name, near), near);
+    }
   }
 }
 
@@ -583,7 +655,8 @@ check_crop (Plan *p, Node *x)
     return;
   places = ml_flow_places_new (get (x, "at"), 2, 2, &err);
   if (!places)
-    BAD (x, "at", "bad-setting", "%s", err->message);
+    BAD (x, "at", JSON_NODE_HOLDS_NULL (get (x, "at")) ? "empty" :
+        "bad-setting", "%s", err->message);
   g_clear_error (&err);
   ml_flow_places_unref (places);
 }
@@ -597,6 +670,62 @@ find (Plan *p, const gchar *id)
     if (g_str_equal (p->nodes[i].n->id, id))
       return (gint) i;
   return -1;
+}
+
+static void
+fix_wire (Plan *p, const FlowWire *w)
+{
+  JsonNode *n = json_node_new (JSON_NODE_ARRAY);
+  JsonArray *a = json_array_new ();
+  gchar *from = w->port ? g_strconcat (w->from, ":", w->port, NULL) :
+      g_strdup (w->from);
+
+  json_array_add_string_element (a, from);
+  json_array_add_string_element (a, w->to);
+  json_node_take_array (n, a);
+  FIX ("remove", n, NULL);
+  g_free (from);
+}
+
+/* Is there a way along the wires? */
+static gboolean
+leads_to (const Plan *p, guint from, guint to, gboolean *seen)
+{
+  const Node *b = &p->nodes[to];
+
+  if (from == to)
+    return TRUE;
+  if (seen[to])
+    return FALSE;
+  seen[to] = TRUE;
+  for (guint k = 0; k < b->in->len; k++)
+    if (leads_to (p, from, g_array_index (b->in, Input, k).from, seen))
+      return TRUE;
+  return FALSE;
+}
+
+static gboolean
+is_way (const Plan *p, guint from, guint to)
+{
+  gboolean *seen = g_new0 (gboolean, p->n);
+  gboolean way = leads_to (p, from, to, seen);
+
+  g_free (seen);
+  return way;
+}
+
+/* Where a wire from this node starts: "a" or "a:yes". */
+static gchar *
+first_end (const Node *x)
+{
+  return x->info->ports ? g_strconcat (x->n->id, ":", x->info->ports[0],
+      NULL) : g_strdup (x->n->id);
+}
+
+static gboolean
+is_show (const Node *x)
+{
+  return x->info && g_str_equal (x->info->type, "show");
 }
 
 static void
@@ -614,17 +743,20 @@ read_wires (Plan *p)
     if (!a || !b) {
       BAD ((Node *) NULL, NULL, "bad-wire", "wire %s to %s: there is no "
           "node \"%s\"", w->from, w->to, a ? w->to : w->from);
+      fix_wire (p, w);
       continue;
     }
     if (!a->info || !b->info)
       continue;                 /* said already */
-    if (b->type == T_SOURCE) {
+    if (g_str_equal (b->info->type, "source")) {
       BAD (b, NULL, "bad-wire", "nothing goes into Source (from %s)",
           w->from);
+      fix_wire (p, w);
       continue;
     }
-    if (a->type == T_SHOW) {
+    if (is_show (a)) {
       BAD (a, NULL, "bad-wire", "nothing comes out of Show (to %s)", w->to);
+      fix_wire (p, w);
       continue;
     }
     ports = a->info->ports;
@@ -635,12 +767,14 @@ read_wires (Plan *p)
         gchar *known = g_strjoinv (" or ", (gchar **) ports);
         BAD (a, NULL, "bad-wire", "the wire to %s starts at %s of %s, not at "
             "\"%s\"", w->to, known, a->info->title, w->port ? w->port : "");
+        fix_wire (p, w);
         g_free (known);
         continue;
       }
     } else if (w->port) {
       BAD (a, NULL, "bad-wire", "%s has one output: write \"%s\", not "
           "\"%s:%s\"", a->info->title, w->from, w->from, w->port);
+      fix_wire (p, w);
       continue;
     }
     for (guint k = 0; k < b->in->len; k++) {
@@ -649,7 +783,6 @@ read_wires (Plan *p)
     }
     if (!twice)
       g_array_append_val (b->in, in);
-    a->leads_on = TRUE;
   }
 }
 
@@ -681,11 +814,20 @@ sort_nodes (Plan *p)
   if (n < p->n) {
     GString *who = g_string_new (NULL);
     for (guint i = 0; i < p->n; i++)
-      if (!done[i] && p->nodes[i].type != T_SHOW)
+      if (!done[i] && !is_show (&p->nodes[i]))
         g_string_append_printf (who, "%s%s", who->len ? ", " : "",
             p->nodes[i].n->id);
     BAD ((Node *) NULL, NULL, "loop", "the wires go round in a circle: %s",
         who->str);
+    for (guint i = p->flow->wires->len; i-- > 0;) {
+      FlowWire *w = g_ptr_array_index (p->flow->wires, i);
+      gint from = find (p, w->from), to = find (p, w->to);
+
+      if (from >= 0 && to >= 0 && is_way (p, (guint) to, (guint) from)) {
+        fix_wire (p, w);
+        break;
+      }
+    }
     g_string_free (who, TRUE);
   }
   g_free (done);
@@ -701,8 +843,8 @@ number_ports (Plan *p)
 
   for (guint k = 0; k < p->n; k++) {
     Node *x = &p->nodes[p->order[k]];
-    guint n_ports = x->type == T_CROP || x->type == T_SHOW ? 0 :
-        ml_flow_node_info_get_n_ports (x->info);
+    guint n_ports = x->type == T_CROP || x->type == T_SHOW ||
+        x->type == T_OFF ? 0 : ml_flow_node_info_get_n_ports (x->info);
 
     needed += n_ports;
     x->port = n_ports && port + n_ports <= MAX_PORTS ? (gint) port : -1;
@@ -728,7 +870,7 @@ follow_wires (Plan *p)
       BEFORE (i, in->from) = TRUE;
       for (guint j = 0; j < p->n; j++)
         BEFORE (i, j) |= BEFORE (in->from, j);
-      x->plan.in |= a->type == T_CROP ? a->plan.in : a->port < 0 ? 0 :
+      x->plan.in |= a->type == T_CROP || a->type == T_OFF ? a->plan.in : a->port < 0 ? 0 :
           ML_PORT_MASK (a->port + in->out);
     }
     for (guint j = 0; j < p->n; j++) {
@@ -744,7 +886,7 @@ follow_wires (Plan *p)
     x->plan.id = x->n->id;
     x->plan.info = x->info;
     x->plan.port = x->port;
-    if (x->type == T_CROP)
+    if (x->type == T_CROP || x->type == T_OFF)
       x->plan.out = x->plan.in;
     for (guint o = 0; x->port >= 0 &&
         o < ml_flow_node_info_get_n_ports (x->info); o++)
@@ -836,10 +978,11 @@ choose_things (Plan *p, guint i)
   x->gie = -1;
   if (*on) {
     gint d = find (p, on);
-    if (d < 0 || p->nodes[d].type != T_DETECT || !BEFORE (i, d))
+    if (d < 0 || p->nodes[d].type != T_DETECT || !BEFORE (i, d)) {
       BAD (x, "on", "bad-setting", "'%s' is not a Detect before this node",
           on);
-    else
+      fix_value (p, "on", json_node_new (JSON_NODE_NULL), NULL);
+    } else
       x->gie = p->nodes[d].port;
     return;
   }
@@ -848,10 +991,13 @@ choose_things (Plan *p, guint i)
     all += BEFORE (i, j) && p->nodes[j].type == T_DETECT;
   if (near->len == 1)
     x->gie = p->nodes[g_array_index (near, guint, 0)].port;
-  else if (near->len < all)
-    BAD (x, "on", "bad-setting", "choose a Detect: %s and %s are equally "
-        "near", p->nodes[g_array_index (near, guint, 0)].n->id,
-        p->nodes[g_array_index (near, guint, 1)].n->id);
+  else if (near->len < all) {
+    const gchar *first = p->nodes[g_array_index (near, guint, 0)].n->id;
+
+    BAD (x, "on", "choose-one", "choose a Detect: %s and %s are equally "
+        "near", first, p->nodes[g_array_index (near, guint, 1)].n->id);
+    fix_value (p, "on", text_node (first), first);
+  }
   g_array_unref (near);
 }
 
@@ -887,6 +1033,18 @@ place_model (Plan *p, guint i)
 /* ---- what nodes need ------------------------------------------------------ */
 
 static void
+fix_needs (Plan *p, guint i, const gchar *type)
+{
+  for (guint j = 0; j < p->n; j++)
+    if (BEFORE (i, j) && p->nodes[j].type == T_OFF &&
+        g_str_equal (p->nodes[j].n->type, type)) {
+      FIX ("on", NULL, "node", p->nodes[j].n->id);
+      return;
+    }
+  FIX ("add", NULL, "type", type, "before", p->nodes[i].n->id);
+}
+
+static void
 check_needs (Plan *p, guint i)
 {
   Node *x = &p->nodes[i];
@@ -894,18 +1052,26 @@ check_needs (Plan *p, guint i)
   MLFlowNodeFlags flags = x->type == T_LIGHT ? ml_flow_node_needs (x->node) :
       x->info->flags;
 
+  if (x->type == T_OFF)
+    return;
   if (!things && (flags & ML_FLOW_NODE_NEEDS_THINGS ||
-          (x->type == T_CROP && is_pick (x, "of", "each"))))
+          (x->type == T_CROP && is_pick (x, "of", "each")))) {
     BAD (x, NULL, "needs-things", "%s works on things: put a Detect before "
         "it", x->info->title);
+    fix_needs (p, i, "detect");
+  }
   if ((flags & ML_FLOW_NODE_NEEDS_ID) && !has_before (p, i,
-          T_TRACK))
+          T_TRACK)) {
     BAD (x, NULL, "needs-id", "%s must know each thing again: put a Track "
         "before it", x->info->title);
+    fix_needs (p, i, "track");
+  }
   if ((flags & ML_FLOW_NODE_NEEDS_TEXT) && !has_before (p, i,
-          T_READTEXT))
+          T_READTEXT)) {
     BAD (x, NULL, "needs-text", "%s works on text: put a Read text before "
         "it", x->info->title);
+    fix_needs (p, i, "readtext");
+  }
 }
 
 /* A thing has one id, so only one Track can see it. */
@@ -944,6 +1110,12 @@ static const gchar *const line_names[] = { "time", "video_time", "source",
   "image", "box", "parent", "picture", NULL
 };
 
+static gboolean
+makes_text (const Node *x)
+{
+  return x->type == T_CLASSIFY || x->type == T_READTEXT;
+}
+
 static void
 value_info_clear (gpointer v)
 {
@@ -956,7 +1128,7 @@ values_of (Node *x)
   GArray *v = g_array_new (FALSE, FALSE, sizeof (MLFlowValueInfo));
 
   g_array_set_clear_func (v, value_info_clear);
-  if (x->type == T_CLASSIFY || x->type == T_READTEXT)
+  if (makes_text (x))
     ml_flow_values_add (v, get_text (x, "name"), ML_VALUE_TEXT, x->primary);
   else if (x->type == T_LIGHT)
     ml_flow_node_gives (x->node, v);
@@ -1016,6 +1188,44 @@ reads_key (const Node *x)
   return NULL;
 }
 
+static gboolean
+is_taken (Plan *p, guint i, GPtrArray *gives, const gchar *name,
+    const gchar **by)
+{
+  for (guint j = 0; j < p->n; j++)
+    if (BEFORE (i, j) && has_value (g_ptr_array_index (gives, j), name,
+            FALSE)) {
+      *by = p->nodes[j].n->id;
+      return TRUE;
+    }
+  return FALSE;
+}
+
+static gboolean
+is_built_in (const gchar *name)
+{
+  return g_strv_contains (row_names, name) || g_str_equal (name, "things") ||
+      g_strv_contains (line_names, name);
+}
+
+/* "label 2" */
+static void
+fix_name (Plan *p, guint i, GPtrArray *gives, const gchar *key,
+    const gchar *name)
+{
+  const gchar *by;
+  gchar *other = NULL;
+
+  if (g_strcmp0 (key, "name") != 0)
+    return;
+  for (guint k = 2; !other || is_taken (p, i, gives, other, &by); k++) {
+    g_free (other);
+    other = g_strdup_printf ("%s %u", name, k);
+  }
+  fix_value (p, key, text_node (other), other);
+  g_free (other);
+}
+
 /* A name that a node may give to a value; says so if not. */
 static gboolean
 check_name (Plan *p, guint i, GPtrArray *gives, const gchar *name)
@@ -1023,30 +1233,180 @@ check_name (Plan *p, guint i, GPtrArray *gives, const gchar *name)
   Node *x = &p->nodes[i];
   const gchar *key = has_setting (x, "name") ? "name" :
       has_setting (x, "gives") ? "gives" : NULL;
+  const gchar *by;
 
   if (!*name || *name == '.') {
-    BAD (x, key, "bad-setting", *name ? "a name does not begin with a dot" :
+    BAD (x, key, *name ? "bad-setting" : "empty", *name ? "a name does not begin with a dot" :
         "expected a name");
     return FALSE;
   }
-  if (g_strv_contains (row_names, name) || g_str_equal (name, "things") ||
-      g_strv_contains (line_names, name)) {
+  if (is_built_in (name)) {
     BAD (x, key, "name-twice", "'%s' is there already: every thing or image "
         "has it", name);
+    fix_name (p, i, gives, key, name);
     return FALSE;
   }
-  for (guint j = 0; j < p->n; j++)
-    if (BEFORE (i, j) && has_value (g_ptr_array_index (gives, j), name,
-            FALSE)) {
-      BAD (x, key, "name-twice", "%s already makes a value '%s'",
-          p->nodes[j].n->id, name);
-      return FALSE;
-    }
+  if (is_taken (p, i, gives, name, &by)) {
+    BAD (x, key, "name-twice", "%s already makes a value '%s'", by, name);
+    fix_name (p, i, gives, key, name);
+    return FALSE;
+  }
   return TRUE;
 }
 
+/* ---- what there is before a node ------------------------------------------ */
+
+static const gchar *
+type_name (MLValueType type)
+{
+  return type == ML_VALUE_NUMBER ? "number" : type == ML_VALUE_TEXT ?
+      "text" : NULL;
+}
+
 static void
-check_values (Plan *p)
+add_value (JsonArray *to, const gchar *name, const gchar *type,
+    gboolean on_image, const gchar *from, gboolean groups)
+{
+  JsonObject *o = json_object_new ();
+
+  json_object_set_string_member (o, "name", name);
+  json_object_set_string_member (o, "type", type);
+  json_object_set_string_member (o, "of", on_image ? "image" : "row");
+  if (from)
+    json_object_set_string_member (o, "from", from);
+  if (groups)
+    json_object_set_boolean_member (o, "groups", TRUE);
+  json_array_add_object_element (to, o);
+}
+
+static void
+add_values_of (Plan *p, JsonArray *to, guint i, GArray *values,
+    gboolean on_image_only)
+{
+  for (guint m = 0; m < values->len; m++) {
+    const MLFlowValueInfo *v = &g_array_index (values, MLFlowValueInfo, m);
+
+    if (!type_name (v->type) || *v->name == '.' || (on_image_only &&
+            !v->on_image))
+      continue;
+    add_value (to, v->name, type_name (v->type), v->on_image,
+        p->nodes[i].n->id, v->groups);
+    if (makes_text (&p->nodes[i])) {
+      gchar *score = g_strconcat (v->name, " score", NULL);
+      add_value (to, score, "number", v->on_image, p->nodes[i].n->id, FALSE);
+      g_free (score);
+    }
+  }
+}
+
+/* The values that node i may use: what check_values () accepts. */
+static JsonArray *
+values_before (Plan *p, guint i, GPtrArray *gives)
+{
+  const Node *x = &p->nodes[i];
+  gboolean image = (x->info->flags & ML_FLOW_NODE_ABOUT_IMAGE) != 0;
+  JsonArray *a = json_array_new ();
+
+  if (image)
+    add_value (a, "things", "number", TRUE, NULL, FALSE);
+  for (const gchar *const *s = row_names; !image && *s && has_before (p, i,
+          T_DETECT); s++)
+    if (!g_str_equal (*s, "id") || has_before (p, i, T_TRACK))
+      add_value (a, *s, g_str_equal (*s, "name") ? "text" : "number", FALSE,
+          NULL, FALSE);
+  for (guint k = 0; k < p->n; k++)
+    if (BEFORE (i, p->order[k]))
+      add_values_of (p, a, p->order[k], g_ptr_array_index (gives,
+              p->order[k]), image);
+  return a;
+}
+
+static const gchar *
+nearest_value (Plan *p, guint i, GPtrArray *gives, const gchar *name)
+{
+  JsonArray *a = values_before (p, i, gives);
+  GPtrArray *names = g_ptr_array_new ();
+  const gchar *near;
+
+  for (guint k = 0; k < json_array_get_length (a); k++)
+    g_ptr_array_add (names, (gpointer) g_intern_string
+        (json_object_get_string_member (json_array_get_object_element (a, k),
+                "name")));
+  g_ptr_array_add (names, NULL);
+  near = ml_flow_nearest_name (name, (const gchar *const *) names->pdata);
+  g_ptr_array_unref (names);
+  json_array_unref (a);
+  return near;
+}
+
+/* The names of the things that a Detect finds: all that its model knows, or
+ * only those it looks for. NULL: not known before the model is loaded. */
+static JsonNode *
+names_of (const Node *x, gboolean all)
+{
+  JsonNode *look = get (x, "look"), *n;
+  JsonArray *a;
+
+  if (!all && JSON_NODE_HOLDS_ARRAY (look))
+    return json_node_copy (look);
+  if (!x->model.names)
+    return json_node_new (JSON_NODE_NULL);
+  a = json_array_new ();
+  for (gchar **s = x->model.names; *s; s++)
+    if (**s)
+      json_array_add_string_element (a, *s);
+  n = json_node_new (JSON_NODE_ARRAY);
+  json_node_take_array (n, a);
+  return n;
+}
+
+static JsonArray *
+kinds_before (Plan *p, guint i, gboolean and_this)
+{
+  static const struct {
+    Type type;
+    const gchar *name;
+  } kinds[] = { {T_DETECT, "things"}, {T_TRACK, "id"}, {T_READTEXT, "text"} };
+  JsonArray *a = json_array_new ();
+
+  for (guint k = 0; k < G_N_ELEMENTS (kinds); k++)
+    if (has_before (p, i, kinds[k].type) || (and_this &&
+            p->nodes[i].type == kinds[k].type))
+      json_array_add_string_element (a, kinds[k].name);
+  return a;
+}
+
+static void
+tell_about (Plan *p, guint i, GPtrArray *gives, JsonObject *about)
+{
+  const Node *x = &p->nodes[i];
+  JsonObject *o = json_object_new ();
+  JsonArray *own = json_array_new (), *things = json_array_new ();
+
+  json_object_set_array_member (o, "before", kinds_before (p, i, FALSE));
+  json_object_set_array_member (o, "after", kinds_before (p, i, TRUE));
+  json_object_set_array_member (o, "values", values_before (p, i, gives));
+  add_values_of (p, own, i, g_ptr_array_index (gives, i), FALSE);
+  json_object_set_array_member (o, "gives", own);
+  for (guint k = 0; k < p->n; k++) {
+    const Node *d = &p->nodes[p->order[k]];
+    JsonObject *t;
+
+    if (!BEFORE (i, p->order[k]) || d->type != T_DETECT)
+      continue;
+    t = json_object_new ();
+    json_object_set_string_member (t, "from", d->n->id);
+    json_object_set_member (t, "names", names_of (d, FALSE));
+    json_array_add_object_element (things, t);
+  }
+  json_object_set_array_member (o, "things", things);
+  if (x->type == T_DETECT)
+    json_object_set_member (o, "labels", names_of (x, TRUE));
+  json_object_set_object_member (about, x->n->id, o);
+}
+
+static void
+check_values (Plan *p, JsonObject *about)
 {
   GPtrArray *gives = g_ptr_array_new_with_free_func ((GDestroyNotify)
       g_array_unref);
@@ -1078,23 +1438,28 @@ check_values (Plan *p)
       for (guint j = 0; j < p->n && !ok; j++)
         ok = BEFORE (i, j) && has_value (g_ptr_array_index (gives, j), name,
             image);
-      if (!ok)
-        BAD (x, reads_key (x), "unknown-value", "no node before this one makes %s "
-            "'%s'%s", image ? "a number of the image called" : "a value",
-            name, g_str_equal (name, "id") ? ": put a Track before it" : "");
+      if (ok)
+        continue;
+      BAD (x, reads_key (x), "unknown-value", "no node before this one makes "
+          "%s '%s'%s", image ? "a number of the image called" : "a value",
+          name, g_str_equal (name, "id") ? ": put a Track before it" : "");
+      if (g_str_equal (name, "id")) {
+        fix_needs (p, i, "track");
+      } else if (reads_key (x)) {
+        const gchar *near = nearest_value (p, i, gives, name);
+        if (near)
+          fix_value (p, reads_key (x), with_other_text (get (x,
+                      reads_key (x)), name, near), near);
+      }
     }
     g_ptr_array_unref (reads);
   }
+  for (guint i = 0; about && i < p->n; i++)
+    tell_about (p, i, gives, about);
   g_ptr_array_unref (gives);
 }
 
 /* ---- what the flow fills in ------------------------------------------------ */
-
-static gboolean
-makes_text (const Node *x)
-{
-  return x->type == T_CLASSIFY || x->type == T_READTEXT;
-}
 
 /* Best of what: what the nearest model says. */
 static void
@@ -1109,12 +1474,18 @@ choose_what (Plan *p, guint i)
   if (near->len == 1)
     json_object_set_string_member (x->set, "what", get_text (&p->nodes
             [g_array_index (near, guint, 0)], "name"));
-  else
-    BAD (x, "what", "bad-setting", near->len ? "choose a value: %s and %s "
-        "are equally near" : "choose a value: there is no Read text or "
-        "Classify before it", near->len ? p->nodes[g_array_index (near,
-                guint, 0)].n->id : "", near->len ? p->nodes[g_array_index
-            (near, guint, 1)].n->id : "");
+  else if (near->len) {
+    const Node *first = &p->nodes[g_array_index (near, guint, 0)];
+
+    BAD (x, "what", "choose-one", "choose a value: %s and %s are equally "
+        "near", first->n->id, p->nodes[g_array_index (near, guint,
+                1)].n->id);
+    fix_value (p, "what", text_node (get_text (first, "name")),
+        get_text (first, "name"));
+  } else {
+    BAD (x, "what", "empty", "choose a value: there is no Read text or "
+        "Classify before it");
+  }
   g_array_unref (near);
 }
 
@@ -1130,21 +1501,69 @@ fill_age (Plan *p, guint i)
                   "age", 0)));
 }
 
+/* "a.csv" -> "a_2.csv" */
+static void
+fix_file (Plan *p, const gchar *file)
+{
+  const gchar *dot = strrchr (file, '.');
+  gchar *other = NULL;
+  gboolean taken = TRUE;
+
+  for (guint k = 2; dot && taken; k++) {
+    g_free (other);
+    other = g_strdup_printf ("%.*s_%u%s", (gint) (dot - file), file, k, dot);
+    taken = FALSE;
+    for (guint i = 0; i < p->n; i++) {
+      JsonNode *f = json_object_get_member (p->nodes[i].n->set, "file");
+      taken |= is_text (f) && g_str_equal (json_node_get_string (f), other);
+    }
+  }
+  if (other)
+    fix_value (p, "file", text_node (other), other);
+  g_free (other);
+}
+
+/* Before the models are loaded, not after. */
+static void
+check_place (Plan *p, Node *x, const gchar *path)
+{
+  gchar *dir = g_path_get_dirname (path);
+  gboolean there = g_file_test (path, G_FILE_TEST_EXISTS);
+
+  if (!g_file_test (dir, G_FILE_TEST_IS_DIR)) {
+    BAD (x, "file", "folder-missing", "there is no folder %s", dir);
+    FIX ("folder", NULL, "path", dir);
+  } else if (g_file_test (path, G_FILE_TEST_IS_DIR)) {
+    BAD (x, "file", "cannot-write", "%s is a folder", path);
+  } else if (access (there ? path : dir, W_OK) != 0) {
+    BAD (x, "file", "cannot-write", "cannot write %s: %s", there ? path :
+        dir, g_strerror (errno));
+  }
+  g_free (dir);
+}
+
 /* A file that belongs to one node. */
 static void
-fill_file (Plan *p, guint i)
+fill_file (Plan *p, guint i, gboolean test)
 {
   Node *x = &p->nodes[i];
   gchar *path = full_path (p, get_text (x, "file"));
+  gboolean twice = FALSE;
 
   json_object_set_string_member (x->set, "file", path);
   for (guint j = 0; j < i; j++) {
     const Node *o = &p->nodes[j];
     if (o->set && has_setting (o, "file") && g_str_equal (path,
-            json_object_get_string_member_with_default (o->set, "file", "")))
+            json_object_get_string_member_with_default (o->set, "file", ""))) {
       BAD (x, "file", "bad-setting", "%s writes to this file, too",
           o->n->id);
+      fix_file (p, get_text (x, "file"));
+      twice = TRUE;
+    }
   }
+  /* a test writes nothing */
+  if (!test && !twice && *get_text (x, "file"))
+    check_place (p, x, path);
   g_free (path);
 }
 
@@ -1187,6 +1606,16 @@ fill_columns (Plan *p, guint i)
   json_object_set_array_member (p->nodes[i].set, "groups", groups);
 }
 
+static void
+check_python (Plan *p, Node *x)
+{
+  gchar *python = ml_flow_find_python ();
+
+  if (!python)
+    BAD (x, NULL, "python-missing", "there is no Python 3 on this Mac");
+  g_free (python);
+}
+
 /* Settings that people do not write; `test`: nothing is saved or sent. */
 static void
 fill_in (Plan *p, gboolean test)
@@ -1203,7 +1632,9 @@ fill_in (Plan *p, gboolean test)
     if (has_setting (x, "age"))
       fill_age (p, i);
     if (has_setting (x, "file"))
-      fill_file (p, i);
+      fill_file (p, i, test);
+    if (g_str_equal (x->info->type, "python"))
+      check_python (p, x);
     if (has_setting (x, "columns"))
       fill_columns (p, i);
     if (has_setting (x, "folder") && p->flow->dir)
@@ -1218,19 +1649,53 @@ fill_in (Plan *p, gboolean test)
   }
 }
 
+/* Show what comes out of it. */
+static void
+fix_end (Plan *p, const Node *x)
+{
+  gchar *from = first_end (x);
+
+  for (guint i = 0; i < p->n; i++)
+    if (is_show (&p->nodes[i])) {
+      FIX ("wire", NULL, "from", from, "to", p->nodes[i].n->id);
+      g_free (from);
+      return;
+    }
+  FIX ("add", NULL, "type", "show", "after", from);
+  g_free (from);
+}
+
+/* A wire starts here, and not only to what is switched off. */
+static gboolean
+leads_on (const Plan *p, guint i)
+{
+  for (guint j = 0; j < p->n; j++) {
+    const Node *x = &p->nodes[j];
+    for (guint k = 0; k < x->in->len; k++)
+      if (g_array_index (x->in, Input, k).from == i && (x->type != T_OFF ||
+              leads_on (p, j)))
+        return TRUE;
+  }
+  return FALSE;
+}
+
 static void
 check_effects (Plan *p)
 {
   for (guint k = 0; k < p->n; k++) {
     Node *x = &p->nodes[p->order[k]];
 
-    if (x->type == T_CROP && !x->crop_used)
+    if (x->type == T_CROP && !x->crop_used) {
       WARN (x, "no-effect", "no model looks at this: put %s after it",
           is_pick (x, "of", "area") ? "a Detect or Classify" :
           "a Detect, Classify or Read text");
-    else if (!x->leads_on && !(x->info->flags & ML_FLOW_NODE_IS_OUTPUT))
+      FIX ("add", NULL, "type", "detect", "after", x->n->id);
+    } else if (x->type != T_OFF && !leads_on (p, p->order[k]) &&
+        !(x->info->flags & ML_FLOW_NODE_IS_OUTPUT)) {
       WARN (x, "no-effect", "nobody sees what comes out of %s",
           x->info->title);
+      fix_end (p, x);
+    }
   }
 }
 
@@ -1447,7 +1912,7 @@ shapes_text (Plan *p, guint show)
     Node *x = &p->nodes[i];
     JsonObject *o;
 
-    if (!BEFORE (show, i) || !x->info->shape)
+    if (!BEFORE (show, i) || x->type == T_OFF || !x->info->shape)
       continue;
     o = json_object_new ();
     json_object_set_string_member (o, "type", x->info->shape);
@@ -1498,7 +1963,8 @@ add_show (GPtrArray *show, Plan *p, guint i, const Node *source, gint index)
     set (e, "shapes", "%s", shapes);
   g_free (shapes);
   for (guint j = 0; j < p->n; j++)
-    if (p->nodes[j].info->flags & ML_FLOW_NODE_FOR_SHOW)
+    if (p->nodes[j].port >= 0 && p->nodes[j].info->flags &
+        ML_FLOW_NODE_FOR_SHOW)
       seen |= ML_PORT_MASK (p->nodes[j].port);
   if (seen)
     set (e, "upstream", "%" G_GUINT64_FORMAT, seen);
@@ -1636,6 +2102,15 @@ check_nodes (Plan *p)
         BAD (x, NULL, "unknown-node", "there is no node '%s'", x->n->type);
       continue;
     }
+    if (x->n->off) {            /* whatever is wrong with it */
+      x->type = T_OFF;
+      if (g_str_equal (x->info->type, "source")) {
+        BAD (x, NULL, "no-source", "the Source is switched off");
+        FIX ("on", NULL, "node", x->n->id);
+        n_sources++;
+      }
+      continue;
+    }
     check_settings (p, x);
     if (x->type == T_SOURCE && n_sources++)
       BAD (x, NULL, "many-sources", "one Source in a flow: it can hold up to "
@@ -1654,8 +2129,26 @@ check_nodes (Plan *p)
     BAD ((Node *) NULL, NULL, "no-source", "a flow begins with a Source");
 }
 
+/* From the last node before it that is not behind it. */
 static void
-check_flow (Plan *p, gboolean test)
+fix_input (Plan *p, guint i)
+{
+  gint from = -1;
+
+  for (guint k = 1; k < p->n && from < 0; k++) {
+    guint j = (i + p->n - k) % p->n;
+    if (p->nodes[j].info && !is_show (&p->nodes[j]) && !is_way (p, i, j))
+      from = (gint) j;
+  }
+  if (from >= 0) {
+    gchar *end = first_end (&p->nodes[from]);
+    FIX ("wire", NULL, "from", end, "to", p->nodes[i].n->id);
+    g_free (end);
+  }
+}
+
+static void
+check_flow (Plan *p, gboolean test, JsonObject *about)
 {
   gboolean complete = TRUE;
 
@@ -1666,14 +2159,16 @@ check_flow (Plan *p, gboolean test)
     gboolean wired = FALSE;
 
     complete &= x->info != NULL;
-    if (!x->info || x->type == T_SOURCE || x->in->len)
+    if (!x->info || x->type == T_SOURCE || x->type == T_OFF || x->in->len)
       continue;
     /* a wrong wire has been said */
     for (guint k = 0; k < p->flow->wires->len; k++)
       wired |= g_str_equal (((FlowWire *) g_ptr_array_index (p->flow->wires,
                   k))->to, x->n->id);
-    if (!wired)
+    if (!wired) {
       BAD (x, NULL, "no-input", "no wire goes into this node");
+      fix_input (p, i);
+    }
   }
   /* What follows would only repeat this. */
   if (!complete || !sort_nodes (p))
@@ -1689,12 +2184,13 @@ check_flow (Plan *p, gboolean test)
   }
   check_tracks (p);
   fill_in (p, test);
-  check_values (p);
+  check_values (p, about);
   check_effects (p);
 }
 
 FlowPlan *
-ml_flow_plan (MLFlow *flow, gint only_source, GPtrArray *issues)
+ml_flow_plan (MLFlow *flow, gint only_source, GPtrArray *issues,
+    JsonObject *about)
 {
   Plan p = { .flow = flow, .issues = issues, .n = flow->nodes->len };
   FlowPlan *out = NULL;
@@ -1704,7 +2200,7 @@ ml_flow_plan (MLFlow *flow, gint only_source, GPtrArray *issues)
   p.before = g_new0 (gboolean, p.n * p.n + 1);
   p.uris = g_ptr_array_new_with_free_func (g_free);
   p.config_dir = find_configs ();
-  check_flow (&p, only_source >= 0);
+  check_flow (&p, only_source >= 0, about);
   if (!p.failed && only_source >= (gint) p.uris->len) {
     p.failed = TRUE;
     g_ptr_array_add (issues, ml_flow_issue_new (NULL, NULL, "bad-setting",

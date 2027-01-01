@@ -28,10 +28,11 @@ static const MLFlowOption spots[] = {
 };
 static const MLFlowSetting settings[] = {
   {"at", "Area", ML_FLOW_SETTING_JSON,
-      "{\"*\":[[0.25,0.25],[0.75,0.25],[0.75,0.75],[0.25,0.75]]}"},
+      "{\"*\":[[0.25,0.25],[0.75,0.25],[0.75,0.75],[0.25,0.75]]}",
+      .editor = "area"},
   {"spot", "Point that counts", ML_FLOW_SETTING_PICK, "\"feet\"",
       .options = spots},
-  {"name", "Name", ML_FLOW_SETTING_TEXT, "\"Area 1\""},
+  {"name", "Name", ML_FLOW_SETTING_TEXT, "\"Area 1\"", .editor = "name"},
   {NULL}
 };
 static const MLFlowNodeInfo info = {

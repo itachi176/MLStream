@@ -39,9 +39,13 @@ void ml_flow_free (MLFlow *flow);
 typedef struct {
   gchar *node;                  /* id; NULL: about the whole flow */
   gchar *setting;               /* key; NULL: about the node */
-  const gchar *code;            /* "needs-things", see the contract */
+  const gchar *code;            /* "needs-things"; ml_flow_catalog () has a
+                                 * title and a help text for each */
   gchar *text;                  /* a sentence to show */
   gboolean warning;             /* the flow can run anyway */
+  gint source;                  /* number of the video or camera; -1: none */
+  gchar *fix;                   /* a repair that a program can do, JSON (see
+                                 * mlflowissues.c); NULL: none */
 } MLFlowIssue;
 
 /* Free with g_ptr_array_unref (). Empty: all is well. */
@@ -49,8 +53,19 @@ GPtrArray *ml_flow_check (MLFlow *flow);
 /* The same pipeline as a gst-launch-1.0 command, passwords hidden. NULL if
  * ml_flow_check () has errors. */
 gchar *ml_flow_describe (MLFlow *flow, GError **error);
-/* Every node and setting there is, as JSON. */
+/* Every node, setting and kind of issue there is, as JSON. */
 gchar *ml_flow_catalog (void);
+/* What there is to choose from at each node, as JSON, also when the flow has
+ * errors:
+ *   {"ok": {"before": ["things", "id"], "after": [...],
+ *           "values": [{"name": "text", "type": "text", "of": "row",
+ *                       "from": "read"}, ...],
+ *           "gives": [...], "things": [{"from": "car", "names": ["car"]}]}}
+ * before, after: there is a Detect, Track, Read text before it (or it is one).
+ * values: those it may use ("groups": also NAME car, NAME truck, ...); gives:
+ * its own. things: what each Detect before it looks for; names null: only
+ * known to the model. A Detect also has "labels": all that its model knows. */
+gchar *ml_flow_about (MLFlow *flow);
 
 /* For cameras whose address has a name but no password, rtsp://user@host/...
  * `host` NULL: any camera. Not in the file, and used from the next start on. */
@@ -72,6 +87,15 @@ typedef enum {
   ML_FLOW_END_ERROR,            /* the last issue says why */
 } MLFlowEnd;
 
+/* Which picture it is. */
+typedef struct {
+  guint source;                 /* 0 for what Show shows */
+  guint64 image;                /* as in `rows` */
+  gdouble video_time;           /* seconds; -1: unknown */
+  guint width, height;          /* of the source: what boxes are made for;
+                                 * the picture may be smaller */
+} MLFlowPicture;
+
 typedef struct {
   /* What went into and came out of a watched node, for each picture:
    *   {"node": "track", "source": 0, "image": 12, "video_time": 0.4,
@@ -90,6 +114,10 @@ typedef struct {
   void (*issue) (const MLFlowIssue *issue, gpointer data);
   /* The last call. Everything is closed. */
   void (*ended) (MLFlowEnd why, gpointer data);
+  /* A test only: each picture of the source with nothing drawn on it, before
+   * the `rows` about it. A copy: keep as many as you like. */
+  void (*frame) (const MLFlowPicture *about, CVPixelBufferRef picture,
+      gpointer data);
 } MLFlowCallbacks;
 
 /* Before start. */
@@ -99,13 +127,15 @@ void ml_flow_set_callbacks (MLFlow *flow, const MLFlowCallbacks *callbacks,
 void ml_flow_set_show (MLFlow *flow, MLFlowShow show, const gchar *path);
 
 /* Loads the models, a second or so. After an error there is no `ended`, but
- * `issue` says which node it is about. With ML_FLOW_SHOW_WINDOW not from the
- * main thread: the window needs that one. */
+ * `issue` has said what it is, also for what ml_flow_check () finds. With
+ * ML_FLOW_SHOW_WINDOW not from the main thread: the window needs that one. */
 gboolean ml_flow_start (MLFlow *flow, GError **error);
 /* Runs a part of one source, as fast as possible, to look at the nodes. A
  * camera runs for to_s - from_s seconds. */
 gboolean ml_flow_test (MLFlow *flow, guint source, gdouble from_s,
     gdouble to_s, GError **error);
+/* Seconds of the (first) video that runs or ran; 0: a camera, or unknown. */
+gdouble ml_flow_get_length (MLFlow *flow);
 /* Lets the pictures on the way finish, and waits until all is closed. */
 void ml_flow_stop (MLFlow *flow);
 gboolean ml_flow_is_running (MLFlow *flow);

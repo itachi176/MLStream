@@ -119,6 +119,47 @@ maker_init (Maker *self)
   { k->info = &name##_info; k->process = name##_process; } \
   static void name##_init (Name *n) { (void) n; }
 
+/* Fails (n even) or warns on its third image, as failures[n / 2] says; 100:
+ * takes 14 s for it. */
+typedef struct {
+  MLFlowNode parent;
+  guint n, images;
+} Breaks;
+typedef MLFlowNodeClass BreaksClass;
+GType breaks_get_type (void);
+G_DEFINE_TYPE (Breaks, breaks, ML_TYPE_FLOW_NODE);
+static const MLFlowSetting breaks_settings[] = {
+  {"n", "N", ML_FLOW_SETTING_NUMBER, "0", 0, 100, 1},
+  {NULL}
+};
+static const MLFlowNodeInfo breaks_info = {
+  .type = "breaks", .title = "Breaks", .say = "",
+  .settings = breaks_settings
+};
+static void breaks_process (MLFlowNode *node, MLFlowFrame *f);
+
+static gboolean
+breaks_configure (MLFlowNode *node, JsonObject *set, GError **error)
+{
+  (void) error;
+  ((Breaks *) node)->n = (guint) json_object_get_int_member (set, "n");
+  return TRUE;
+}
+
+static void
+breaks_class_init (BreaksClass *k)
+{
+  k->info = &breaks_info;
+  k->configure = breaks_configure;
+  k->process = breaks_process;
+}
+
+static void
+breaks_init (Breaks *self)
+{
+  (void) self;
+}
+
 NEEDY (needid, NeedId, ML_FLOW_NODE_NEEDS_ID)
 NEEDY (needtext, NeedText, ML_FLOW_NODE_NEEDS_TEXT)
 NEEDY (needthings, NeedThings, ML_FLOW_NODE_NEEDS_THINGS)
@@ -250,6 +291,8 @@ issues_of (MLFlow *flow)
 #define NODE(id, type) "{'id': '" id "', 'type': '" type "'}"
 #define SET(id, type, set) "{'id': '" id "', 'type': '" type "', 'set': {" \
     set "}}"
+#define OFF(id, type, set) "{'id': '" id "', 'type': '" type \
+    "', 'off': true, 'set': {" set "}}"
 #define FLOW(nodes, wires) "{'version': 1, 'nodes': [" nodes "], 'wires': [" \
     wires "]}"
 
@@ -360,7 +403,7 @@ static const struct {
         "b.name:name-twice"},
   {"no-name", FLOW (SRC "," SET ("b", "classify", "'name': ''")
         "," NODE ("out", "show"), "['in', 'b'], ['b', 'out']"),
-        "b.name:bad-setting"},
+        "b.name:empty"},
   {"unknown-value", FLOW (SRC "," NODE ("d", "detect") ","
         SET ("f", "filter", "'if': [{'f': 'text', 'op': '=', 'v': 'A'}]") ","
         NODE ("out", "show"), "['in', 'd'], ['d', 'f'], ['f', 'out']"),
@@ -409,21 +452,21 @@ static const struct {
         "d.m:bad-setting"},
   {"bad-area", FLOW (SRC "," SET ("c", "crop", "'of': 'area'") ","
         NODE ("d", "detect") "," NODE ("out", "show"),
-        "['in', 'c'], ['c', 'd'], ['d', 'out']"), "c.at:bad-setting"},
+        "['in', 'c'], ['c', 'd'], ['d', 'out']"), "c.at:empty"},
   {"bad-on", FLOW (SRC "," NODE ("d", "detect") ","
         SET ("r", "readtext", "'on': 'in'") "," NODE ("out", "show"),
         "['in', 'd'], ['d', 'r'], ['r', 'out']"), "r.on:bad-setting"},
   {"no-file", FLOW (SET ("in", "source", "'v': ['nothing.mp4']") ","
-        NODE ("out", "show"), "['in', 'out']"), "in.v:bad-setting"},
+        NODE ("out", "show"), "['in', 'out']"), "in.v:file-missing"},
   {"no-files", FLOW (SET ("in", "source", "'v': []") "," NODE ("out",
-            "show"), "['in', 'out']"), "in.v:bad-setting"},
+            "show"), "['in', 'out']"), "in.v:empty"},
   {"no-url", FLOW (SET ("in", "source", "'from': 'rtsp', 'url': ['me']") ","
         NODE ("out", "show"), "['in', 'out']"), "in.url:bad-setting"},
   {"camera-as-file", FLOW (SET ("in", "source", "'v': ['rtsp://a/b']") ","
         NODE ("out", "show"), "['in', 'out']"), "in.v:bad-setting"},
   {"not-yet", FLOW (SET ("in", "source", "'from': 'cam'") ","
         NODE ("out", "show"), "['in', 'out']"),
-        "in.from:not-yet in.v:bad-setting"},
+        "in.from:not-yet"},
   {"not-yet-model", FLOW (SRC "," SET ("d", "detect", "'m': 'face'") ","
         NODE ("out", "show"), "['in', 'd'], ['d', 'out']"), "d.m:not-yet"},
 
@@ -433,7 +476,7 @@ static const struct {
         "d.m:model-missing"},
   {"model-missing-own", FLOW (SRC "," SET ("d", "detect", "'m': {'file': "
             "'x.mlpackage', 'kind': 'yolo'}") "," NODE ("out", "show"),
-        "['in', 'd'], ['d', 'out']"), "d.m:model-missing"},
+        "['in', 'd'], ['d', 'out']"), "d.m:file-missing"},
   {"model-kind", FLOW (SRC "," SET ("d", "detect", "'m': {'file': "
             "'fake.mlpackage'}") "," NODE ("out", "show"),
         "['in', 'd'], ['d', 'out']"), "d.m:model-kind"},
@@ -461,7 +504,7 @@ static const struct {
   {"which-detect", FLOW (SRC "," NODE ("d", "detect") "," NODE ("a",
             "detect") "," NODE ("b", "detect") "," NODE ("r", "readtext") ","
         NODE ("out", "show"), "['in', 'd'], ['d', 'a'], ['d', 'b'], "
-        "['a', 'r'], ['b', 'r'], ['r', 'out']"), "r.on:bad-setting"},
+        "['a', 'r'], ['b', 'r'], ['r', 'out']"), "r.on:choose-one"},
 
   /* counting and saving */
   {"ok-cars", FLOW (SRC "," SET ("car", "detect", "'look': ['car']") ","
@@ -512,13 +555,13 @@ static const struct {
   {"best-of-nothing", FLOW (SRC "," NODE ("d", "detect") ","
         NODE ("t", "track") "," NODE ("b", "best") "," NODE ("s", "save"),
         "['in', 'd'], ['d', 't'], ['t', 'b'], ['b', 's']"),
-        "b.what:bad-setting"},
+        "b.what:empty"},
   {"best-of-two", FLOW (SRC "," NODE ("d", "detect") ","
         NODE ("t", "track") "," NODE ("k", "classify") ","
         SET ("m", "classify", "'name': 'color'") "," NODE ("b", "best") ","
         NODE ("s", "save"), "['in', 'd'], ['d', 't'], ['t', 'k'], "
         "['t', 'm'], ['k', 'b'], ['m', 'b'], ['b', 's']"),
-        "b.what:bad-setting"},
+        "b.what:choose-one"},
   {"best-of-nearest", FLOW (SRC "," NODE ("d", "detect") ","
         NODE ("t", "track") "," NODE ("k", "classify") ","
         SET ("m", "classify", "'name': 'color'") "," NODE ("b", "best") ","
@@ -549,7 +592,181 @@ static const struct {
         SET ("l", "line", "'at': {'*': [[0, 0]]}") "," NODE ("out", "show"),
         "['in', 'd'], ['d', 't'], ['t', 'l'], ['l', 'out']"),
         "l.at:bad-setting"},
+  {"no-folder", FLOW (SRC "," SET ("s", "save", "'file': 'no/x.csv'"),
+        "['in', 's']"), "s.file:folder-missing"},
+  {"no-right", FLOW (SRC "," SET ("s", "save", "'file': '/x.csv'"),
+        "['in', 's']"), "s.file:cannot-write"},
+  {"no-labels", FLOW (SRC "," SET ("d", "detect", "'m': {'file': "
+            "'fake.mlpackage', 'kind': 'yolo', 'labels': 'no.txt'}") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'out']"),
+        "d.m:file-missing"},
+
+  /* switched off */
+  {"off", FLOW (SRC "," NODE ("d", "detect") "," OFF ("f", "filter",
+            "'if': 7") "," NODE ("t", "track") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'f'], ['f', 't'], ['t', 'out']"), ""},
+  {"off-if", FLOW (SRC "," NODE ("d", "detect") "," OFF ("i", "if", "")
+        "," NODE ("t", "track") "," NODE ("out", "show"), "['in', 'd'], "
+        "['d', 'i'], ['i:yes', 't'], ['i:no', 'out'], ['t', 'out']"), ""},
+  {"off-detect", FLOW (SRC "," OFF ("d", "detect", "") ","
+        NODE ("t", "track") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 't'], ['t', 'out']"), "t:needs-things"},
+  {"off-source", FLOW (OFF ("in", "source", "") "," NODE ("out", "show"),
+        "['in', 'out']"), "in:no-source"},
+  {"off-show", FLOW (SRC "," NODE ("d", "detect") "," OFF ("out", "show",
+            ""), "['in', 'd'], ['d', 'out']"), "~d:no-effect"},
 };
+
+/* What a program can do about the first issue. */
+static const struct {
+  const gchar *name, *json, *fix;
+} fixes[] = {
+  {"source", FLOW (NODE ("out", "show"), ""),
+        "{'do':'add','type':'source'}"},
+  {"detect", FLOW (SRC "," NODE ("t", "track") "," NODE ("out", "show"),
+        "['in', 't'], ['t', 'out']"),
+        "{'do':'add','type':'detect','before':'t'}"},
+  {"switch-on", FLOW (SRC "," OFF ("d", "detect", "") "," NODE ("t",
+            "track") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 't'], ['t', 'out']"), "{'do':'on','node':'d'}"},
+  {"look", FLOW (SRC "," SET ("d", "detect", "'look': ['dgo', 'car']")
+        "," NODE ("out", "show"), "['in', 'd'], ['d', 'out']"),
+        "{'do':'value','setting':'look','say':'dog',"
+        "'value':['dog','car']}"},
+  {"number", FLOW (SRC "," SET ("d", "detect", "'s': 7") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'out']"),
+        "{'do':'value','setting':'s','say':'1','value':1}"},
+  {"no-setting", FLOW (SRC "," SET ("d", "detect", "'colour': 7") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'out']"),
+        "{'do':'value','setting':'colour','value':null}"},
+  {"value", FLOW (SRC "," NODE ("d", "detect") "," NODE ("r", "readtext")
+        "," SET ("f", "filter", "'if': [{'f': 'txt', 'op': '=', 'v': 'A'}]")
+        "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'r'], ['r', 'f'], ['f', 'out']"),
+        "{'do':'value','setting':'if','say':'text',"
+        "'value':[{'f':'text','op':'=','v':'A'}]}"},
+  {"name", FLOW (SRC "," NODE ("d", "detect") "," NODE ("a", "zone") ","
+        NODE ("b", "zone") "," NODE ("out", "show"),
+        "['in', 'd'], ['d', 'a'], ['a', 'b'], ['b', 'out']"),
+        "{'do':'value','setting':'name','say':'Area 1 2',"
+        "'value':'Area 1 2'}"},
+  {"file", FLOW (SET ("in", "source", "'v': ['nothing.mp4']") ","
+        NODE ("out", "show"), "['in', 'out']"),
+        "{'do':'file','setting':'v','old':'nothing.mp4'}"},
+  {"same-file", FLOW (SRC "," SET ("a", "save", "'file': 'x.csv'") ","
+        SET ("b", "save", "'file': 'x.csv'"), "['in', 'a'], ['in', 'b']"),
+        "{'do':'value','setting':'file','say':'x_2.csv','value':'x_2.csv'}"},
+  {"choose", FLOW (SRC "," NODE ("d", "detect") "," NODE ("a", "detect")
+        "," NODE ("b", "detect") "," NODE ("r", "readtext") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'a'], ['d', 'b'], "
+        "['a', 'r'], ['b', 'r'], ['r', 'out']"),
+        "{'do':'value','setting':'on','say':'a','value':'a'}"},
+  {"loop", FLOW (SRC "," NODE ("a", "filter") "," NODE ("b", "filter") ","
+        NODE ("out", "show"),
+        "['in', 'a'], ['a', 'b'], ['b', 'a'], ['b', 'out']"),
+        "{'do':'remove','wire':['b','a']}"},
+  {"bad-wire", FLOW (SRC "," NODE ("out", "show"),
+        "['in', 'out'], ['in', 'x']"), "{'do':'remove','wire':['in','x']}"},
+  {"input", FLOW (SRC "," NODE ("d", "detect") "," NODE ("out", "show"),
+        "['d', 'out']"), "{'do':'wire','from':'in','to':'d'}"},
+  {"effect", FLOW (SRC "," NODE ("i", "if") "," NODE ("out", "show"),
+        "['in', 'i'], ['in', 'out']"),
+        "{'do':'wire','from':'i:yes','to':'out'}"},
+  {"two-shows", FLOW (SRC "," NODE ("a", "show") "," NODE ("b", "show"),
+        "['in', 'a'], ['in', 'b']"), "{'do':'remove','node':'b'}"},
+  {"model", FLOW (SRC "," SET ("d", "detect", "'m': 'gone'") ","
+        NODE ("out", "show"), "['in', 'd'], ['d', 'out']"), NULL},
+};
+
+static void
+test_fix (gconstpointer data)
+{
+  guint i = GPOINTER_TO_UINT (data);
+  MLFlow *flow = flow_new ("%s", fixes[i].json);
+  GPtrArray *issues = ml_flow_check (flow);
+  MLFlowIssue *first;
+  JsonNode *want, *is;
+
+  g_assert_cmpuint (issues->len, >, 0);
+  first = g_ptr_array_index (issues, 0);
+  g_test_message ("%s: %s, %s", first->code, first->text, first->fix);
+  g_assert_cmpint (first->source, ==, -1);
+  g_assert_nonnull (first->fix);
+  is = json_from_string (first->fix, NULL);
+  g_assert_nonnull (is);
+  if (fixes[i].fix) {
+    want = json_from_string (fixes[i].fix, NULL);
+    g_assert_nonnull (want);
+    g_assert_true (json_node_equal (is, want));
+    json_node_unref (want);
+  }
+  json_node_unref (is);
+  g_ptr_array_unref (issues);
+  ml_flow_free (flow);
+}
+
+/* ---- what there is to choose from -------------------------------------------- */
+
+static gchar *
+names_in (JsonObject *about, const gchar *node, const gchar *what)
+{
+  JsonArray *a = json_object_get_array_member
+      (json_object_get_object_member (about, node), what);
+  GString *s = g_string_new (NULL);
+
+  for (guint i = 0; i < json_array_get_length (a); i++) {
+    JsonNode *n = json_array_get_element (a, i);
+    g_string_append_printf (s, "%s%s", i ? "," : "", JSON_NODE_HOLDS_OBJECT
+        (n) ? json_object_get_string_member (json_node_get_object (n),
+            "name") : json_node_get_string (n));
+  }
+  return g_string_free (s, FALSE);
+}
+
+#define NAMES(node, what, list) G_STMT_START { \
+    gchar *names = names_in (about, node, what); \
+    g_assert_cmpstr (names, ==, list); \
+    g_free (names); \
+  } G_STMT_END
+
+static void
+test_about (void)
+{
+  /* with an error: there is no Save, and a wrong value */
+  MLFlow *flow = flow_new (FLOW (SRC ","
+          SET ("d", "detect", "'look': ['car']") "," NODE ("t", "track") ","
+          NODE ("r", "readtext") ","
+          SET ("f", "filter", "'if': [{'f': 'x', 'op': '=', 'v': 1}]") ","
+          NODE ("i", "if") "," NODE ("out", "show"),
+          "['in', 'd'], ['d', 't'], ['t', 'r'], ['r', 'f'], ['f', 'i'], "
+          "['i:yes', 'out']"));
+  gchar *text = ml_flow_about (flow);
+  JsonNode *n = json_from_string (text, NULL);
+  JsonObject *about, *things;
+
+  g_test_message ("%s", text);
+  g_assert_nonnull (n);
+  about = json_node_get_object (n);
+  NAMES ("in", "values", "");
+  NAMES ("in", "after", "");
+  NAMES ("d", "before", "");
+  NAMES ("d", "after", "things");
+  NAMES ("t", "values", "name,score,x,y,width,height");
+  NAMES ("r", "after", "things,id,text");
+  NAMES ("r", "gives", "text,text score");
+  NAMES ("f", "before", "things,id,text");
+  NAMES ("i", "values", "things");
+  things = json_array_get_object_element (json_object_get_array_member
+      (json_object_get_object_member (about, "f"), "things"), 0);
+  g_assert_cmpstr (json_object_get_string_member (things, "from"), ==, "d");
+  g_assert_cmpstr (json_array_get_string_element
+      (json_object_get_array_member (things, "names"), 0), ==, "car");
+  g_assert_cmpuint (json_array_get_length (json_object_get_array_member
+          (json_object_get_object_member (about, "d"), "labels")), ==, 2);
+  json_node_unref (n);
+  g_free (text);
+  ml_flow_free (flow);
+}
 
 static void
 test_check (gconstpointer data)
@@ -753,9 +970,16 @@ test_catalog (void)
       JsonObject *set = json_object_new ();
       JsonNode *node = json_node_new (JSON_NODE_OBJECT);
       const gchar *key = json_object_get_string_member (s, "key");
+      const gchar *kind = json_object_get_string_member (s, "type");
       gchar *json, *issues, *bad;
       MLFlow *flow;
 
+      /* an application can show it */
+      if (!(json_object_has_member (s, "editor") ||
+          g_str_equal (kind, "pick") || g_str_equal (kind, "number") ||
+          g_str_equal (kind, "on") || g_str_equal (key, "to") ||
+              g_str_equal (type, "maker")))
+        g_error ("no editor: %s.%s", type, key);
       /* its own default is allowed */
       json_object_set_member (set, key,
           json_node_copy (json_object_get_member (s, "default")));
@@ -777,6 +1001,14 @@ test_catalog (void)
   g_assert_cmpuint (ready, >=, 16);
   g_assert_cmpuint (later, >=, 3);
   g_assert_null (strstr (text, "\"columns\""));        /* hidden */
+  nodes = json_object_get_array_member (json_node_get_object (root),
+      "issues");
+  g_assert_cmpuint (json_array_get_length (nodes), >=, 40);
+  for (guint i = 0; i < json_array_get_length (nodes); i++) {
+    JsonObject *k = json_array_get_object_element (nodes, i);
+    g_assert_cmpstr (json_object_get_string_member (k, "title"), !=, "");
+    g_assert_cmpstr (json_object_get_string_member (k, "help"), !=, "");
+  }
   json_node_unref (root);
   g_free (text);
 }
@@ -791,6 +1023,11 @@ typedef struct {
   guint pictures, stats, ended;
   gdouble delay;
   MLFlowEnd why;
+  gchar *fix;                   /* of the last issue */
+  gint source;
+  GstElement *model;            /* the mlinfer of the pipeline, see below */
+  guint frames;                 /* of a test */
+  guint64 last_frame;
 } Log;
 
 static void
@@ -846,6 +1083,31 @@ on_issue (const MLFlowIssue *x, gpointer data)
   g_mutex_lock (&log->lock);
   g_string_append_printf (log->issues, "%s%s:%s", log->issues->len ? " " : "",
       x->node ? x->node : "", x->code);
+  g_free (log->fix);
+  log->fix = g_strdup (x->fix);
+  log->source = x->source;
+  g_cond_broadcast (&log->cond);
+  g_mutex_unlock (&log->lock);
+}
+
+static void
+on_frame (const MLFlowPicture *about, CVPixelBufferRef pb, gpointer data)
+{
+  Log *log = data;
+
+  g_assert_nonnull (CVPixelBufferGetIOSurface (pb));
+  g_assert_cmpuint (about->width, ==, 320);
+  g_assert_cmpuint (about->height, ==, 240);
+  g_assert_cmpfloat_with_epsilon ((gdouble) CVPixelBufferGetWidth (pb) /
+      CVPixelBufferGetHeight (pb), 4. / 3, 0.02);
+  g_mutex_lock (&log->lock);
+  /* before what is said about it */
+  g_assert_cmpuint (log->rows->len, ==, log->frames);
+  g_assert_true (!log->frames || about->image > log->last_frame);
+  if (!log->frames)
+    g_assert_cmpfloat_with_epsilon (about->video_time, 1.0, 0.002);
+  log->last_frame = about->image;
+  log->frames++;
   g_mutex_unlock (&log->lock);
 }
 
@@ -862,7 +1124,10 @@ on_ended (MLFlowEnd why, gpointer data)
 }
 
 static const MLFlowCallbacks callbacks = {
-  on_rows, on_picture, on_stats, on_issue, on_ended
+  on_rows, on_picture, on_stats, on_issue, on_ended, NULL
+};
+static const MLFlowCallbacks callbacks_frames = {
+  on_rows, on_picture, on_stats, on_issue, on_ended, on_frame
 };
 
 static void
@@ -882,6 +1147,7 @@ log_clear (Log *log)
 {
   g_ptr_array_unref (log->rows);
   g_string_free (log->issues, TRUE);
+  g_free (log->fix);
   g_mutex_clear (&log->lock);
   g_cond_clear (&log->cond);
 }
@@ -1045,15 +1311,18 @@ test_part (void)
   Log log;
 
   log_init (&log, flow);
+  ml_flow_set_callbacks (flow, &callbacks_frames, &log);
   ml_flow_watch (flow, "m");
   for (guint k = 0; k < 3; k++) {
-    log.ended = 0;
+    log.ended = log.frames = 0;
     g_ptr_array_set_size (log.rows, 0);
     g_assert_true (ml_flow_test (flow, 0, 1, 1.5, &err));
     g_assert_no_error (err);
     wait_for (&log, 0);
     g_assert_cmpint (log.why, ==, ML_FLOW_END_DONE);
     g_assert_cmpuint (log.rows->len, ==, 15);
+    g_assert_cmpuint (log.frames, ==, 15);
+    g_assert_cmpfloat_with_epsilon (ml_flow_get_length (flow), 2.0, 0.05);
     g_assert_cmpfloat_with_epsilon (json_object_get_double_member (row (&log,
                 0), "video_time"), 1.0, 0.002);
     g_assert_cmpint (json_object_get_int_member (json_object_get_object_member
@@ -1064,7 +1333,7 @@ test_part (void)
   g_assert_false (ml_flow_test (flow, 0, 50, 51, &err));
   g_assert_error (err, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED);
   g_clear_error (&err);
-  g_assert_cmpstr (log.issues->str, ==, "in:failed");
+  g_assert_cmpstr (log.issues->str, ==, "in:test-range");
   g_assert_false (ml_flow_test (flow, 3, 0, 1, &err));  /* no such source */
   g_assert_nonnull (err);
   g_clear_error (&err);
@@ -1333,9 +1602,271 @@ test_save_nowhere (void)
 
   log_init (&log, flow);
   g_assert_false (ml_flow_start (flow, &err));
-  g_assert_nonnull (strstr (err->message, "none/out.csv"));
+  g_assert_nonnull (strstr (err->message, "/none"));
   g_clear_error (&err);
-  g_assert_true (g_str_has_prefix (log.issues->str, "s:"));
+  g_assert_cmpstr (log.issues->str, ==, "s:folder-missing");
+  ml_flow_free (flow);
+  log_clear (&log);
+}
+
+/* The user's own code: which line is wrong. */
+static void
+test_code_line (void)
+{
+  MLFlow *flow = flow_new (FLOW (SRC "," SET ("p", "python",
+              "'code': 'def run(rows, values):\\n  x = 1\\n  return y\\n'")
+          "," NODE ("s", "save"), "['in', 'p'], ['p', 's']"));
+  Log log;
+
+  if (!g_find_program_in_path ("python3")) {
+    g_test_skip ("no python3");
+    ml_flow_free (flow);
+    return;
+  }
+  log_init (&log, flow);
+  g_assert_false (ml_flow_start (flow, NULL));
+  g_assert_cmpstr (log.issues->str, ==, "p:code-error");
+  g_assert_nonnull (strstr (log.fix, "\"line\":3"));
+  ml_flow_free (flow);
+  log_clear (&log);
+  remove_tmp ("results.jsonl");
+}
+
+/* ---- what a run can say ------------------------------------------------------- */
+
+/* Files that are not what they seem: an error at once, not silence. */
+static void
+test_no_video (void)
+{
+  static const struct {
+    const gchar *file, *said;
+  } tries[] = { {"sound.wav", "in:no-video"}, {"jpeg.mp4",
+      "in:video-unreadable"} };
+
+  for (guint i = 0; i < G_N_ELEMENTS (tries); i++) {
+    MLFlow *flow = flow_new (FLOW (SET ("in", "source", "'v': ['%s']") ","
+            NODE ("out", "show"), "['in', 'out']"), tries[i].file);
+    gint64 t = g_get_monotonic_time ();
+    GError *err = NULL;
+    Log log;
+
+    log_init (&log, flow);
+    g_assert_false (ml_flow_start (flow, &err));
+    g_assert_nonnull (err);
+    g_clear_error (&err);
+    g_assert_cmpint (g_get_monotonic_time () - t, <, 10 * G_TIME_SPAN_SECOND);
+    g_assert_cmpstr (log.issues->str, ==, tries[i].said);
+    g_assert_cmpint (log.source, ==, 0);
+    g_assert_nonnull (strstr (log.fix, "\"file\""));
+    ml_flow_free (flow);
+    log_clear (&log);
+  }
+}
+
+/* What a person can do about a camera depends on what it says. */
+static void
+test_camera_says (void)
+{
+  static const struct {
+    const gchar *url, *said, *fix;
+  } tries[] = {
+    {"rtsp://me:wrong@127.0.0.1:8596/cam0", "in:camera-password",
+        "\"password\""},
+    {"rtsp://127.0.0.1:8596/cam0", "in:camera-password", "\"password\""},
+    {"rtsp://me:pass@127.0.0.1:8596/cam7", "in:camera-address",
+        "\"setting\":\"url\""},
+    {"rtsp://127.0.0.1:1/cam0", "in:camera-offline",
+        "\"setting\":\"url\""},
+    {"rtsp://me:pass@127.0.0.1:8596/cam1", "in:camera-format",
+        "\"setting\":\"url\""},
+  };
+  const gchar *exe = g_getenv ("RTSP_TEST_SERVER");
+  gchar *argv[] = { (gchar *) exe, "--port", "8596", "--login", "me:pass",
+    "test", "test-jpeg", NULL
+  };
+  GPid pid;
+
+  if (!exe || !g_spawn_async (NULL, argv, NULL, G_SPAWN_STDOUT_TO_DEV_NULL |
+          G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &pid, NULL)) {
+    g_test_skip ("needs RTSP_TEST_SERVER");
+    return;
+  }
+  g_usleep (2 * G_USEC_PER_SEC);
+  for (guint i = 0; i < G_N_ELEMENTS (tries); i++) {
+    MLFlow *flow = flow_new (FLOW (SET ("in", "source", "'from': 'rtsp', "
+                "'url': ['%s']") "," NODE ("out", "show"), "['in', 'out']"),
+        tries[i].url);
+    gint64 until = g_get_monotonic_time () + 15 * G_TIME_SPAN_SECOND;
+    Log log;
+
+    log_init (&log, flow);
+    start (flow);
+    g_mutex_lock (&log.lock);
+    while (!log.issues->len)
+      if (!g_cond_wait_until (&log.cond, &log.lock, until))
+        g_error ("%s: nothing said", tries[i].url);
+    g_assert_true (g_str_has_prefix (log.issues->str, tries[i].said));
+    g_assert_cmpint (log.source, ==, 0);
+    g_assert_nonnull (strstr (log.fix, tries[i].fix));
+    g_mutex_unlock (&log.lock);
+    ml_flow_stop (flow);
+    ml_flow_free (flow);
+    log_clear (&log);
+  }
+  kill (pid, SIGTERM);
+  g_spawn_close_pid (pid);
+}
+
+/* A node that fails or warns in the ways that our own nodes do. */
+static const struct {
+  MLFlowError error;
+  const gchar *code;
+} failures[] = {
+  {ML_FLOW_ERROR_FOLDER_MISSING, "folder-missing"},
+  {ML_FLOW_ERROR_CANNOT_WRITE, "cannot-write"},
+  {ML_FLOW_ERROR_DISK_FULL, "disk-full"},
+  {ML_FLOW_ERROR_NO_PYTHON, "python-missing"},
+  {ML_FLOW_ERROR_CODE, "code-error"}, {ML_FLOW_ERROR_CODE_SLOW, "code-slow"},
+  {ML_FLOW_ERROR_SEND, "send-failed"}, {ML_FLOW_ERROR_FAILED, NULL},
+};
+
+static void
+breaks_process (MLFlowNode *node, MLFlowFrame *f)
+{
+  Breaks *self = (Breaks *) node;
+
+  ml_flow_frame_pass_rows (f, 0);
+  if (++self->images != 3)
+    return;
+  if (self->n == 100) {
+    g_usleep (14 * G_USEC_PER_SEC);
+  } else {
+    GError *err = g_error_new (ML_FLOW_ERROR, (gint) failures[self->n /
+            2].error, "broken");
+    if (self->n % 2)
+      ml_flow_node_warn_error (node, err);
+    else
+      ml_flow_node_fail_error (node, err);
+    g_error_free (err);
+  }
+}
+
+static void
+test_failures (void)
+{
+  for (guint i = 0; i < 2 * G_N_ELEMENTS (failures); i++) {
+    const gchar *code = failures[i / 2].code;
+    gboolean fatal = i % 2 == 0;
+    MLFlow *flow = flow_new (FLOW (SET ("in", "source", "'v': ['clip.mp4'], "
+                "'end': 'stop'") "," SET ("b", "breaks", "'n': %u") ","
+            NODE ("s", "save"), "['in', 'b'], ['b', 's']"), i);
+    gchar *said = run_to_end (flow, fatal ? ML_FLOW_END_ERROR :
+        ML_FLOW_END_DONE);
+    gchar *want = g_strconcat ("b:", code ? code : fatal ? "failed" :
+        "warning", NULL);
+
+    g_assert_cmpstr (said, ==, want);
+    g_free (want);
+    g_free (said);
+    remove_tmp ("results.jsonl");
+  }
+}
+
+/* No images for 10 seconds: said once, and only a warning. */
+static void
+test_stuck (void)
+{
+  MLFlow *flow = flow_new (FLOW (SET ("in", "source", "'v': ['clip.mp4'], "
+              "'end': 'stop'") "," SET ("b", "breaks", "'n': 100") ","
+          NODE ("s", "save"), "['in', 'b'], ['b', 's']"));
+  MLFlowCallbacks few = { .issue = on_issue, .ended = on_ended };
+  Log log;
+
+  log_init (&log, flow);
+  ml_flow_set_callbacks (flow, &few, &log);
+  start (flow);
+  wait_for (&log, 0);
+  g_assert_cmpint (log.why, ==, ML_FLOW_END_DONE);
+  g_assert_cmpstr (log.issues->str, ==, ":stuck");
+  ml_flow_free (flow);
+  log_clear (&log);
+  remove_tmp ("results.jsonl");
+}
+
+static GstElement *the_model;
+
+static gboolean
+on_element (GSignalInvocationHint *hint, guint n, const GValue *values,
+    gpointer data)
+{
+  GstElement *e = g_value_get_object (&values[1]);
+  GstElementFactory *f = gst_element_get_factory (e);
+
+  (void) hint;
+  (void) n;
+  (void) data;
+  if (f && g_str_equal (GST_OBJECT_NAME (f), "mlinfer"))
+    gst_object_replace ((GstObject **) &the_model, GST_OBJECT (e));
+  return TRUE;
+}
+
+/* What cannot be made to happen on a healthy Mac is posted in its name. */
+static void
+test_model_run (void)
+{
+  static const struct {
+    gint core, code;            /* core: a part is missing */
+    const gchar *said;
+  } tries[] = {
+    {0, GST_STREAM_ERROR_FAILED, "d:model-run"},
+    {1, GST_CORE_ERROR_MISSING_PLUGIN, "d:engine-missing"},
+  };
+  guint signal = g_signal_lookup ("element-added", GST_TYPE_BIN);
+  gulong hook;
+
+  if (!models) {
+    g_test_skip ("needs models/ (README: Exporting models)");
+    return;
+  }
+  g_setenv ("MLSTREAM_CONFIG_DIR", models, TRUE);
+  hook = g_signal_add_emission_hook (signal, 0, on_element, NULL, NULL);
+  for (guint i = 0; i < G_N_ELEMENTS (tries); i++) {
+    MLFlow *flow = flow_new (FLOW (SRC "," NODE ("d", "detect") ","
+            NODE ("out", "show"), "['in', 'd'], ['d', 'out']"));
+    Log log;
+
+    log_init (&log, flow);
+    start (flow);
+    g_assert_nonnull (the_model);
+    gst_element_message_full (the_model, GST_MESSAGE_ERROR, tries[i].core ?
+        GST_CORE_ERROR : GST_STREAM_ERROR, tries[i].code, NULL,
+        g_strdup ("made up"), __FILE__, G_STRFUNC, __LINE__);
+    gst_clear_object (&the_model);
+    wait_for (&log, 0);
+    g_assert_cmpint (log.why, ==, ML_FLOW_END_ERROR);
+    g_assert_cmpstr (log.issues->str, ==, tries[i].said);
+    ml_flow_free (flow);
+    log_clear (&log);
+  }
+  g_signal_remove_emission_hook (signal, hook);
+  g_setenv ("MLSTREAM_CONFIG_DIR", tmp, TRUE);
+}
+
+/* A file with the name of a model. */
+static void
+test_model_load (void)
+{
+  MLFlow *flow = flow_new (FLOW (SRC "," SET ("d", "detect", "'m': {'file': "
+              "'fake.mlpackage', 'kind': 'yolo'}") "," NODE ("out", "show"),
+          "['in', 'd'], ['d', 'out']"));
+  GError *err = NULL;
+  Log log;
+
+  log_init (&log, flow);
+  g_assert_false (ml_flow_start (flow, &err));
+  g_clear_error (&err);
+  g_assert_cmpstr (log.issues->str, ==, "d:model-load");
+  g_assert_nonnull (strstr (log.fix, "\"setting\":\"m\""));
   ml_flow_free (flow);
   log_clear (&log);
 }
@@ -1357,7 +1888,7 @@ test_send_off (void)
     t[i] = g_get_monotonic_time ();
     said = run_to_end (flow, ML_FLOW_END_DONE);
     t[i] = g_get_monotonic_time () - t[i];
-    g_assert_cmpstr (said, ==, i ? "s:warning" : "");
+    g_assert_cmpstr (said, ==, i ? "s:send-failed" : "");
     g_free (said);
   }
   g_test_message ("%g s, with Send %g s", t[0] / 1e6, t[1] / 1e6);
@@ -1375,13 +1906,13 @@ test_python (void)
   } tries[] = {
     {"return rows", "", "", ML_FLOW_END_DONE, 60},
     /* image 30 is a problem */
-    {"return rows if values['image'] != 30 else 1 / 0", "", "p:failed",
+    {"return rows if values['image'] != 30 else 1 / 0", "", "p:code-error",
         ML_FLOW_END_ERROR, 30},
     {"return rows if values['image'] != 30 else 1 / 0", ", 'fail': 'skip'",
-        "p:warning", ML_FLOW_END_DONE, 59},
+        "p:code-error", ML_FLOW_END_DONE, 59},
     /* an endless loop */
     {"\n        while values['image'] == 30: pass\n        return rows", "",
-        "p:failed", ML_FLOW_END_ERROR, 30},
+        "p:code-slow", ML_FLOW_END_ERROR, 30},
   };
 
   if (!g_find_program_in_path ("python3")) {
@@ -1439,7 +1970,7 @@ test_broken (void)
   g_assert_error (err, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED);
   g_assert_true (g_str_has_prefix (err->message, "in: source 0: "));
   g_error_free (err);
-  g_assert_cmpstr (log.issues->str, ==, "in:failed");
+  g_assert_cmpstr (log.issues->str, ==, "in:video-unreadable");
   g_assert_cmpuint (log.ended, ==, 0);
   g_assert_false (ml_flow_is_running (flow));
   ml_flow_free (flow);
@@ -1499,12 +2030,10 @@ write_file (const gchar *name, const gchar *text)
 }
 
 static gboolean
-make_clip (void)
+make_clip (const gchar *how, const gchar *name)
 {
-  gchar *text = g_strdup_printf ("videotestsrc num-buffers=60 ! "
-      "video/x-raw,width=320,height=240,framerate=30/1 ! vtenc_h264 "
-      "realtime=false ! h264parse ! mp4mux ! filesink location=\"%s/clip.mp4\"",
-      tmp);
+  gchar *text = g_strdup_printf ("%s ! filesink location=\"%s/%s\"", how,
+      tmp, name);
   GstElement *p = gst_parse_launch (text, NULL);
   GstBus *bus = gst_element_get_bus (p);
   GstMessage *msg;
@@ -1529,7 +2058,7 @@ main (int argc, char **argv)
     "ppocrv5_rec_en.ini", "yolov8n_cls.ini", "plate.ini"
   };
   static const gchar *const files[] = { "clip.mp4", "fake.mlpackage",
-    "names.txt", "text_labels.txt", "yolov8n.ini"
+    "names.txt", "text_labels.txt", "yolov8n.ini", "jpeg.mp4", "sound.wav"
   };
   const gchar *root = g_getenv ("MLSTREAM_ROOT");
   gchar *path;
@@ -1540,6 +2069,7 @@ main (int argc, char **argv)
   g_test_init (&argc, &argv, NULL);
   ml_flow_node_register (maker_get_type ());
   ml_flow_node_register (slow_get_type ());
+  ml_flow_node_register (breaks_get_type ());
   ml_flow_node_register (needid_get_type ());
   ml_flow_node_register (needtext_get_type ());
   ml_flow_node_register (needthings_get_type ());
@@ -1566,12 +2096,23 @@ main (int argc, char **argv)
     g_test_add_data_func (path, GUINT_TO_POINTER (i), test_check);
     g_free (path);
   }
+  for (guint i = 0; i < G_N_ELEMENTS (fixes); i++) {
+    gchar *path = g_strconcat ("/flow/fix/", fixes[i].name, NULL);
+    g_test_add_data_func (path, GUINT_TO_POINTER (i), test_fix);
+    g_free (path);
+  }
+  g_test_add_func ("/flow/about", test_about);
   g_test_add_func ("/flow/check/too-big", test_too_big);
   g_test_add_func ("/flow/describe", test_describe);
   g_test_add_func ("/flow/passwords", test_passwords);
   g_test_add_func ("/flow/catalog", test_catalog);
   /* on its own in the suite "core": only what needs no video */
-  clip = !g_getenv ("MLSTREAM_FLOW_NO_VIDEO") && make_clip ();
+  clip = !g_getenv ("MLSTREAM_FLOW_NO_VIDEO") && make_clip
+      ("videotestsrc num-buffers=60 ! video/x-raw,width=320,height=240,"
+      "framerate=30/1 ! vtenc_h264 realtime=false ! h264parse ! mp4mux",
+      "clip.mp4") && make_clip ("videotestsrc num-buffers=20 ! video/x-raw,"
+      "width=320,height=240 ! jpegenc ! qtmux", "jpeg.mp4") &&
+      make_clip ("audiotestsrc num-buffers=50 ! wavenc", "sound.wav");
   if (clip) {
     g_test_add_func ("/flow/run", test_run);
     g_test_add_func ("/flow/loop", test_loop);
@@ -1586,6 +2127,13 @@ main (int argc, char **argv)
     g_test_add_func ("/flow/broken", test_broken);
     g_test_add_func ("/flow/cameras", test_cameras);
     g_test_add_func ("/flow/model-kind", test_model_kind);
+    g_test_add_func ("/flow/model-load", test_model_load);
+    g_test_add_func ("/flow/model-run", test_model_run);
+    g_test_add_func ("/flow/no-video", test_no_video);
+    g_test_add_func ("/flow/camera-says", test_camera_says);
+    g_test_add_func ("/flow/failures", test_failures);
+    g_test_add_func ("/flow/stuck", test_stuck);
+    g_test_add_func ("/flow/code-line", test_code_line);
   }
   ret = g_test_run ();
 

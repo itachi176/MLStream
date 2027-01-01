@@ -425,8 +425,11 @@ gst_ml_infer_start (GstBaseTransform *trans)
   return TRUE;
 
 error:
-  GST_ELEMENT_ERROR (self, RESOURCE, SETTINGS, (NULL), ("%s: %s",
-          self->config_file, err ? err->message : "unknown error"));
+  GST_ELEMENT_ERROR_WITH_DETAILS (self, RESOURCE, SETTINGS, (NULL),
+      ("%s: %s", self->config_file, err ? err->message : "unknown error"),
+      ("ml-code", G_TYPE_STRING, err && g_error_matches (err,
+              GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_FAILED) ? "model-load" :
+          "model-kind", NULL));
   g_clear_error (&err);
   release_resources (self);
   return FALSE;

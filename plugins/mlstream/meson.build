@@ -24,6 +24,7 @@ gstmlstream = shared_library('gstmlstream',
   'mltextrows.c',
   'mlinferconfig.c',
   'backends/coreml.m',
+  'backends/coremlcache.m',
   'mlpreprocess.m',
   c_args : ['-DMLSTREAM_VERSION="@0@"'.format(meson.project_version())],
   # mlconfig-private.h

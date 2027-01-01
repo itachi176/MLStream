@@ -29,6 +29,14 @@ before 1.0 the API and ABI may change between minor versions.
   instead of 81%)
 - A plate in the boxes of two vehicles belongs to the nearer one
 - The same for programs: `mlstream/mlflow.h` in `libmlstreamflow`
+- For applications with flows: `mlstream-host` runs a flow in a process of its
+  own (JSON lines, pictures over `mlstream/mlpictureport.h`); a repair for each
+  issue and a list of all codes in the catalog; `ml_flow_about()` (values and
+  names to choose from); the callback `frame` with the clean pictures of a
+  test; `editor` for settings; `"off": true` for a node
+- Flows check before they run that files, folders and Python are there
+- Flows and `ml-source-reconnect` say why there is no picture: wrong password,
+  wrong path, other format, or no answer; and `stuck` after 10 s without images
 - `ml_frame_meta_get_video_time()`, `_get_wall_time()`: seconds since the source
   began, and the time of day for cameras; `mlstreammux` writes them
 - Groundwork for flows:
@@ -131,6 +139,13 @@ before 1.0 the API and ABI may change between minor versions.
 
 ### Fixed
 
+- Core ML models were compiled again at every start, and macOS kept one more
+  copy each time (gigabytes after some weeks). They are kept in
+  `~/Library/Caches/mlstream/models` now: the second start with three models
+  takes 0.3 s, it was 2 s. The old copies in `~/Library/Caches/mlstream-app`,
+  `mlstream-flow` and `mlstream-dump` can be deleted
+- A file with sound only, or with a video that is not H.264 or H.265, hung
+  forever without a word; it is an error now
 - After a seek, `mlstreammux` gave out times outside of the new segment, and
   the sinks dropped every picture; `mlinfer` went on with its `interval` and
   its cached results from before

@@ -14,12 +14,16 @@
  * used by one thread at a time (Apple's MLModel documentation): each thread
  * takes one of up to MAX_INSTANCES instances of the model for a prediction.
  *
+ * Models that are not compiled (.mlpackage, .mlmodel) are compiled once
+ * (coremlcache.h).
+ *
  * [model] keys read here: compute-units = all | ane | gpu | cpu.
  */
 #import <CoreML/CoreML.h>
 #import <Foundation/Foundation.h>
 
 #include "coreml.h"
+#include "coremlcache.h"
 #include "mlconfig-private.h"
 
 #include <gst/gst.h>
@@ -153,6 +157,17 @@ load_instance (MLCoreMLBackend *b, NSError **e)
                                    error:e];
 }
 
+static void
+forget_url (MLCoreMLBackend *b)
+{
+  NSURL *u = b->model_url ? CFBridgingRelease (b->model_url) : nil;
+
+  b->model_url = NULL;
+  if (u && b->compiled_here)
+    [[NSFileManager defaultManager] removeItemAtURL:u error:nil];
+  b->compiled_here = FALSE;
+}
+
 /* An instance for this thread alone, until release_instance (). Others are
  * loaded (10 to 40 ms each) when the first ones are busy: with one stream
  * there is never more than one. */
@@ -217,25 +232,31 @@ coreml_load (MLInferBackend *backend, const gchar *model_path, GKeyFile *kf,
   }
 
   @autoreleasepool {
-    NSURL *url = [NSURL fileURLWithPath:@(model_path)];
+    NSURL *file = [NSURL fileURLWithPath:@(model_path)];
+    BOOL compiled = [file.pathExtension isEqualToString:@"mlmodelc"];
     NSError *e = nil;
     NSDictionary *index = nil;
+    MLModel *model = nil;
+    gint64 t0 = g_get_monotonic_time ();
 
-    if (![url.pathExtension isEqualToString:@"mlmodelc"]) {
-      gint64 t0 = g_get_monotonic_time ();
-      url = [MLModel compileModelAtURL:url error:&e];
+    /* twice: what was kept may be damaged */
+    for (guint i = 0; !model && i < (compiled ? 1 : 2); i++) {
+      BOOL temporary = NO;
+      NSURL *url = compiled ? file : ml_coreml_cache_get (file, i > 0,
+          &temporary, &e);
+
       if (!url) {
         set_error (error, "compile model", e);
         g_free (units);
         return FALSE;
       }
-      GST_INFO ("compiled %s in %.2f s", model_path,
-          (g_get_monotonic_time () - t0) / 1e6);
-      b->compiled_here = TRUE;
+      forget_url (b);
+      b->compiled_here = temporary;
+      b->model_url = (void *) CFBridgingRetain (url);
+      model = load_instance (b, &e);
     }
-    b->model_url = (void *) CFBridgingRetain (url);
-
-    MLModel *model = load_instance (b, &e);
+    GST_INFO ("loaded %s in %.2f s", model_path,
+        (g_get_monotonic_time () - t0) / 1e6);
     if (!model) {
       set_error (error, "load model", e);
       g_free (units);
@@ -473,11 +494,7 @@ coreml_finalize (GObject *obj)
   g_cond_clear (&b->cond);
   if (b->class_index)
     CFBridgingRelease (b->class_index);
-  if (b->model_url) {
-    NSURL *u = CFBridgingRelease (b->model_url);
-    if (b->compiled_here)
-      [[NSFileManager defaultManager] removeItemAtURL:u error:nil];
-  }
+  forget_url (b);
   g_free (b->input_name);
   for (guint i = 0; i < b->outputs->len; i++)
     g_free (g_array_index (b->outputs, Output, i).name);

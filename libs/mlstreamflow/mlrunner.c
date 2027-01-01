@@ -61,6 +61,7 @@ on_message (GstBus *bus, GstMessage *msg, gpointer data)
   MLRunner *self = data;
   GError *e = NULL;
   gchar *debug = NULL;
+  const GstStructure *details = NULL;
 
   (void) bus;
   if (self->over)
@@ -68,12 +69,15 @@ on_message (GstBus *bus, GstMessage *msg, gpointer data)
   switch (GST_MESSAGE_TYPE (msg)) {
     case GST_MESSAGE_ERROR:
       gst_message_parse_error (msg, &e, &debug);
-      self->on.error (GST_MESSAGE_SRC (msg), e, debug, self->data);
+      gst_message_parse_error_details (msg, &details);
+      self->on.error (GST_MESSAGE_SRC (msg), e, debug, details, self->data);
       end (self, ML_RUNNER_ERROR);
       break;
     case GST_MESSAGE_WARNING:
       gst_message_parse_warning (msg, &e, &debug);
-      self->on.warning (GST_MESSAGE_SRC (msg), e, debug, self->data);
+      gst_message_parse_warning_details (msg, &details);
+      self->on.warning (GST_MESSAGE_SRC (msg), e, debug, details,
+          self->data);
       break;
     case GST_MESSAGE_EOS:
       if (self->finishing || !self->on.again || !self->on.again (self->data))
@@ -148,17 +152,20 @@ ml_runner_play (MLRunner *self, GstState state)
   GstMessage *msg;
   GError *e = NULL;
   gchar *debug = NULL;
+  const GstStructure *details = NULL;
 
   if (gst_element_set_state (self->pipeline, state) ==
       GST_STATE_CHANGE_FAILURE) {
     self->over = TRUE;
     msg = gst_bus_pop_filtered (self->bus, GST_MESSAGE_ERROR);
-    if (msg)
+    if (msg) {
       gst_message_parse_error (msg, &e, &debug);
-    else
+      gst_message_parse_error_details (msg, &details);
+    } else {
       g_set_error (&e, GST_CORE_ERROR, GST_CORE_ERROR_STATE_CHANGE,
           "pipeline failed to start");
-    self->on.error (msg ? GST_MESSAGE_SRC (msg) : NULL, e, debug,
+    }
+    self->on.error (msg ? GST_MESSAGE_SRC (msg) : NULL, e, debug, details,
         self->data);
     if (msg)
       gst_message_unref (msg);
@@ -197,9 +204,11 @@ hear_last_words (MLRunner *self)
   while ((msg = gst_bus_pop_filtered (self->bus, GST_MESSAGE_WARNING))) {
     GError *e = NULL;
     gchar *debug = NULL;
+    const GstStructure *details = NULL;
 
     gst_message_parse_warning (msg, &e, &debug);
-    self->on.warning (GST_MESSAGE_SRC (msg), e, debug, self->data);
+    gst_message_parse_warning_details (msg, &details);
+    self->on.warning (GST_MESSAGE_SRC (msg), e, debug, details, self->data);
     g_clear_error (&e);
     g_free (debug);
     gst_message_unref (msg);

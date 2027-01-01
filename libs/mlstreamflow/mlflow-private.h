@@ -117,6 +117,9 @@ void ml_flow_news_pick (MLFlowNews *news, const MLFlowFrame *frame,
  * inside. Pictures of the pipeline are used again and must not be kept. */
 CVPixelBufferRef ml_flow_picture_copy (CVPixelBufferRef from,
     const MLRect *part);
+/* The same, one that other processes can see (an IOSurface). */
+CVPixelBufferRef ml_flow_picture_copy_shared (CVPixelBufferRef from,
+    const MLRect *part);
 /* The source's own picture, without the bars beside it. */
 MLRect ml_flow_picture_area (const MLFrameMeta *frame);
 gboolean ml_flow_picture_save (CVPixelBufferRef picture, const gchar *path,
@@ -140,6 +143,7 @@ typedef struct {
 typedef struct {
   gchar *id, *type;
   JsonObject *set;              /* as in the file */
+  gboolean off;                 /* as if it was not there */
 } FlowNode;
 
 typedef struct _FlowRun FlowRun;
@@ -158,6 +162,29 @@ struct _MLFlow {
   FlowRun *run;                 /* NULL: not started */
   gint only_source;             /* run: a test of this one, -1: all */
 };
+
+/* ---- what is wrong (mlflowissues.c) ---------------------------------------- */
+
+/* With the repair that fits the code; `code` must be in the table. */
+MLFlowIssue *ml_flow_issue_new (const gchar *node, const gchar *setting,
+    const gchar *code, gboolean warning, const gchar *format, ...)
+    G_GNUC_PRINTF (5, 6);
+void ml_flow_issue_free (gpointer issue);
+/* Another repair: `what` is its "do", then name, text, name, text, ..., NULL.
+ * value (taken): "value"; the line of the code to open; the two ends of a wire to remove; for a file or a
+ * password, the number of the source. */
+void ml_flow_issue_set_fix (MLFlowIssue *issue, const gchar *what,
+    JsonNode *value, ...) G_GNUC_NULL_TERMINATED;
+/* The setting of this node that such an error is about, or NULL. */
+const gchar *ml_flow_issue_setting (const gchar *code,
+    const MLFlowNodeInfo *info);
+JsonArray *ml_flow_issue_kinds (void);
+/* The one of `names` that was meant, if one is near; NULL: none. */
+const gchar *ml_flow_nearest_name (const gchar *name,
+    const gchar *const *names);
+
+/* NULL: there is none (nodes/python.c). */
+gchar *ml_flow_find_python (void);
 
 /* ---- the plan: check and build (mlflowplan.c) ---------------------------- */
 
@@ -191,16 +218,14 @@ typedef struct {
   gint chain_source;            /* Source: its index in nodes */
 } FlowPlan;
 
-/* Fills `issues`. NULL if there are errors. only_source: a test, -1: all. */
-FlowPlan *ml_flow_plan (MLFlow *flow, gint only_source, GPtrArray *issues);
+/* Fills `issues`. NULL if there are errors. only_source: a test, -1: all.
+ * about: NULL, or what ml_flow_about () says about each node. */
+FlowPlan *ml_flow_plan (MLFlow *flow, gint only_source, GPtrArray *issues,
+    JsonObject *about);
 void ml_flow_plan_free (FlowPlan *plan);
 /* For gst_parse_launch (). */
 gchar *ml_flow_plan_text (const FlowPlan *plan, MLFlowShow show,
     const gchar *path, gboolean fast);
-MLFlowIssue *ml_flow_issue_new (const gchar *node, const gchar *setting,
-    const gchar *code, gboolean warning, const gchar *format, ...)
-    G_GNUC_PRINTF (5, 6);
-void ml_flow_issue_free (gpointer issue);
 
 /* ---- running (mlflowrun.c) ------------------------------------------------ */
 
@@ -210,6 +235,7 @@ gboolean ml_flow_run_start (MLFlow *flow, FlowPlan *plan, gboolean test,
 void ml_flow_run_stop (FlowRun *run);
 void ml_flow_run_free (FlowRun *run);
 gboolean ml_flow_run_is_going (FlowRun *run);
+gdouble ml_flow_run_get_length (FlowRun *run);
 void ml_flow_run_watch (FlowRun *run, const gchar *node);
 /* Properties that differ from what runs are set. FALSE: some need another
  * start. */
@@ -226,10 +252,11 @@ typedef enum {
 } MLRunnerEnd;
 
 typedef struct {
+  /* details: NULL, or what the element adds for programs. */
   void (*error) (GstObject *src, const GError *error, const gchar *debug,
-      gpointer data);
+      const GstStructure *details, gpointer data);
   void (*warning) (GstObject *src, const GError *error, const gchar *debug,
-      gpointer data);
+      const GstStructure *details, gpointer data);
   /* Every other message. */
   void (*message) (GstMessage *msg, gpointer data);
   /* Everything has been played. TRUE: it goes on (a seek). May be NULL. */

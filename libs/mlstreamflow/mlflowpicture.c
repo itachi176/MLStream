@@ -51,8 +51,23 @@ copy_plane (CVPixelBufferRef to, CVPixelBufferRef from, guint plane,
     memcpy (dst + i * ds, src + (y + i) * ss + x * bytes, w * bytes);
 }
 
-CVPixelBufferRef
-ml_flow_picture_copy (CVPixelBufferRef from, const MLRect *part)
+/* Attributes of a picture in an IOSurface. */
+static CFDictionaryRef
+shared_attributes (void)
+{
+  CFDictionaryRef none = CFDictionaryCreate (NULL, NULL, NULL, 0,
+      &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  const void *keys[] = { kCVPixelBufferIOSurfacePropertiesKey };
+  const void *values[] = { none };
+  CFDictionaryRef out = CFDictionaryCreate (NULL, keys, values, 1,
+      &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+
+  CFRelease (none);
+  return out;
+}
+
+static CVPixelBufferRef
+copy (CVPixelBufferRef from, const MLRect *part, CFDictionaryRef attributes)
 {
   OSType format = CVPixelBufferGetPixelFormatType (from);
   gint width = (gint) CVPixelBufferGetWidth (from);
@@ -78,8 +93,8 @@ ml_flow_picture_copy (CVPixelBufferRef from, const MLRect *part)
     return NULL;
   w = (guint) (x1 - x0);
   h = (guint) (y1 - y0);
-  if (CVPixelBufferCreate (kCFAllocatorDefault, w, h, format, NULL, &to) !=
-      kCVReturnSuccess)
+  if (CVPixelBufferCreate (kCFAllocatorDefault, w, h, format, attributes,
+          &to) != kCVReturnSuccess)
     return NULL;
   if (CVPixelBufferLockBaseAddress (from, kCVPixelBufferLock_ReadOnly) !=
       kCVReturnSuccess) {
@@ -95,6 +110,22 @@ ml_flow_picture_copy (CVPixelBufferRef from, const MLRect *part)
   CVPixelBufferUnlockBaseAddress (to, 0);
   CVPixelBufferUnlockBaseAddress (from, kCVPixelBufferLock_ReadOnly);
   CVBufferPropagateAttachments (from, to);
+  return to;
+}
+
+CVPixelBufferRef
+ml_flow_picture_copy (CVPixelBufferRef from, const MLRect *part)
+{
+  return copy (from, part, NULL);
+}
+
+CVPixelBufferRef
+ml_flow_picture_copy_shared (CVPixelBufferRef from, const MLRect *part)
+{
+  CFDictionaryRef attributes = shared_attributes ();
+  CVPixelBufferRef to = copy (from, part, attributes);
+
+  CFRelease (attributes);
   return to;
 }
 

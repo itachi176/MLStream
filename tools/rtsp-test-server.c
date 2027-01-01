@@ -6,6 +6,7 @@
  * SOURCE is either
  *   test          a live test pattern (H.264 via VideoToolbox), endless
  *   test-audio    the same with an audio track (G.711), as most cameras have
+ *   test-jpeg     the same as JPEG images, which we cannot read
  *   path/to/file  an H.264/HEVC .mp4/.mov, streamed in real time; when it
  *                 ends the client sees EOS (mlurisrcbin then reconnects and
  *                 the file starts again)
@@ -214,7 +215,7 @@ main (int argc, char **argv)
         "SOURCE..."},
     {NULL}
   };
-  GOptionContext *ctx = g_option_context_new ("SOURCE... (test | test-audio | file)");
+  GOptionContext *ctx = g_option_context_new ("SOURCE... (test | test-audio | test-jpeg | file)");
   GError *err = NULL;
   GMainLoop *loop;
   GstRTSPServer *server;
@@ -248,7 +249,11 @@ main (int argc, char **argv)
     gboolean live = audio || g_str_equal (sources[i], "test");
     gchar *launch, *mount;
 
-    if (live)
+    if (g_str_equal (sources[i], "test-jpeg"))
+      launch = g_strdup ("( videotestsrc is-live=true ! video/x-raw,"
+          "format=I420,width=320,height=240,framerate=10/1 ! jpegenc ! "
+          "rtpjpegpay name=pay0 pt=26 )");
+    else if (live)
       launch = g_strdup_printf ("( videotestsrc is-live=true pattern=ball ! "
           "video/x-raw,width=%d,height=%d,framerate=30/1 ! timeoverlay ! "
           "vtenc_h264 realtime=true allow-frame-reordering=false "

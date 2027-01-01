@@ -737,8 +737,9 @@ on_sigint (gpointer data)
 
 static void
 on_error (GstObject *src, const GError *error, const gchar *debug,
-    gpointer data)
+    const GstStructure *details, gpointer data)
 {
+  (void) details;
   if (src)
     g_printerr ("ERROR from %s: %s\n", GST_OBJECT_NAME (src),
         error->message);
@@ -751,8 +752,9 @@ on_error (GstObject *src, const GError *error, const gchar *debug,
 
 static void
 on_warning (GstObject *src, const GError *error, const gchar *debug,
-    gpointer data)
+    const GstStructure *details, gpointer data)
 {
+  (void) details;
   (void) debug;
   (void) data;
   g_printerr ("WARNING from %s: %s\n", GST_OBJECT_NAME (src),

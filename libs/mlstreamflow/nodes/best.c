@@ -76,7 +76,7 @@ static const MLFlowOption whens[] = {
 };
 static const MLFlowSetting settings[] = {
   /* "": what the nearest Read text or Classify says */
-  {"what", "Best of", ML_FLOW_SETTING_TEXT, "\"\""},
+  {"what", "Best of", ML_FLOW_SETTING_TEXT, "\"\"", .editor = "value"},
   {"keep", "Keep", ML_FLOW_SETTING_PICK, "\"most\"", .options = keeps},
   {"when", "Send it when", ML_FLOW_SETTING_PICK, "\"gone\"",
       .options = whens},

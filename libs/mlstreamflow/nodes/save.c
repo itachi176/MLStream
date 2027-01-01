@@ -75,7 +75,7 @@ static const MLFlowOption picture_options[] = {
   {NULL}
 };
 static const MLFlowSetting settings[] = {
-  {"file", "File", ML_FLOW_SETTING_TEXT, "\"results.jsonl\""},
+  {"file", "File", ML_FLOW_SETTING_TEXT, "\"results.jsonl\"", .editor = "save"},
   {"when", "When", ML_FLOW_SETTING_PICK, "\"all\"", .options = whens},
   {"pictures", "Save pictures", ML_FLOW_SETTING_PICK, "\"none\"",
       .options = picture_options},
@@ -302,6 +302,17 @@ read_names (JsonObject *set, const gchar *key)
   return (gchar **) g_ptr_array_free (out, FALSE);
 }
 
+/* What errno says about a file that cannot be written. */
+static void
+set_write_error (GError **error, const gchar *what, const gchar *path)
+{
+  int e = errno;
+
+  g_set_error (error, ML_FLOW_ERROR, e == ENOSPC || e == EDQUOT ?
+      ML_FLOW_ERROR_DISK_FULL : e == ENOENT ? ML_FLOW_ERROR_FOLDER_MISSING :
+      ML_FLOW_ERROR_CANNOT_WRITE, "%s %s: %s", what, path, g_strerror (e));
+}
+
 static gboolean
 target_open (Target *t, const gchar *file, gboolean csv, GError **error)
 {
@@ -310,7 +321,7 @@ target_open (Target *t, const gchar *file, gboolean csv, GError **error)
 
   t->path = choose_path (file, header, &is_new);
   if (!t->path) {
-    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED,
+    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_CANNOT_WRITE,
         "there are %d files like %s with other columns", MAX_FILES, file);
   } else {
     cut = !is_new && ends_in_line (t->path);
@@ -321,8 +332,7 @@ target_open (Target *t, const gchar *file, gboolean csv, GError **error)
         (!is_new || !header || fprintf (t->fp, "%s\n", header) > 0) &&
         fflush (t->fp) == 0;
     if (!ok)
-      g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED,
-          "cannot write %s: %s", t->path, g_strerror (errno));
+      set_write_error (error, "cannot write", t->path);
   }
   g_free (header);
   return ok;
@@ -347,8 +357,7 @@ write_picture (const Line *l, GError **error)
   gchar *folder = g_path_get_basename (l->to->folder), *said = NULL;
 
   if (g_mkdir_with_parents (l->to->folder, 0755) != 0) {
-    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED,
-        "cannot make the folder %s: %s", l->to->folder, g_strerror (errno));
+    set_write_error (error, "cannot make the folder", l->to->folder);
     g_free (folder);
     return NULL;
   }
@@ -387,8 +396,7 @@ write_line (Line *l, gchar **last_picture, GError **error)
       ml_flow_json_object_text (l->o);
   ok = fprintf (l->to->fp, "%s\n", text) > 0;
   if (!ok)
-    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED,
-        "cannot write %s: %s", l->to->path, g_strerror (errno));
+    set_write_error (error, "cannot write", l->to->path);
   g_free (text);
   return ok;
 }
@@ -398,8 +406,7 @@ flush (Target *t, GError **error)
 {
   if (!t || fflush (t->fp) == 0)
     return TRUE;
-  g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED,
-      "cannot write %s: %s", t->path, g_strerror (errno));
+  set_write_error (error, "cannot write", t->path);
   return FALSE;
 }
 
@@ -460,7 +467,7 @@ write_thread (gpointer data)
   if (!err)
     flush (now, &err);
   if (err)
-    ml_flow_node_fail (ML_FLOW_NODE (self), "%s", err->message);
+    ml_flow_node_fail_error (ML_FLOW_NODE (self), err);
   g_clear_error (&err);
   g_mutex_lock (&self->lock);
   self->broken = TRUE;          /* nobody writes any more */

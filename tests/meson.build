@@ -5,6 +5,8 @@ test_env.set('G_DEBUG', 'fatal-criticals')
 test_env.prepend('GST_PLUGIN_PATH', mlstream_plugin_dir)
 test_env.set('MLSTREAM_ROOT', meson.project_source_root())
 test_env.set('RTSP_TEST_SERVER', rtsp_test_server.full_path())
+test_env.set('MLSTREAM_CACHE_DIR', meson.current_build_dir() / 'cache')
+test_env.set('MLSTREAM_HOST', mlstream_host.full_path())
 
 # Loses VideoToolbox sessions for test_mldec; only a library loaded at start
 # can replace a system function.
@@ -54,7 +56,7 @@ flow_check_env = environment()
 flow_check_env.set('G_DEBUG', 'fatal-criticals')
 flow_check_env.set('MLSTREAM_FLOW_NO_VIDEO', '1')
 test('test_flow_check', test_flow, env : flow_check_env, suite : 'core')
-test('test_flow', test_flow, env : test_env, timeout : 240, suite : 'media',
+test('test_flow', test_flow, env : test_env, timeout : 360, suite : 'media',
   depends : [gstmlstream, rtsp_test_server])
 
 # Metal preprocessing is internal to the plugin: build its source in.
@@ -111,6 +113,7 @@ if python_for_tests.found()
   py_env.set('PYTHONPATH', meson.project_source_root() / 'bindings' / 'python')
   py_env.set('MLSTREAM_LIB_DIR', meson.project_build_root() / 'libs')
   py_env.set('RTSP_TEST_SERVER', rtsp_test_server.full_path())
+  py_env.set('MLSTREAM_CACHE_DIR', meson.current_build_dir() / 'cache')
   py_env.prepend('GST_PLUGIN_PATH', mlstream_plugin_dir)
   test('test_python', python_for_tests,
     args : [files('test_python.py')],
@@ -123,6 +126,12 @@ test('test_mlstream_app', find_program('bash'),
   args : [files('test_mlstream_app.sh'), mlstream_app.full_path()],
   env : test_env, timeout : 120, suite : 'media',
   depends : [gstmlstream, mlstream_app, rtsp_test_server])
+
+# mlstream-host, and pictures between two processes
+test('test_host', executable('test_host', 'test_host.c',
+    dependencies : [mlstreamflow_dep]),
+  env : test_env, timeout : 120, suite : 'media',
+  depends : [gstmlstream, mlstream_host])
 
 # mlstream-flow
 test('test_mlstream_flow', find_program('bash'),

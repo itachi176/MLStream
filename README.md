@@ -354,6 +354,7 @@ build/tools/mlstream-flow --catalog                             # all nodes and 
 | `send` | the same line to a web address (HTTP POST) | `to`, `when`, `tries`, `rest` |
 
 A wire from an `if` starts at one of its outputs: `["any:yes", "screen"]`.
+`"off": true` in a node switches it off: what comes in goes out.
 Paths are relative to the file. More nodes are planned; `--catalog` marks
 them `"ready": false`.
 
@@ -420,9 +421,16 @@ Do not write camera passwords into the file: with `rtsp://me@192.168.1.20/...`
 the password comes from `MLSTREAM_PASSWORD_192_168_1_20`, or
 `MLSTREAM_PASSWORD` for all cameras.
 
+Every message has a code (`[camera-password]`, `[disk-full]`, ...).
+`--catalog` lists them all under `"issues"`, each with a title and what to do.
+
 In a program: `mlstream/mlflow.h` (`ml_flow_new_from_file()`,
-`ml_flow_check()`, `ml_flow_start()`, callbacks for rows and pictures). Your
-own node is a subclass of `MLFlowNode` (`mlstream/mlflownode.h`). The config
+`ml_flow_check()`, `ml_flow_start()`, callbacks for rows and pictures). An
+issue also has a repair that a program can make (`fix`), and
+`ml_flow_about()` says which values and names a node can choose from. To keep
+your program alive when a flow crashes, run the flow in `mlstream-host`: JSON
+lines in and out, pictures over `mlstream/mlpictureport.h` without a copy (the
+commands are at the top of `tools/mlstream-host.c`). Your own node is a subclass of `MLFlowNode` (`mlstream/mlflownode.h`). The config
 files of the named models are looked for next to the library, or in
 `MLSTREAM_CONFIG_DIR`.
 
@@ -856,6 +864,7 @@ runs them in a pipeline.
 | `tools/export_yolo.sh` | export an Ultralytics YOLO model to Core ML |
 | `build/tools/mlstream-app` | run a pipeline from an INI config, like `deepstream-app -c` ([details](#config-files-mlstream-app)) |
 | `build/tools/mlstream-flow` | check and run a flow, nodes wired together in a JSON file ([details](#flows-mlstream-flow)) |
+| `build/tools/mlstream-host` | run a flow for another program, which sends commands and gets answers as JSON lines |
 | `build/tools/mlstream-dump` | run a pipeline, print its metadata as JSON lines |
 | `build/tools/rtsp-test-server` | fake RTSP cameras: `rtsp-test-server test video.mp4` serves `rtsp://127.0.0.1:8554/cam0`, `/cam1`; also with a wrong clock, a password or UDP blocked (`--help`) |
 | `tools/bench_pipeline.sh` | end-to-end throughput, N streams |
@@ -933,9 +942,11 @@ or `tools/bench_pipeline.sh`.
 
 **An RTSP stream shows a black tile**
 
-The camera is unreachable and `mlurisrcbin` is retrying; the
+`mlurisrcbin` gets nothing from the camera and tries again; the
 `ml-source-reconnect` bus message (or `Pipeline.on_reconnect`) reports each
-attempt. Try `rtsp-protocols=tcp` for cameras behind NAT or firewalls:
+attempt. Its `code` says why: `camera-password`, `camera-address` (the path
+in the address is wrong), `camera-format` (not H.264 or H.265) or
+`camera-offline`, and `text` says it in words. Try `rtsp-protocols=tcp` for cameras behind NAT or firewalls:
 otherwise each connection first waits half of `data-timeout` for UDP.
 
 **The picture of live cameras is more and more behind, or nearly stands

@@ -139,16 +139,19 @@ typedef struct {
   GMutex lock;
   GString *said;                /* "warning: ...\nfailed: ...\n" */
   guint warnings, failures;
+  const gchar *code;            /* of the last one */
 } Reports;
 static Reports reports;
 
 static void
-on_report (MLFlowNode *n, gboolean failed, const gchar *text, gpointer data)
+on_report (MLFlowNode *n, gboolean failed, const gchar *code,
+    const gchar *text, gpointer data)
 {
   (void) n;
   (void) data;
-  g_test_message ("%s: %s", failed ? "failed" : "warning", text);
+  g_test_message ("%s: %s [%s]", failed ? "failed" : "warning", text, code);
   g_mutex_lock (&reports.lock);
+  reports.code = g_intern_string (code);
   g_string_append_printf (reports.said, "%s\n", text);
   reports.failures += failed;
   reports.warnings += !failed;

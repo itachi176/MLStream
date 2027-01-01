@@ -25,3 +25,11 @@ mlstream_flow = executable('mlstream-flow', 'mlstream-flow.c',
   dependencies : [mlstreammeta_dep, mlstreamflow_dep, gst_dep],
   install : true,
   install_rpath : ml_install_rpath)
+
+# Runs the flows of MLStream Studio, each in a process of its own.
+mlstream_host = executable('mlstream-host', 'mlstream-host.c',
+  c_args : ['-DMLSTREAM_VERSION="@0@"'.format(meson.project_version())],
+  include_directories : include_directories('../libs/mlstreamflow'),
+  dependencies : [mlstreammeta_dep, mlstreamflow_dep, gst_dep],
+  install : true,
+  install_rpath : ml_install_rpath)

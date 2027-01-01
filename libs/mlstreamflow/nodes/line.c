@@ -51,9 +51,10 @@ static const MLFlowOption dirs[] = {
   {"both", "both ways"}, {"in", "in"}, {"out", "out"}, {NULL}
 };
 static const MLFlowSetting settings[] = {
-  {"at", "Line", ML_FLOW_SETTING_JSON, "{\"*\":[[0.1,0.5],[0.9,0.5]]}"},
+  {"at", "Line", ML_FLOW_SETTING_JSON, "{\"*\":[[0.1,0.5],[0.9,0.5]]}",
+      .editor = "line"},
   {"dir", "Count", ML_FLOW_SETTING_PICK, "\"both\"", .options = dirs},
-  {"name", "Name", ML_FLOW_SETTING_TEXT, "\"Door\""},
+  {"name", "Name", ML_FLOW_SETTING_TEXT, "\"Door\"", .editor = "name"},
   {NULL}
 };
 static const MLFlowNodeInfo info = {

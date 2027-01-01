@@ -26,7 +26,7 @@ static const MLFlowOption all_options[] = {
   {"all", "all of them"}, {"any", "one of them"}, {NULL, NULL}
 };
 static const MLFlowSetting settings[] = {
-  {"if", "Yes when", ML_FLOW_SETTING_JSON, "[]"},
+  {"if", "Yes when", ML_FLOW_SETTING_JSON, "[]", .editor = "rules"},
   {"all", "Must pass", ML_FLOW_SETTING_PICK, "\"all\"",
       .options = all_options},
   {NULL}

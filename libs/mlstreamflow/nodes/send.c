@@ -189,6 +189,7 @@ say_lost (MLFlowSend *self, gboolean now)
   gint64 t = g_get_monotonic_time ();
   gchar *to, *why;
   guint n = self->lost;
+  GError *err;
 
   if (!n || (!now && self->warned && t - self->warned < WARN_EVERY_S *
           G_TIME_SPAN_SECOND))
@@ -198,8 +199,11 @@ say_lost (MLFlowSend *self, gboolean now)
   to = ml_hide_passwords (self->to);
   why = g_strdup (self->why);
   g_mutex_unlock (&self->lock);
-  ml_flow_node_warn (ML_FLOW_NODE (self), "%u message%s to %s lost: %s", n,
-      n == 1 ? "" : "s", to, why ? why : "there were too many");
+  err = g_error_new (ML_FLOW_ERROR, ML_FLOW_ERROR_SEND, "%u message%s to %s "
+      "lost: %s", n, n == 1 ? "" : "s", to, why ? why :
+      "there were too many");
+  ml_flow_node_warn_error (ML_FLOW_NODE (self), err);
+  g_error_free (err);
   g_free (to);
   g_free (why);
   g_mutex_lock (&self->lock);

@@ -43,6 +43,14 @@ struct _GstMLUriSrcBin {
   gint attempts;                /* consecutive, reset on data */
   guint reconnects;             /* total, for stats */
 
+  /* what to say when no pictures come (lock) */
+  const gchar *why;             /* code: camera-offline, ...-password, ... */
+  gchar *why_text;
+  gchar *other_video;           /* live: a stream we cannot decode, "JPEG" */
+  GstStreamCollection *streams; /* not live: what is in the file, as long as
+                                 * none of it has come to the decoder */
+  gint64 streams_time;
+
   /* live: camera timestamps -> running time (lock) */
   GstCaps *arrival_ref;         /* marks our arrival time on RTP packets */
   GstClockTime arrival;         /* last packet given to the decoder: when it

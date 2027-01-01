@@ -231,7 +231,10 @@ in objects created by name from the model config file:
   `[model] [preprocess] [inference]`; the backend and the task get the whole
   `GKeyFile` and read their own keys (`compute-units`, `[parser]`,
   `[detector]`, `[classifier]`), so a new class brings its own options.
-- **Backend `coreml`**: `.mlpackage`/`.mlmodel` compiled on load, image
+- **Backend `coreml`**: `.mlpackage`/`.mlmodel` compiled on first use and kept in
+  `~/Library/Caches/mlstream/models` (`MLSTREAM_CACHE_DIR`), by path, size and
+  date of all files and the version of macOS: at a fixed place Core ML also
+  finds its own cache again, so a second start takes 0.3 s and not 2 s. Image
   input size/format read from the model, all inputs of a call in one
   `predictionsFromBatch`, multi-array outputs exposed as `MLTensor` views
   without copies. Classifier models output a class -> probability
@@ -420,8 +423,12 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
   down), EOS (let through the decoder so it drains its reorder queue,
   dropped at the decoder output), or no frame for `data-timeout` s, unless
   downstream is what blocks (a frame still held by the decoder's sink pad).
-  Waits `reconnect-interval`, posts `ml-source-reconnect`, gives up with one
+  Waits `reconnect-interval`, posts `ml-source-reconnect` with the reason (from
+  the RTSP status: 401 is a wrong password, 404 a wrong path), gives up with one
   error after `reconnect-attempts` consecutive failures.
+- A file without an H.264/HEVC video would end in fakesinks and never give a
+  picture. If the decoder has no video 1 s after the list of streams came, that
+  is an error: `no-video` or `video-unreadable`.
 - rtspsrc falls back from UDP to TCP after its `timeout`, set to half of
   `data-timeout`: with the same 5 s, the watchdog restarted the connection
   before TCP was ever tried.
@@ -586,6 +593,21 @@ elements stay one straight chain, whatever the shape of the flow:
   counts). A test is repeatable to the last digit.
 - A thread with its own main loop looks after the pipeline
   (`mlrunner.c`, shared with `mlstream-app`), so an app needs no GLib loop.
+- What can be wrong is one table (`mlflowissues.c`): code, title, what to do, kind
+  of repair. A code that is not in it is a critical warning, so tests fail.
+  Errors while it runs bring their code along: a node with
+  `ml_flow_node_fail_error()`, an element in the details of its message
+  (`ml-code`); only what has none is sorted by its GStreamer error.
+- A node with `"off": true` has no element. Like `crop` it puts out the marks that
+  come in.
+- `mlstream-host` runs one flow for an application. Three threads: one reads
+  commands, one writes answers, the main one works. A test waits for a slow
+  application, a flow that just runs drops rows and pictures instead. When the
+  input ends, or the parent process is gone, the flow stops like after Ctrl-C and
+  files are closed; what hangs is cut off after 15 s.
+- Pictures go to the application as IOSurfaces over a Mach port
+  (`mlpictureport.c`), 3 at most on their way. The sender holds on to the last
+  ones, or its pool would draw over them before the other side has taken them.
 - Cameras in a flow have a leaky queue of 2 pictures in front of the muxer.
 - Cost: six nodes on 8 x 1080p with DEIM-N and the tracker make no measurable
   difference (396 frames/s before, 399 with them, runs vary by 5 %).

@@ -79,11 +79,11 @@ find_node (MLFlow *flow, const gchar *id)
 static gboolean
 read_node (MLFlow *flow, JsonNode *json, guint i, GError **error)
 {
-  static const gchar *const keys[] = { "id", "type", "set", NULL };
+  static const gchar *const keys[] = { "id", "type", "set", "off", NULL };
   gchar *what = g_strdup_printf ("node %u", i + 1);
   const gchar *id, *type;
   JsonObject *o;
-  JsonNode *set;
+  JsonNode *set, *off;
   FlowNode *n;
   gboolean ok = FALSE;
 
@@ -98,6 +98,7 @@ read_node (MLFlow *flow, JsonNode *json, guint i, GError **error)
   id = text_member (o, "id");
   type = text_member (o, "type");
   set = json_object_get_member (o, "set");
+  off = json_object_get_member (o, "off");
   if (!id || !is_id (id)) {
     BAD_FILE ("%s: id: expected small letters, digits, _ and -", what);
     goto out;
@@ -114,11 +115,17 @@ read_node (MLFlow *flow, JsonNode *json, guint i, GError **error)
     BAD_FILE ("%s (%s): set: expected {...}", what, id);
     goto out;
   }
+  if (off && (!JSON_NODE_HOLDS_VALUE (off) ||
+          json_node_get_value_type (off) != G_TYPE_BOOLEAN)) {
+    BAD_FILE ("%s (%s): off: expected true or false", what, id);
+    goto out;
+  }
   n = g_new0 (FlowNode, 1);
   n->id = g_strdup (id);
   n->type = g_strdup (type);
   n->set = set ? json_object_ref (json_node_get_object (set)) :
       json_object_new ();
+  n->off = off && json_node_get_boolean (off);
   g_ptr_array_add (flow->nodes, n);
   ok = TRUE;
 out:
@@ -287,10 +294,30 @@ ml_flow_check (MLFlow *flow)
   FlowPlan *plan;
 
   g_return_val_if_fail (flow != NULL, issues);
-  plan = ml_flow_plan (flow, -1, issues);
+  plan = ml_flow_plan (flow, -1, issues, NULL);
   if (plan)
     ml_flow_plan_free (plan);
   return issues;
+}
+
+gchar *
+ml_flow_about (MLFlow *flow)
+{
+  GPtrArray *issues;
+  JsonObject *about;
+  FlowPlan *plan;
+  gchar *text;
+
+  g_return_val_if_fail (flow != NULL, NULL);
+  issues = issues_new ();
+  about = json_object_new ();
+  plan = ml_flow_plan (flow, -1, issues, about);
+  if (plan)
+    ml_flow_plan_free (plan);
+  text = ml_flow_json_object_text (about);
+  json_object_unref (about);
+  g_ptr_array_unref (issues);
+  return text;
 }
 
 /* The first error, "node: setting: text". */
@@ -309,13 +336,15 @@ set_error (GPtrArray *issues, GError **error)
 }
 
 static FlowPlan *
-plan_or_error (MLFlow *flow, gint only_source, GError **error)
+plan_or_error (MLFlow *flow, gint only_source, gboolean tell, GError **error)
 {
   GPtrArray *issues = issues_new ();
-  FlowPlan *plan = ml_flow_plan (flow, only_source, issues);
+  FlowPlan *plan = ml_flow_plan (flow, only_source, issues, NULL);
 
   if (!plan)
     set_error (issues, error);
+  for (guint i = 0; !plan && tell && flow->cb.issue && i < issues->len; i++)
+    flow->cb.issue (g_ptr_array_index (issues, i), flow->cb_data);
   g_ptr_array_unref (issues);
   return plan;
 }
@@ -327,7 +356,7 @@ ml_flow_describe (MLFlow *flow, GError **error)
   gchar *text, *shown;
 
   g_return_val_if_fail (flow != NULL, NULL);
-  plan = plan_or_error (flow, -1, error);
+  plan = plan_or_error (flow, -1, FALSE, error);
   if (!plan)
     return NULL;
   text = ml_flow_plan_text (plan, flow->show, flow->show_path, FALSE);
@@ -390,7 +419,7 @@ start (MLFlow *flow, gint only_source, gdouble from_s, gdouble to_s,
   }
   g_clear_pointer (&flow->run, ml_flow_run_free);
   flow->only_source = only_source;
-  plan = plan_or_error (flow, only_source, error);
+  plan = plan_or_error (flow, only_source, TRUE, error);
   if (!plan)
     return FALSE;
   return ml_flow_run_start (flow, plan, only_source >= 0, from_s, to_s,
@@ -415,6 +444,13 @@ ml_flow_test (MLFlow *flow, guint source, gdouble from_s, gdouble to_s,
     return FALSE;
   }
   return start (flow, (gint) source, from_s, to_s, error);
+}
+
+gdouble
+ml_flow_get_length (MLFlow *flow)
+{
+  g_return_val_if_fail (flow != NULL, 0);
+  return flow->run ? ml_flow_run_get_length (flow->run) : 0;
 }
 
 void
@@ -444,7 +480,7 @@ ml_flow_needs_restart (MLFlow *flow)
   g_return_val_if_fail (flow != NULL, FALSE);
   if (!ml_flow_is_running (flow))
     return FALSE;
-  plan = plan_or_error (flow, flow->only_source, NULL);
+  plan = plan_or_error (flow, flow->only_source, FALSE, NULL);
   if (!plan)
     return TRUE;
   same = ml_flow_run_update (flow->run, plan);
@@ -512,7 +548,7 @@ ml_flow_set (MLFlow *flow, const gchar *node, const gchar *json,
 
   n->set = set;
   issues = issues_new ();
-  plan = ml_flow_plan (flow, running ? flow->only_source : -1, issues);
+  plan = ml_flow_plan (flow, running ? flow->only_source : -1, issues, NULL);
   if (!plan && running) {
     set_error (issues, error);
     ok = FALSE;

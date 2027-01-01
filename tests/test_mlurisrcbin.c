@@ -172,6 +172,10 @@ drain_bus (Run *r)
       r->eos = TRUE;
     } else if (GST_MESSAGE_TYPE (m) == GST_MESSAGE_ELEMENT &&
         gst_message_has_name (m, "ml-source-reconnect")) {
+      const GstStructure *s = gst_message_get_structure (m);
+      g_assert_true (g_str_has_prefix (gst_structure_get_string (s, "code"),
+              "camera-"));
+      g_assert_cmpstr (gst_structure_get_string (s, "text"), !=, "");
       r->reconnects++;
     }
     gst_message_unref (m);

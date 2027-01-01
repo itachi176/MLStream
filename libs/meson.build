@@ -8,6 +8,7 @@ install_headers(
   'include/mlstream/mlinfertask.h',
   'include/mlstream/mlflow.h',
   'include/mlstream/mlflownode.h',
+  'include/mlstream/mlpictureport.h',
   'include/mlstream/mlutil.h',
   subdir : 'mlstream')
 
@@ -86,6 +87,7 @@ picture_dep = dependency('appleframeworks',
   modules : ['CoreGraphics', 'ImageIO', 'VideoToolbox'])
 mlstreamflow_lib = shared_library('mlstreamflow',
   'mlstreamflow/mlflow.c',
+  'mlstreamflow/mlflowissues.c',
   'mlstreamflow/mlflowjson.c',
   'mlstreamflow/mlflowkeep.c',
   'mlstreamflow/mlflownode.c',
@@ -94,6 +96,7 @@ mlstreamflow_lib = shared_library('mlstreamflow',
   'mlstreamflow/mlflowrows.c',
   'mlstreamflow/mlflowrun.c',
   'mlstreamflow/mlflowtypes.c',
+  'mlstreamflow/mlpictureport.c',
   'mlstreamflow/mlrunner.c',
   'mlstreamflow/mlflowrules.c',
   'mlstreamflow/mlflowplaces.c',

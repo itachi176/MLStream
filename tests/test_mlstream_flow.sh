@@ -53,6 +53,14 @@ run
 check "no argument" '[[ $code == 2 ]]'
 run --catalog
 check "catalog" '[[ $code == 0 ]] && grep -q "\"type\":\"detect\"" "$TMP/out"'
+# every kind of issue is made to happen by some test
+codes=$(grep -o '"code":"[a-z-]*"' "$TMP/out" | cut -d'"' -f4)
+missing=""
+for c in $codes; do
+  grep -q "[:\"[]$c[]\" \\]" "${BASH_SOURCE%/*}"/test_flow.c "$0" || missing+=" $c"
+done
+check "a test for each issue ($(wc -w <<< "$codes") codes)$missing" \
+  '[[ -n $codes && -z $missing ]]'
 
 run "$TMP/flow.json" --no-window --rows
 check "rows of all nodes" \
@@ -92,6 +100,26 @@ kill -INT $pid
 code=0; wait $pid || code=$?
 check "save, Ctrl+C" '[[ $code == 0 && $(wc -l < "$TMP/all.csv") -gt 60 &&
   $(awk -F, "{print NF}" "$TMP/all.csv" | sort -u) == 11 ]]'
+
+# a full disk: a volume of 1 MB, filled up
+if hdiutil create -quiet -size 1m -fs HFS+ -volname mlfull "$TMP/full.dmg" \
+    2> /dev/null && mkdir "$TMP/full" && hdiutil attach -quiet -nobrowse \
+    -mountpoint "$TMP/full" "$TMP/full.dmg" 2> /dev/null; then
+  dd if=/dev/zero of="$TMP/full/big" bs=4k > /dev/null 2>&1 || true
+  flow loop ', {"id": "csv", "type": "save", "set": {"file": "full/a.csv"}}' \
+    ', ["cam", "csv"]' > "$TMP/full.json"
+  run "$TMP/full.json" --no-window
+  hdiutil detach -quiet -force "$TMP/full"
+  check "disk full" \
+    '[[ $code == 1 ]] && grep -q "error: csv: .*\[disk-full\]" "$TMP/err"'
+else
+  echo "skipped: disk full (no small volume)"
+fi
+
+flow stop ', {"id": "py", "type": "python"}' ', ["cam", "py"]' > "$TMP/py.json"
+MLSTREAM_PYTHON=/no/python run "$TMP/py.json" --check
+check "no python" \
+  '[[ $code == 1 ]] && grep -q "error: py: .*\[python-missing\]" "$TMP/err"'
 
 if command -v python3 > /dev/null; then
   flow stop ', {"id": "py", "type": "python",

@@ -11,6 +11,7 @@
 #include <mlstream/mlutil.h>
 
 #define START_TIMEOUT_S 30
+#define STUCK_S 10
 
 typedef struct {
   FlowRun *run;
@@ -42,6 +43,7 @@ struct _FlowRun {
   GCond cond;
   gboolean started, going, stopped;     /* lock */
   GError *error;                        /* why it did not start; lock */
+  gdouble length;                       /* s; lock */
   gchar *watch;                         /* lock */
   gint watching, reporting, loops;      /* atomic */
 
@@ -51,6 +53,10 @@ struct _FlowRun {
   guint64 last_count[ML_MAX_BATCH_SIZE];
   guint64 last_batches;
   gint64 t_last;
+  guint64 seen;                 /* batches when one came last, at t_seen */
+  gint64 t_seen;
+  gboolean stuck;
+  MLFlowIssue *camera;          /* why there are no pictures of it */
   MLFlowEnd why;
 
   guint64 batches;              /* atomic */
@@ -126,30 +132,90 @@ message_text (const FlowElement *e, const GError *error, const gchar *debug)
   return shown;
 }
 
-/* A file that is there, but not of this kind. */
-static void
-report_model (FlowRun *run, const FlowElement *e, const gchar *text)
+/* What kind of error it is. */
+static const gchar *
+code_of (const FlowElement *e, const GError *error,
+    const GstStructure *details, gboolean warning)
 {
-  report (run, ml_flow_issue_new (plan_node (run, e->node)->id, "m",
-          "model-kind", FALSE, "this model cannot be used here: %s", text));
+  const gchar *code = details ? gst_structure_get_string (details,
+      "ml-code") : NULL;
+  gboolean source = e && g_str_equal (e->factory, "mlurisrcbin");
+  gboolean model = e && g_str_equal (e->factory, "mlinfer");
+
+  if (code)
+    return code;
+  if (error->domain == GST_CORE_ERROR && error->code ==
+      GST_CORE_ERROR_MISSING_PLUGIN)
+    return "engine-missing";
+  if (g_error_matches (error, GST_RESOURCE_ERROR,
+          GST_RESOURCE_ERROR_NO_SPACE_LEFT))
+    return "disk-full";
+  /* A parser that cannot read this model will find nothing, ever. */
+  if (model && (g_error_matches (error, GST_RESOURCE_ERROR,
+              GST_RESOURCE_ERROR_SETTINGS) || g_error_matches (error,
+              GST_STREAM_ERROR, GST_STREAM_ERROR_DECODE)))
+    return "model-kind";
+  if (warning)
+    return "warning";
+  if (model)
+    return "model-run";
+  if (source && g_error_matches (error, GST_RESOURCE_ERROR,
+          GST_RESOURCE_ERROR_NOT_FOUND))
+    return "file-missing";
+  if (source && (error->domain == GST_STREAM_ERROR || error->domain ==
+          GST_RESOURCE_ERROR))
+    return "video-unreadable";
+  return "failed";
+}
+
+/* An issue about a source knows which one, and so does its repair. */
+static void
+set_source (MLFlowIssue *issue, guint source, const gchar *what)
+{
+  gchar *n = g_strdup_printf ("%u", source);
+
+  issue->source = (gint) source;
+  if (what)
+    ml_flow_issue_set_fix (issue, what, json_from_string (n, NULL),
+        issue->setting ? "setting" : NULL, issue->setting, NULL);
+  g_free (n);
+}
+
+static MLFlowIssue *
+new_issue (FlowRun *run, const FlowElement *e, const gchar *code,
+    gboolean warning, const gchar *text)
+{
+  const FlowPlanNode *n = e ? plan_node (run, e->node) : NULL;
+  MLFlowIssue *issue = ml_flow_issue_new (n ? n->id : NULL, n ?
+      ml_flow_issue_setting (code, n->info) : NULL, code, warning, "%s",
+      text);
+
+  if (e && g_str_equal (e->factory, "mlurisrcbin"))
+    set_source (issue, e->source, g_str_equal (code, "camera-password") ?
+        "password" : g_str_equal (code, "video-unreadable") || g_str_equal
+        (code, "no-video") || g_str_equal (code, "file-missing") ? "file" :
+        NULL);
+  if (g_str_equal (code, "code-error")) {
+    const gchar *at = strstr (text, "line ");
+    gint64 line = at ? g_ascii_strtoll (at + 5, NULL, 10) : 0;
+
+    if (line > 0)
+      ml_flow_issue_set_fix (issue, "setting", json_node_init_int
+          (json_node_alloc (), line), "setting", "code", NULL);
+  }
+  return issue;
 }
 
 static void
 on_error (GstObject *src, const GError *error, const gchar *debug,
-    gpointer data)
+    const GstStructure *details, gpointer data)
 {
   FlowRun *run = data;
   const FlowElement *e = element_of (run, src);
   gchar *text = message_text (e, error, debug);
-  gboolean model = e && g_str_equal (e->factory, "mlinfer") &&
-      g_error_matches (error, GST_RESOURCE_ERROR,
-      GST_RESOURCE_ERROR_SETTINGS);
 
-  if (model)
-    report_model (run, e, text);
-  else
-    report (run, ml_flow_issue_new (e ? plan_node (run, e->node)->id : NULL,
-            NULL, "failed", FALSE, "%s", text));
+  report (run, new_issue (run, e, code_of (e, error, details, FALSE), FALSE,
+          text));
   g_free (text);
 }
 
@@ -162,22 +228,17 @@ leave (FlowRun *run, MLFlowEnd why)
 
 static void
 on_warning (GstObject *src, const GError *error, const gchar *debug,
-    gpointer data)
+    const GstStructure *details, gpointer data)
 {
   FlowRun *run = data;
   const FlowElement *e = element_of (run, src);
   gchar *text = message_text (e, error, debug);
-  /* A parser that cannot read this model will find nothing, ever. */
-  gboolean model = e && g_str_equal (e->factory, "mlinfer") &&
-      g_error_matches (error, GST_STREAM_ERROR, GST_STREAM_ERROR_DECODE);
+  const gchar *code = code_of (e, error, details, TRUE);
+  gboolean over = g_str_equal (code, "model-kind");
 
-  if (model) {
-    report_model (run, e, text);
+  report (run, new_issue (run, e, code, !over, text));
+  if (over)
     leave (run, ML_FLOW_END_ERROR);
-  } else {
-    report (run, ml_flow_issue_new (e ? plan_node (run, e->node)->id : NULL,
-            NULL, "warning", TRUE, "%s", text));
-  }
   g_free (text);
 }
 
@@ -238,12 +299,34 @@ report_node (FlowRun *run, gint index, MLFrameMeta *f)
   json_object_unref (o);
 }
 
+/* A test: the picture as the models have seen it. */
 static void
-report_batch (FlowRun *run, GstBuffer *buf)
+report_frame (FlowRun *run, GstBuffer *buf, const MLFrameMeta *f)
+{
+  CVPixelBufferRef from = ml_buffer_peek_pixel_buffer (buf, f->batch_id), pb;
+  MLRect area = ml_flow_picture_area (f);
+  GstClockTime t = ml_frame_meta_get_video_time (f);
+  MLFlowPicture about = { f->source_id, (guint64) f->frame_num,
+    GST_CLOCK_TIME_IS_VALID (t) ? ml_flow_seconds (t) : -1,
+    f->source_width, f->source_height
+  };
+
+  pb = from ? ml_flow_picture_copy_shared (from, &area) : NULL;
+  if (pb)
+    run->flow->cb.frame (&about, pb, run->flow->cb_data);
+  CVPixelBufferRelease (pb);
+}
+
+static void
+report_batch (FlowRun *run, GstBuffer *buf, gboolean pictures)
 {
   MLBatchMeta *b = ml_buffer_get_batch_meta (buf);
   gchar *watch;
 
+  for (guint i = 0; b && pictures && run->test && run->flow->cb.frame &&
+      g_atomic_int_get (&run->reporting) &&
+      i < ml_batch_meta_get_num_frames (b); i++)
+    report_frame (run, buf, ml_batch_meta_get_frame (b, i));
   if (!b || !run->flow->cb.rows || !g_atomic_int_get (&run->watching) ||
       !g_atomic_int_get (&run->reporting))
     return;
@@ -277,7 +360,7 @@ on_read (GstPad *pad, GstPadProbeInfo *info, gpointer data)
               GST_BUFFER_PTS (buf)), __ATOMIC_RELAXED);
       gst_object_unref (clock);
     }
-    report_batch (run, buf);
+    report_batch (run, buf, TRUE);
     return GST_PAD_PROBE_OK;
   }
   event = GST_PAD_PROBE_INFO_EVENT (info);
@@ -285,7 +368,7 @@ on_read (GstPad *pad, GstPadProbeInfo *info, gpointer data)
     g_atomic_int_set (&run->reporting, TRUE);
   else if (gst_event_has_name (event, "ml-late-rows"))
     report_batch (run, gst_value_get_buffer (gst_structure_get_value
-            (gst_event_get_structure (event), "buffer")));
+            (gst_event_get_structure (event), "buffer")), FALSE);
   return GST_PAD_PROBE_OK;
 }
 
@@ -351,6 +434,23 @@ add_clocks (FlowRun *run, GPtrArray *elements)
   }
 }
 
+/* Nothing comes out of a video, and nobody has said why. Only a warning: a
+ * very slow node is not an error. */
+static void
+look_for_pictures (FlowRun *run, guint64 batches, gint64 now)
+{
+  if (batches != run->seen) {
+    run->seen = batches;
+    run->t_seen = now;
+    run->stuck = FALSE;
+  } else if (!run->stuck && !run->plan->live && now - run->t_seen >
+      (STUCK_S * 1000 - 500) * G_TIME_SPAN_MILLISECOND) {   /* ticks: 1 s */
+    run->stuck = TRUE;
+    report (run, ml_flow_issue_new (NULL, NULL, "stuck", TRUE,
+            "no images came out for %d seconds", STUCK_S));
+  }
+}
+
 static void
 on_tick (gpointer data)
 {
@@ -363,6 +463,7 @@ on_tick (gpointer data)
   JsonArray *fps, *images;
   gchar *text;
 
+  look_for_pictures (run, batches, now);
   if (!run->flow->cb.stats || dt <= 0)
     return;
   o = json_object_new ();
@@ -427,17 +528,37 @@ on_test_over (gpointer data)
   return G_SOURCE_REMOVE;
 }
 
+/* The part of the video that was asked for is not there; take its end. */
+static void
+report_range (FlowRun *run, gdouble length, const gchar *text)
+{
+  MLFlowIssue *issue = ml_flow_issue_new (plan_node (run,
+          run->plan->chain_source)->id, NULL, "test-range", FALSE, "%s",
+      text);
+  JsonArray *part = json_array_new ();
+  JsonNode *n = json_node_new (JSON_NODE_ARRAY);
+
+  json_array_add_double_element (part, MAX (0, length - (run->to_s -
+              run->from_s)));
+  json_array_add_double_element (part, length > 0 ? length : run->to_s -
+      run->from_s);
+  json_node_take_array (n, part);
+  ml_flow_issue_set_fix (issue, "value", n, "setting", "part", NULL);
+  report (run, issue);
+}
+
 static gboolean
 seek_to_test (FlowRun *run)
 {
-  const gchar *source = plan_node (run, run->plan->chain_source)->id;
   gint64 from = (gint64) (run->from_s * GST_SECOND), length;
 
   /* A seek behind the end gives the last picture. */
   if (gst_element_query_duration (run->pipeline, GST_FORMAT_TIME, &length) &&
       from >= length) {
-    report (run, ml_flow_issue_new (source, NULL, "failed", FALSE,
-            "the video ends after %.1f s", (gdouble) length / GST_SECOND));
+    gdouble s = (gdouble) length / GST_SECOND;
+    gchar *text = g_strdup_printf ("the video ends after %.1f s", s);
+    report_range (run, s, text);
+    g_free (text);
     return FALSE;
   }
   /* A little later, or rounding leaves a piece of 1 ns of the picture
@@ -448,8 +569,8 @@ seek_to_test (FlowRun *run)
           GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE, GST_SEEK_TYPE_SET,
           from, GST_SEEK_TYPE_SET, (gint64) (run->to_s * GST_SECOND)))
     return TRUE;
-  report (run, ml_flow_issue_new (source, NULL, "failed", FALSE,
-          "this video cannot start at another place than the beginning"));
+  report_range (run, 0, "this video cannot start at another place than the "
+      "beginning");
   return FALSE;
 }
 
@@ -457,6 +578,16 @@ seek_to_test (FlowRun *run)
 static void
 on_ready (FlowRun *run)
 {
+  gint64 length;
+
+  run->t_seen = g_get_monotonic_time ();        /* models are loaded now */
+
+  if (!run->plan->live && gst_element_query_duration (run->pipeline,
+          GST_FORMAT_TIME, &length)) {
+    g_mutex_lock (&run->lock);
+    run->length = (gdouble) length / GST_SECOND;
+    g_mutex_unlock (&run->lock);
+  }
   if (run->test && !run->plan->live && !run->sought) {
     run->sought = TRUE;
     if (!seek_to_test (run)) {
@@ -482,13 +613,19 @@ on_message (GstMessage *msg, gpointer data)
   } else if (gst_message_has_name (msg, "ml-source-reconnect")) {
     const FlowElement *e = element_of (run, GST_MESSAGE_SRC (msg));
     const GstStructure *st = gst_message_get_structure (msg);
+    const gchar *code = gst_structure_get_string (st, "code");
     gint attempt = 0;
+    gchar *text;
 
     gst_structure_get_int (st, "attempt", &attempt);
-    report (run, ml_flow_issue_new (e ? plan_node (run, e->node)->id : NULL,
-            NULL, "reconnect", TRUE, "source %u: no pictures, trying again "
-            "(%d): %s", e ? e->source : 0, attempt,
-            gst_structure_get_string (st, "uri")));
+    text = g_strdup_printf ("source %u: %s, trying again (%d): %s", e ?
+        e->source : 0, gst_structure_get_string (st, "text"), attempt,
+        gst_structure_get_string (st, "uri"));
+    g_clear_pointer (&run->camera, ml_flow_issue_free);
+    run->camera = new_issue (run, e, code, FALSE, gst_structure_get_string
+        (st, "text"));
+    report (run, new_issue (run, e, code, TRUE, text));
+    g_free (text);
   }
 }
 
@@ -519,10 +656,19 @@ on_ended (MLRunnerEnd why, gpointer data)
   g_mutex_unlock (&run->lock);
   if (why == ML_RUNNER_EOS && !stopped && count_all (run) ==
       run->round_start) {
-    report (run, ml_flow_issue_new (plan_node (run,
-                run->plan->chain_source)->id, NULL, "failed", FALSE,
-            run->test ? "there are no pictures between %g and %g s" :
-            "no pictures came out", run->from_s, run->to_s));
+    if (run->plan->live)
+      report (run, run->camera ? g_steal_pointer (&run->camera) :
+          new_issue (run, g_ptr_array_index (run->plan->sources, 0),
+              "camera-offline", FALSE, "no pictures came from the camera"));
+    else if (run->test) {
+      gchar *text = g_strdup_printf ("there are no pictures between %g and "
+          "%g s", run->from_s, run->to_s);
+      report_range (run, run->length, text);
+      g_free (text);
+    } else {
+      report (run, new_issue (run, g_ptr_array_index (run->plan->sources,
+                  0), "video-unreadable", FALSE, "no pictures came out"));
+    }
     why = ML_RUNNER_ERROR;
   } else if (why == ML_RUNNER_TIMEOUT) {
     report (run, ml_flow_issue_new (NULL, NULL, "warning", TRUE,
@@ -560,8 +706,9 @@ open_pipeline (FlowRun *run)
   run->pipeline = gst_parse_launch (run->text, &err);
   if (err) {
     gchar *text = ml_hide_passwords (err->message);
-    report (run, ml_flow_issue_new (NULL, NULL, "failed", FALSE, "%s",
-            text));
+    report (run, ml_flow_issue_new (NULL, NULL, g_error_matches (err,
+                GST_PARSE_ERROR, GST_PARSE_ERROR_NO_SUCH_ELEMENT) ?
+            "engine-missing" : "failed", FALSE, "%s", text));
     g_free (text);
     g_error_free (err);
     return FALSE;
@@ -585,7 +732,7 @@ open_pipeline (FlowRun *run)
       g_signal_connect (e, "handoff", G_CALLBACK (on_picture), run);
     gst_object_unref (e);
   }
-  run->t_last = g_get_monotonic_time ();
+  run->t_last = run->t_seen = g_get_monotonic_time ();
   return ml_runner_play (run->runner, run->test && !run->plan->live ?
       GST_STATE_PAUSED : GST_STATE_PLAYING);
 }
@@ -657,9 +804,15 @@ ml_flow_run_start (MLFlow *flow, FlowPlan *plan, gboolean test,
     gst_init (NULL, NULL);
   if (!gst_registry_find_feature (gst_registry_get (), "mlstreammux",
           GST_TYPE_ELEMENT_FACTORY)) {
-    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED, "mlstream "
-        "GStreamer plugin not found: set GST_PLUGIN_PATH to the directory of "
-        "libgstmlstream.dylib");
+    MLFlowIssue *issue = ml_flow_issue_new (NULL, NULL, "engine-missing",
+        FALSE, "mlstream GStreamer plugin not found: set GST_PLUGIN_PATH to "
+        "the directory of libgstmlstream.dylib");
+
+    g_set_error_literal (error, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED,
+        issue->text);
+    if (flow->cb.issue)
+      flow->cb.issue (issue, flow->cb_data);
+    ml_flow_issue_free (issue);
     ml_flow_plan_free (plan);
     return FALSE;
   }
@@ -737,6 +890,7 @@ ml_flow_run_free (FlowRun *run)
   g_mutex_clear (&run->lock);
   g_cond_clear (&run->cond);
   g_clear_error (&run->error);
+  g_clear_pointer (&run->camera, ml_flow_issue_free);
   g_free (run->watch);
   g_free (run->text);
   g_free (run);
@@ -750,6 +904,16 @@ ml_flow_run_is_going (FlowRun *run)
   going = run->going;
   g_mutex_unlock (&run->lock);
   return going;
+}
+
+gdouble
+ml_flow_run_get_length (FlowRun *run)
+{
+  gdouble length;
+  g_mutex_lock (&run->lock);
+  length = run->length;
+  g_mutex_unlock (&run->lock);
+  return length;
 }
 
 void

@@ -27,10 +27,12 @@ static const MLFlowOption size_options[] = {
 static const MLFlowSetting source_settings[] = {
   {"from", "From", PICK, "\"file\"", .options = from_options,
       .restart = TRUE},
-  {"v", "Files", JSON, "[]", .only = "from=file", .restart = TRUE},
+  {"v", "Files", JSON, "[]", .only = "from=file", .restart = TRUE,
+      .editor = "files"},
   {"end", "At the end", PICK, "\"loop\"", .options = end_options,
       .only = "from=file"},
-  {"url", "Address", JSON, "[]", .only = "from=rtsp", .restart = TRUE},
+  {"url", "Address", JSON, "[]", .only = "from=rtsp", .restart = TRUE,
+      .editor = "cameras"},
   {"net", "Connection", PICK, "\"auto\"", .options = net_options,
       .only = "from=rtsp", .restart = TRUE},
   {"late", "Wait for late data", NUMBER, "200", 0, 10000, 50, "ms",
@@ -49,16 +51,17 @@ static const MLFlowOption chip_options[] = {
     .restart = TRUE}
 #define CHIP {"chip", "Runs with", PICK, "\"all\"", .options = chip_options, \
     .more = TRUE, .restart = TRUE}
-#define WHERE {"on", "Look at", TEXT, "\"\"", .more = TRUE, .restart = TRUE}
+#define WHERE {"on", "Look at", TEXT, "\"\"", .more = TRUE, .restart = TRUE, \
+    .editor = "node"}
 
 static const MLFlowOption twin_options[] = {
   {"one", "keep the better"}, {"both", "keep both"}, {NULL}
 };
 static const MLFlowSetting detect_settings[] = {
   /* "deim", "yolo", "plate", "text" or {"file": "my.mlpackage", "kind": "yolo"} */
-  {"m", "Find with", JSON, "\"deim\"", .restart = TRUE},
+  {"m", "Find with", JSON, "\"deim\"", .restart = TRUE, .editor = "model"},
   SCORE,
-  {"look", "Look for", JSON, "\"all\"", .restart = TRUE},
+  {"look", "Look for", JSON, "\"all\"", .restart = TRUE, .editor = "labels"},
   /* null: 1, and 5 behind a Crop of each thing */
   {"n", "Runs on one image of", NUMBER, "null", 1, 100, 1},
   {"twin", "Two names for one thing", PICK, "\"one\"",
@@ -72,10 +75,11 @@ static const MLFlowSetting detect_settings[] = {
 };
 static const MLFlowSetting classify_settings[] = {
   /* "yolo" or {"file": "my.mlpackage"} */
-  {"m", "Model", JSON, "\"yolo\"", .restart = TRUE},
+  {"m", "Model", JSON, "\"yolo\"", .restart = TRUE, .editor = "model"},
   SCORE,
   WHERE,
-  {"name", "Name of the value", TEXT, "\"label\"", .restart = TRUE},
+  {"name", "Name of the value", TEXT, "\"label\"", .restart = TRUE,
+      .editor = "name"},
   {"small", "Skip boxes smaller than", NUMBER, "40", 0, 10000, 1, "px",
       .restart = TRUE},
   {"re", "Look at the same thing again after", NUMBER, "15", 0, 10000, 1,
@@ -96,7 +100,7 @@ static const MLFlowSetting readtext_settings[] = {
       .restart = TRUE},
   WHERE,
   {"name", "Name of the value", TEXT, "\"text\"", .more = TRUE,
-      .restart = TRUE},
+      .restart = TRUE, .editor = "name"},
   {"small", "Skip text smaller than", NUMBER, "8", 0, 10000, 1, "px",
       .more = TRUE, .restart = TRUE},
   {"re", "Read the same text again after", NUMBER, "10", 0, 10000, 1,
@@ -129,7 +133,7 @@ static const MLFlowSetting crop_settings[] = {
   {"of", "Cut out", PICK, "\"each\"", .options = of_options,
       .restart = TRUE},
   /* two corners for each source */
-  {"at", "Area", JSON, "null", .only = "of=area"},
+  {"at", "Area", JSON, "null", .only = "of=area", .editor = "box"},
   {"pad", "Space around each thing", NUMBER, "0", 0, 100, 5, "%",
       .only = "of=each"},
   {NULL}
@@ -229,6 +233,7 @@ setting_json (const MLFlowSetting *s)
     }
     json_object_set_array_member (o, "options", a);
   }
+  set_text (o, "editor", s->editor);
   set_text (o, "only", s->only);
   json_object_set_boolean_member (o, "more", s->more);
   json_object_set_boolean_member (o, "restart", s->restart);
@@ -289,6 +294,7 @@ ml_flow_catalog (void)
   g_strfreev (names);
   json_object_set_int_member (root, "version", 1);
   json_object_set_array_member (root, "nodes", a);
+  json_object_set_array_member (root, "issues", ml_flow_issue_kinds ());
   text = ml_flow_json_object_text (root);
   json_object_unref (root);
   return text;

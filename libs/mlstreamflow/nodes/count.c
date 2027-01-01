@@ -58,9 +58,9 @@ static const MLFlowOption overs[] = {
 };
 static const MLFlowSetting settings[] = {
   {"how", "Count", ML_FLOW_SETTING_PICK, "\"things\"", .options = hows},
-  {"by", "Count each", ML_FLOW_SETTING_TEXT, "\"name\""},
+  {"by", "Count each", ML_FLOW_SETTING_TEXT, "\"name\"", .editor = "value"},
   {"over", "Over", ML_FLOW_SETTING_PICK, "\"now\"", .options = overs},
-  {"name", "Name", ML_FLOW_SETTING_TEXT, "\"count\""},
+  {"name", "Name", ML_FLOW_SETTING_TEXT, "\"count\"", .editor = "name"},
   {NULL}
 };
 static const MLFlowNodeInfo info = {

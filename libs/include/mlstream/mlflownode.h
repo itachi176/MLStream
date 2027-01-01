@@ -31,7 +31,18 @@ typedef enum {
   ML_FLOW_ERROR_BAD_FILE,       /* not a flow file */
   ML_FLOW_ERROR_CHECK,          /* the flow has errors (ml_flow_check) */
   ML_FLOW_ERROR_FAILED,         /* it did not start */
+  /* of a node that runs: each is an issue with its own code */
+  ML_FLOW_ERROR_FOLDER_MISSING,
+  ML_FLOW_ERROR_CANNOT_WRITE,
+  ML_FLOW_ERROR_DISK_FULL,
+  ML_FLOW_ERROR_NO_PYTHON,
+  ML_FLOW_ERROR_CODE,           /* the user's own code */
+  ML_FLOW_ERROR_CODE_SLOW,
+  ML_FLOW_ERROR_SEND,           /* the other side did not take it */
 } MLFlowError;
+
+/* The code of an MLFlowIssue for it ("disk-full"); `other` if it has none. */
+const gchar *ml_flow_error_code (const GError *error, const gchar *other);
 
 /* ---- description of a node ---------------------------------------------- */
 
@@ -65,6 +76,14 @@ typedef struct {
   gboolean restart;             /* a running flow must start again for it */
   /* Not for people: the flow fills it in ("columns" of Save). */
   gboolean hidden;
+  /* TEXT and JSON: what an application shows instead of a line of text.
+   *   files, cameras   lists of Source       model    a name or a file
+   *   labels           names of the model    node     a Detect before it
+   *   line, area, box  points on the image   rules    tests on values
+   *   value            the name of a value   name     a name for a value
+   *   save             a file to write       code     a program
+   *   outputs          names and types of values */
+  const gchar *editor;
 } MLFlowSetting;
 
 typedef enum {
@@ -226,10 +245,14 @@ void ml_flow_node_fail (MLFlowNode *self, const gchar *format, ...)
     G_GNUC_PRINTF (2, 3);
 void ml_flow_node_warn (MLFlowNode *self, const gchar *format, ...)
     G_GNUC_PRINTF (2, 3);
+/* The same with a reason of its own (ML_FLOW_ERROR_CANNOT_WRITE, ...). */
+void ml_flow_node_fail_error (MLFlowNode *self, const GError *error);
+void ml_flow_node_warn_error (MLFlowNode *self, const GError *error);
 gboolean ml_flow_node_has_failed (MLFlowNode *self);
-/* For who runs it. NULL: nobody; not called any more after that. */
+/* For who runs it. NULL: nobody; not called any more after that. code: as in
+ * MLFlowIssue. */
 typedef void (*MLFlowNodeReport) (MLFlowNode *self, gboolean failed,
-    const gchar *text, gpointer data);
+    const gchar *code, const gchar *text, gpointer data);
 void ml_flow_node_set_report (MLFlowNode *self, MLFlowNodeReport report,
     gpointer data);
 

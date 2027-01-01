@@ -65,8 +65,9 @@ static const MLFlowOption fails[] = {
 };
 static const MLFlowSetting settings[] = {
   {"code", "Code", ML_FLOW_SETTING_TEXT,
-      "\"def run(rows, values):\\n    return rows\\n\""},
-  {"gives", "New values", ML_FLOW_SETTING_JSON, "[]"},
+      "\"def run(rows, values):\\n    return rows\\n\"",
+      .editor = "code"},
+  {"gives", "New values", ML_FLOW_SETTING_JSON, "[]", .editor = "outputs"},
   {"fail", "If it fails", ML_FLOW_SETTING_PICK, "\"stop\"",
       .options = fails, .more = TRUE},
   {"folder", "Folder", ML_FLOW_SETTING_TEXT, "\"\"", .hidden = TRUE},
@@ -240,8 +241,8 @@ ask (Script *s, const gchar *text, gint seconds, Talk *how, GError **error)
     talk = script_read (s, &line, until);
   *how = talk;
   if (talk != TALK_OK) {
-    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED,
-        talk == TALK_LATE ? "the script gave no answer for %d seconds" :
+    g_set_error (error, ML_FLOW_ERROR, talk == TALK_LATE ?
+        ML_FLOW_ERROR_CODE_SLOW : ML_FLOW_ERROR_CODE, talk == TALK_LATE ? "the script gave no answer for %d seconds" :
         "the script has ended", seconds);
     return NULL;
   }
@@ -252,10 +253,10 @@ ask (Script *s, const gchar *text, gint seconds, Talk *how, GError **error)
   g_free (line);
   if (!o) {
     *how = TALK_ENDED;
-    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED,
+    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_CODE,
         "the script gave an answer that is not JSON");
   } else if (json_object_has_member (o, "error")) {
-    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED, "%s",
+    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_CODE, "%s",
         json_object_get_string_member (o, "error"));
     g_clear_pointer (&o, json_object_unref);
   }
@@ -263,8 +264,27 @@ ask (Script *s, const gchar *text, gint seconds, Talk *how, GError **error)
 }
 
 /* An app that was not started from a terminal has a short PATH. */
-static gchar *
-find_python (void)
+/* /usr/bin/python3 is on every Mac, but without Apple's developer tools it
+ * only opens a window that offers to install them. */
+static gboolean
+is_real (const gchar *path)
+{
+  static const gchar *const tools[] = {
+    "/var/db/xcode_select_link/usr/bin/python3",
+    "/Library/Developer/CommandLineTools/usr/bin/python3",
+    "/Applications/Xcode.app/Contents/Developer/usr/bin/python3", NULL
+  };
+
+  if (!g_str_equal (path, "/usr/bin/python3"))
+    return TRUE;
+  for (guint i = 0; tools[i]; i++)
+    if (g_file_test (tools[i], G_FILE_TEST_IS_EXECUTABLE))
+      return TRUE;
+  return FALSE;
+}
+
+gchar *
+ml_flow_find_python (void)
 {
   static const gchar *const places[] = { "/opt/homebrew/bin/python3",
     "/usr/local/bin/python3", "/usr/bin/python3", NULL
@@ -272,10 +292,12 @@ find_python (void)
   const gchar *env = g_getenv ("MLSTREAM_PYTHON");
   gchar *found = g_find_program_in_path (env && *env ? env : "python3");
 
-  if (found || (env && *env))
+  if ((found && is_real (found)) || (env && *env))
     return found;
+  g_free (found);
   for (guint i = 0; places[i]; i++)
-    if (g_file_test (places[i], G_FILE_TEST_IS_EXECUTABLE))
+    if (g_file_test (places[i], G_FILE_TEST_IS_EXECUTABLE) &&
+        is_real (places[i]))
       return g_strdup (places[i]);
   return NULL;
 }
@@ -284,7 +306,7 @@ static Script *
 script_start (const gchar *code, const gchar *folder, Talk *how,
     GError **error)
 {
-  gchar *python = find_python ();
+  gchar *python = ml_flow_find_python ();
   gchar *argv[] = { python, "-X", "utf8", "-c", (gchar *) boot, NULL };
   gint fds[2], three = 3, on = 1;
   JsonObject *o;
@@ -294,7 +316,7 @@ script_start (const gchar *code, const gchar *folder, Talk *how,
 
   *how = TALK_ENDED;
   if (!python) {
-    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_FAILED,
+    g_set_error (error, ML_FLOW_ERROR, ML_FLOW_ERROR_NO_PYTHON,
         "there is no Python on this Mac (MLSTREAM_PYTHON says where it is)");
     return NULL;
   }
@@ -574,30 +596,34 @@ use_answer (MLFlowPython *self, MLFlowFrame *frame, JsonObject *answer)
 }
 
 static void
-on_failure (MLFlowPython *self, gboolean hangs, const gchar *why)
+on_failure (MLFlowPython *self, gboolean hangs, const GError *why)
 {
   MLFlowNode *node = ML_FLOW_NODE (self);
   gint64 now = g_get_monotonic_time ();
+  GError *err;
 
   self->hangs = hangs ? self->hangs + 1 : 0;
   if (!self->skip) {
-    ml_flow_node_fail (node, "%s", why);
+    ml_flow_node_fail_error (node, why);
     return;
   }
   if (self->hangs >= MAX_HANGS) {
-    ml_flow_node_fail (node, "%s, %d times one after the other", why,
-        MAX_HANGS);
+    err = g_error_new (why->domain, why->code, "%s, %d times one after the "
+        "other", why->message, MAX_HANGS);
+    ml_flow_node_fail_error (node, err);
+    g_error_free (err);
     return;
   }
   self->skipped++;
   if (self->warned && now - self->warned < WARN_EVERY_S * G_USEC_PER_SEC)
     return;
   self->warned = now;
-  if (self->skipped == 1)
-    ml_flow_node_warn (node, "image skipped: %s", why);
-  else
-    ml_flow_node_warn (node, "%u images skipped so far: %s", self->skipped,
-        why);
+  err = self->skipped == 1 ? g_error_new (why->domain, why->code,
+      "image skipped: %s", why->message) : g_error_new (why->domain,
+      why->code, "%u images skipped so far: %s", self->skipped,
+      why->message);
+  ml_flow_node_warn_error (node, err);
+  g_error_free (err);
 }
 
 static void
@@ -625,7 +651,7 @@ python_process (MLFlowNode *node, MLFlowFrame *frame)
     use_answer (self, frame, answer);
     json_object_unref (answer);
   } else {
-    on_failure (self, how == TALK_LATE, err->message);
+    on_failure (self, how == TALK_LATE, err);
     g_error_free (err);
   }
 }

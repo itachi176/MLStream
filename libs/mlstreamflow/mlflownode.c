@@ -323,43 +323,64 @@ ml_flow_node_set_report (MLFlowNode *self, MLFlowNodeReport report,
 }
 
 static void
-report (MLFlowNode *self, gboolean failed, const gchar *format, va_list args)
+report (MLFlowNode *self, gboolean failed, const gchar *code,
+    const gchar *text)
 {
   MLFlowNodePrivate *priv = ml_flow_node_get_instance_private (self);
-  gchar *text = g_strdup_vprintf (format, args);
 
+  /* the first reason is the one that counts */
+  if (failed && !g_atomic_int_compare_and_exchange (&priv->failed, FALSE,
+          TRUE))
+    return;
   g_mutex_lock (&priv->report_lock);
   if (priv->report)
-    priv->report (self, failed, text, priv->report_data);
+    priv->report (self, failed, code, text, priv->report_data);
   else
     g_warning ("%s: %s", ml_flow_node_get_info (self)->title, text);
   g_mutex_unlock (&priv->report_lock);
-  g_free (text);
 }
 
 void
 ml_flow_node_fail (MLFlowNode *self, const gchar *format, ...)
 {
-  MLFlowNodePrivate *priv = ml_flow_node_get_instance_private (self);
   va_list args;
+  gchar *text;
 
   g_return_if_fail (ML_IS_FLOW_NODE (self));
-  if (!g_atomic_int_compare_and_exchange (&priv->failed, FALSE, TRUE))
-    return;                     /* the first reason is the one that counts */
   va_start (args, format);
-  report (self, TRUE, format, args);
+  text = g_strdup_vprintf (format, args);
   va_end (args);
+  report (self, TRUE, "failed", text);
+  g_free (text);
 }
 
 void
 ml_flow_node_warn (MLFlowNode *self, const gchar *format, ...)
 {
   va_list args;
+  gchar *text;
 
   g_return_if_fail (ML_IS_FLOW_NODE (self));
   va_start (args, format);
-  report (self, FALSE, format, args);
+  text = g_strdup_vprintf (format, args);
   va_end (args);
+  report (self, FALSE, "warning", text);
+  g_free (text);
+}
+
+void
+ml_flow_node_fail_error (MLFlowNode *self, const GError *error)
+{
+  g_return_if_fail (ML_IS_FLOW_NODE (self));
+  report (self, TRUE, ml_flow_error_code (error, "failed"), error->message);
+}
+
+void
+ml_flow_node_warn_error (MLFlowNode *self, const GError *error)
+{
+  g_return_if_fail (ML_IS_FLOW_NODE (self));
+  report (self, FALSE, ml_flow_error_code (error, "warning"),
+      error->message);
 }
 
 gboolean

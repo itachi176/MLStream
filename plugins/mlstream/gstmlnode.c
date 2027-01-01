@@ -161,16 +161,18 @@ static void set_settings (GstMLNode *self, const gchar *json);
 
 /* From any thread of the node. */
 static void
-on_report (MLFlowNode *node, gboolean failed, const gchar *text,
-    gpointer data)
+on_report (MLFlowNode *node, gboolean failed, const gchar *code,
+    const gchar *text, gpointer data)
 {
   GstMLNode *self = data;
 
   (void) node;
   if (failed)
-    GST_ELEMENT_ERROR (self, LIBRARY, FAILED, ("%s", text), (NULL));
+    GST_ELEMENT_ERROR_WITH_DETAILS (self, LIBRARY, FAILED, ("%s", text),
+        (NULL), ("ml-code", G_TYPE_STRING, code, NULL));
   else
-    GST_ELEMENT_WARNING (self, LIBRARY, FAILED, ("%s", text), (NULL));
+    GST_ELEMENT_WARNING_WITH_DETAILS (self, LIBRARY, FAILED, ("%s", text),
+        (NULL), ("ml-code", G_TYPE_STRING, code, NULL));
 }
 
 static void
@@ -213,8 +215,9 @@ gst_ml_node_start (GstBaseTransform *trans)
   }
   g_free (type);
   if (err) {
-    GST_ELEMENT_ERROR (self, RESOURCE, SETTINGS, ("%s", err->message),
-        (NULL));
+    GST_ELEMENT_ERROR_WITH_DETAILS (self, RESOURCE, SETTINGS, ("%s",
+            err->message), (NULL), ("ml-code", G_TYPE_STRING,
+            ml_flow_error_code (err, "failed"), NULL));
     g_error_free (err);
     g_free (settings);
     g_clear_pointer (&node, end_node);
@@ -269,8 +272,9 @@ set_settings (GstMLNode *self, const gchar *json)
     self->settings = g_strdup (json);
     GST_OBJECT_UNLOCK (self);
   } else {
-    GST_ELEMENT_WARNING (self, RESOURCE, SETTINGS, ("%s", err->message),
-        ("settings not changed"));
+    GST_ELEMENT_WARNING_WITH_DETAILS (self, RESOURCE, SETTINGS, ("%s",
+            err->message), ("settings not changed"), ("ml-code",
+            G_TYPE_STRING, ml_flow_error_code (err, "warning"), NULL));
     g_error_free (err);
   }
   g_object_unref (node);
