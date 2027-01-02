@@ -29,17 +29,26 @@ it is signed with that; without one macOS may ask for the saved passwords again
 after each build. To work on the app, open the folder `studio` in Xcode: there is no
 project file.
 
-## Start
+## Home
 
-An empty flow shows three ways to begin:
+The app begins at Home, the first tab. It has three parts.
 
+**Start a new flow**
+
+- `Blank flow`: the canvas with a Source, which asks for its video.
 - `Drop a video here`, or click to choose one. It is then in a Source, and
   `Add what comes next` shows the nodes that fit.
 - `Connect a camera`: type its address, `Try it` gets one picture.
-- An example: count cars, cars and plates, people in an area, read text, send an
-  alert. It opens as a new flow. The steps at the top say what is left to do, and a
-  click on a step takes you there: choose your video, draw the line, test, run. A
-  video can also be dropped on the card of an example.
+
+**Your flows**: all that you have opened or saved with the app, the last used first,
+wherever their files are. A tag says if one is `Running` or `Not saved`, or if its file
+is `Not found`. `...` or a right click: duplicate, show in Finder, remove from the list
+(the file stays). The app offers `Documents/MLStream` as the place to save.
+
+**Samples**: count cars, cars and plates, people in an area, read text, send an alert.
+A sample opens as your own copy. The steps at the top say what is left to do, and a
+click on a step takes you there: choose your video, draw the line, test, run. A video
+can also be dropped on the card of a sample.
 
 ## Keys
 
@@ -54,6 +63,7 @@ An empty flow shows three ways to begin:
 | `Cmd 0`, `Cmd +`, `Cmd -` | see all, zoom |
 | `Cmd R`, `Cmd .` | test the flow, stop |
 | `Cmd` and left or right | the image before or after, in a test |
+| `Cmd Shift H` | Home |
 | `Cmd 1`, `Cmd 2` | Build, Preview |
 | `Cmd Shift R`, `Cmd Shift .` | run the flow, stop |
 | `Cmd N`, `Cmd O`, `Cmd S`, `Cmd W` | new, open, save, close a flow |

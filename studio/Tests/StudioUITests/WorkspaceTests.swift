@@ -53,10 +53,18 @@ struct FakePlayer: Player {
     drafts = Drafts(folder: folder.appending(path: "drafts"))
   }
 
-  private func workspace() throws -> Workspace {
+  /// As the app begins: at Home.
+  private func home(examples: [Example] = []) throws -> Workspace {
     Workspace(
       catalog: try FakeEngine().catalog(), engine: FakeEngine(), drafts: drafts,
-      trusted: TrustedCode())
+      trusted: TrustedCode(), examples: examples)
+  }
+
+  /// With an empty flow.
+  private func workspace() throws -> Workspace {
+    let workspace = try home()
+    workspace.openTab(Flow())
+    return workspace
   }
 
   private func write(_ text: String, _ name: String) throws -> URL {
@@ -171,7 +179,7 @@ struct FakePlayer: Player {
     workspace.close(first)
     #expect(workspace.closing === first && workspace.documents.count == 1)
     workspace.remove(first)
-    #expect(workspace.documents.count == 1 && workspace.current!.flow.nodes.isEmpty)
+    #expect(workspace.documents.isEmpty && workspace.current == nil, "back at Home")
   }
 
   @Test func failedSaveKeepsTheChanges() throws {
@@ -191,7 +199,8 @@ struct FakePlayer: Player {
       workspace.open(url)
       workspace.keepNow()
     }
-    let again = try workspace()
+    let again = try home()
+    #expect(again.current == nil)
     #expect(again.documents.map(\.title) == ["New flow", "Saved"])
     #expect(again.documents[0].flow.nodes.count == 1 && !again.documents[0].isSaved)
     #expect(again.documents[1].isSaved)

@@ -399,8 +399,8 @@ files of the named models are looked for next to the library, or in
 `studio/` is a Mac app that builds these files: drag nodes, connect them, draw
 lines and areas on a picture of your video, repair what is wrong with one click,
 test some seconds of it to see what goes into and comes out of each node, and run
-it with a live picture while you change settings. It begins with a video, a camera
-or one of five sample flows. How to build and start it: [studio/README.md](../studio/README.md).
+it with a live picture while you change settings. It begins at Home, with
+your flows and five samples. How to build and start it: [studio/README.md](../studio/README.md).
 
 ## Python
 

@@ -5,13 +5,33 @@ import UniformTypeIdentifiers
 
 /// The ways into a new flow.
 extension Workspace {
+  /// A flow with nothing but a Source, which asks for its video. Every flow
+  /// needs one, and an empty canvas does not say how to go on.
+  public func new() {
+    var flow = Flow()
+    let source = catalog.groups.first { $0.name == "Source" }?.nodes.first
+    let id = source.map { flow.addSource($0.type) }
+    openTab(flow)
+    if let id {
+      current?.choose(id, setting: source?.settings.first { $0.editor == "files" }?.key)
+    }
+  }
+
+  func startCamera() {
+    new()
+    current?.addCamera()
+  }
+
   /// What was dropped on the window. Flows are opened, videos go to the flow
-  /// that is shown.
+  /// that is shown, or to a new one.
   @discardableResult
   func take(_ urls: [URL]) -> Bool {
     let flows = urls.filter { $0.pathExtension == "json" }
     let videos = urls.filter(\.isVideo)
-    if !videos.isEmpty { current?.addVideos(videos) }
+    if !videos.isEmpty {
+      if current == nil { new() }
+      current?.addVideos(videos)
+    }
     flows.forEach(open)
     return !flows.isEmpty || !videos.isEmpty
   }
