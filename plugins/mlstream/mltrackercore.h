@@ -48,7 +48,9 @@ typedef struct {
   gfloat tentative_match_iou;   /* min IoU, unconfirmed tracks */
   guint max_age;                /* frames a lost track is kept */
   guint min_hits;               /* matches before a track gets its id */
-  gboolean class_agnostic;      /* match across classes of the same model */
+  /* match across classes of the same model; a track is then of the class that
+   * its detections had most (sum of scores) */
+  gboolean class_agnostic;
 } MLTrackerParams;
 
 void ml_tracker_params_init (MLTrackerParams *p);
@@ -60,18 +62,19 @@ typedef struct {
   /* copied into the track, returned with its predicted objects */
   const gchar *label;
   gint component_id;            /* model: tracks never change it */
+  gboolean weak;                /* below high_thresh whatever its score */
 } MLTrackerDet;
 
 typedef struct {
   /* index into the detections passed in, -1 for a predicted-only object
-   * (frame without detections) */
+   * (its model did not look at the frame) */
   gint det_index;
   guint64 id;                   /* ML_UNTRACKED_OBJECT_ID: no track (yet) */
   MLRect rect;                  /* filtered box (or the detection's) */
   gfloat score;                 /* track's last detection score */
   gint class_id;
-  /* predicted objects: from the track's last detection; valid until the
-   * next update of this source */
+  /* of the track (class_agnostic, or predicted objects) or the detection;
+   * valid until the next update of this source */
   const gchar *label;
   gint component_id;
 } MLTrackerOut;
@@ -81,8 +84,17 @@ typedef struct _MLTrackerCore MLTrackerCore;
 MLTrackerCore *ml_tracker_core_new (const MLTrackerParams *params);
 void ml_tracker_core_free (MLTrackerCore *core);
 
-/* One frame of source_id. With has_detections, `out` gets one entry per
- * detection (same order); without, one entry per active confirmed track. */
+/* Did this model look at the frame? (Several can feed one tracker, each at
+ * its own interval.) TRUE for every model with a detection in the frame. */
+typedef gboolean (*MLTrackerRanFunc) (gint component_id, gpointer user_data);
+
+/* One frame of source_id. `out` gets one entry per detection (same order),
+ * then the active confirmed tracks of the models that did not look. */
+void ml_tracker_core_update_models (MLTrackerCore *core, guint source_id,
+    const MLTrackerDet *dets, guint n_dets, MLTrackerRanFunc ran,
+    gpointer user_data, GArray *out);
+/* The same with one answer for all: without has_detections, `dets` is not
+ * looked at. */
 void ml_tracker_core_update (MLTrackerCore *core, guint source_id,
     const MLTrackerDet *dets, guint n_dets, gboolean has_detections,
     GArray *out);

@@ -12,7 +12,8 @@
 # fp32 is converted directly (exact everywhere, half the speed).
 # The script compares the Core ML output with PyTorch's at the end.
 #
-# Produces models/deim-<size>.mlpackage, used by configs/deim_n.ini:
+# Produces models/deim-<size>.mlpackage and models/coco.txt (labels), used by
+# configs/deim_n.ini:
 #   input  "image" 640x640 RGB, stretched (no letterbox), 0..1
 #   output [1, 300, 4 + 80]: cx cy w h (normalised), then the 80 class
 #          scores (sigmoid applied here) -- the "raw" layout of mlinfer's
@@ -27,10 +28,8 @@ set -euo pipefail
 
 SIZE=${1:-n}
 PRECISION=${2:-fp16}
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
-VENV="$ROOT/.venv-export"
+. "$(dirname "$0")/export_common.sh"      # ROOT, VENV, OUT
 SRC="$VENV/src"
-OUT="$ROOT/models"
 # Google Drive ids of the COCO checkpoints (DEIM README)
 case $SIZE in
   n) GDRIVE=1ZPEhiU9nhW4M5jLnYOFwTSLQC1Ugf62e ;;
@@ -40,21 +39,22 @@ case $SIZE in
   x) GDRIVE=1dPtbgtGgq1Oa7k_LgH1GXPelg1IVeu0j ;;
   *) echo "size must be n, s, m, l or x" >&2; exit 1 ;;
 esac
-mkdir -p "$OUT" "$SRC/weights"
+mkdir -p "$SRC/weights"
 
-if [[ ! -x "$VENV/bin/python" ]]; then
-  uv venv --python 3.12 "$VENV"
-  uv pip install --python "$VENV/bin/python" ultralytics coremltools
+if [[ ! -d "$SRC/DEIM/engine" ]]; then   # the version that was tested
+  git init -q "$SRC/DEIM"
+  git -C "$SRC/DEIM" fetch -q --depth 1 \
+    https://github.com/ShihuaHuang95/DEIM.git \
+    09d35d53d39ee3145a1e61e3a989b28b9468d1dd
+  git -C "$SRC/DEIM" checkout -q FETCH_HEAD
 fi
-[[ -d "$SRC/DEIM" ]] || git clone --depth 1 -q \
-  https://github.com/ShihuaHuang95/DEIM.git "$SRC/DEIM"
-uv pip install --python "$VENV/bin/python" -q gdown onnx onnxsim onnx2torch \
+packages gdown onnx onnxsim onnx2torch \
   -r "$SRC/DEIM/requirements.txt"
 W="$SRC/weights/deim_hgnetv2_${SIZE}_coco.pth"
 [[ -s "$W" ]] || "$VENV/bin/gdown" -q "$GDRIVE" -O "$W"
 
 cd "$SRC/DEIM"
-"$VENV/bin/python" - "$SIZE" "$W" "$OUT" "$ROOT/models/coco.txt" \
+"$VENV/bin/python" - "$SIZE" "$W" "$OUT" "$OUT/coco.txt" \
   "$PRECISION" <<'PY'
 import os, sys
 import torch, torch.nn as nn
@@ -157,8 +157,15 @@ mlm = ct.convert(
     compute_precision=(ct.precision.FLOAT16 if precision == "fp16" else
                        ct.precision.FLOAT32),
     minimum_deployment_target=ct.target.macOS13)
-names = [l.strip() for l in open(labels)] if os.path.exists(labels) else []
-if names:
+if not os.path.exists(labels):          # the file that flows and configs read
+    import ultralytics, yaml
+    with open(os.path.join(os.path.dirname(ultralytics.__file__),
+                           "cfg/datasets/coco.yaml")) as f:
+        coco = yaml.safe_load(f)["names"]
+    with open(labels, "w") as f:
+        f.writelines(coco[i] + "\n" for i in range(80))
+names = [l.strip() for l in open(labels)]
+if len(names) == 80:
     mlm.user_defined_metadata["names"] = str(dict(enumerate(names)))
 mlm.short_description = f"DEIM-D-FINE-{size.upper()} COCO (Apache-2.0)"
 path = os.path.join(out_dir, f"deim-{size}.mlpackage")

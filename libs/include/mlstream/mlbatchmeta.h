@@ -192,6 +192,103 @@ const MLClassification *ml_frame_meta_get_classification
 void ml_frame_meta_clear_classifications (MLFrameMeta *frame,
     gint unique_component_id);
 
+/* ---- Named values ------------------------------------------------------- */
+
+/* What the nodes of a flow (docs/FLOW_CONTRACT.md) find out about an object
+ * or a whole frame: "text", "Gate crossed", "speed". A value belongs to the
+ * node that made it (0..63, its output port): two nodes in different branches
+ * can use the same name without seeing each other's value. Setting it again
+ * from the same node replaces it. */
+typedef enum {
+  ML_VALUE_NUMBER = 1,
+  ML_VALUE_TEXT,
+  ML_VALUE_IMAGE,               /* a CoreFoundation object: CVPixelBufferRef */
+} MLValueType;
+
+/* Of a text that nobody guessed: "inside", "left side". */
+#define ML_NO_SCORE (-1.0f)
+
+/* The pointers belong to the object or frame: valid until the value is set
+ * again or the object or frame is released. */
+typedef struct {
+  GQuark name;
+  MLValueType type;
+  guint node;
+  gfloat score;                 /* text: how sure (0..1), or ML_NO_SCORE */
+  gdouble number;
+  const gchar *text;            /* UTF-8 */
+  gconstpointer image;
+} MLValue;
+
+void ml_object_meta_set_number (MLObjectMeta *object, GQuark name,
+    guint node, gdouble number);
+void ml_object_meta_set_text (MLObjectMeta *object, GQuark name, guint node,
+    const gchar *text, gfloat score);
+/* Retains the image. */
+void ml_object_meta_set_image (MLObjectMeta *object, GQuark name, guint node,
+    gconstpointer image);
+/* The value made last with this name by one of `nodes` (bits; 0: any node). */
+gboolean ml_object_meta_get_value (const MLObjectMeta *object, GQuark name,
+    guint64 nodes, MLValue *value);
+guint ml_object_meta_get_num_values (const MLObjectMeta *object);
+gboolean ml_object_meta_get_nth_value (const MLObjectMeta *object,
+    guint index, MLValue *value);
+
+void ml_frame_meta_set_number (MLFrameMeta *frame, GQuark name, guint node,
+    gdouble number);
+void ml_frame_meta_set_text (MLFrameMeta *frame, GQuark name, guint node,
+    const gchar *text, gfloat score);
+void ml_frame_meta_set_image (MLFrameMeta *frame, GQuark name, guint node,
+    gconstpointer image);
+gboolean ml_frame_meta_get_value (const MLFrameMeta *frame, GQuark name,
+    guint64 nodes, MLValue *value);
+guint ml_frame_meta_get_num_values (const MLFrameMeta *frame);
+gboolean ml_frame_meta_get_nth_value (const MLFrameMeta *frame, guint index,
+    MLValue *value);
+
+/* ---- Marks -------------------------------------------------------------- */
+
+/* The wires of a flow. A node that lets an object or a frame through marks it
+ * with its output port (0..63); the next node takes what has the marks of the
+ * ports wired to it. Nothing is removed, so branches need no copies. */
+#define ML_PORT_MASK(port) (G_GUINT64_CONSTANT (1) << (port))
+
+void ml_object_meta_mark (MLObjectMeta *object, guint port);
+/* Has at least one of these marks. */
+gboolean ml_object_meta_has_mark (const MLObjectMeta *object, guint64 ports);
+guint64 ml_object_meta_get_marks (const MLObjectMeta *object);
+
+void ml_frame_meta_mark (MLFrameMeta *frame, guint port);
+gboolean ml_frame_meta_has_mark (const MLFrameMeta *frame, guint64 ports);
+guint64 ml_frame_meta_get_marks (const MLFrameMeta *frame);
+
+/* Which models looked at this frame (infer_done only says that one did), by
+ * mlinfer's unique-id, 0..63: the unique_component_id of its objects. */
+void ml_frame_meta_set_ran (MLFrameMeta *frame, guint id);
+gboolean ml_frame_meta_has_ran (const MLFrameMeta *frame, guint64 ids);
+guint64 ml_frame_meta_get_ran (const MLFrameMeta *frame);
+
+/* ---- When the picture was taken ------------------------------------------ */
+
+/* Set by mlstreammux. video_time: since the beginning of the source, whatever
+ * its timestamps begin with (GST_CLOCK_TIME_NONE: unknown). wall_time: of a
+ * live source, microseconds since 1970 as g_get_real_time () gives; 0: not
+ * live. */
+void ml_frame_meta_set_times (MLFrameMeta *frame, GstClockTime video_time,
+    gint64 wall_time);
+GstClockTime ml_frame_meta_get_video_time (const MLFrameMeta *frame);
+gint64 ml_frame_meta_get_wall_time (const MLFrameMeta *frame);
+
+/* ---- Size of the picture ------------------------------------------------- */
+
+/* Resolution at muxer output, also after mltiler (pipeline_width and
+ * pipeline_height are those of the whole surface then). */
+void ml_frame_meta_get_picture_size (const MLFrameMeta *frame, guint *width,
+    guint *height);
+/* For elements that put the frame on another surface. */
+void ml_frame_meta_set_picture_size (MLFrameMeta *frame, guint width,
+    guint height);
+
 /* ---- Diagnostics ------------------------------------------------------- */
 
 /* Number of structs currently idle in the global pool. */

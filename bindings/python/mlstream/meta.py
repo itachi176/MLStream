@@ -79,6 +79,15 @@ class _BatchMeta(C.Structure):
                 ("_frames", C.c_void_p)]
 
 
+class _Value(C.Structure):
+    _fields_ = [("name", C.c_uint32), ("type", C.c_int), ("node", C.c_uint),
+                ("score", C.c_float), ("number", C.c_double),
+                ("text", C.c_char_p), ("image", C.c_void_p)]
+
+
+_NUMBER, _TEXT, _IMAGE = 1, 2, 3
+
+
 class _Classification(C.Structure):
     _fields_ = [
         ("unique_component_id", C.c_int),
@@ -134,6 +143,47 @@ _abi_sizes = _fn("ml_meta_abi_sizes", None, C.POINTER(C.c_size_t),
                  C.POINTER(C.c_size_t), C.POINTER(C.c_size_t))
 _hide_passwords = _fn("ml_hide_passwords", C.c_void_p, C.c_char_p)
 _g_free = _fn("g_free", None, C.c_void_p)
+_quark = _fn("g_quark_from_string", C.c_uint32, C.c_char_p)
+_quark_name = _fn("g_quark_to_string", C.c_char_p, C.c_uint32)
+
+
+class _ValueFns:
+    """The functions for named values and marks of objects or of frames."""
+
+    def __init__(self, kind, struct):
+        p = C.POINTER(struct)
+        self.count = _fn(f"ml_{kind}_meta_get_num_values", C.c_uint, p)
+        self.nth = _fn(f"ml_{kind}_meta_get_nth_value", C.c_int, p, C.c_uint,
+                       C.POINTER(_Value))
+        self.set_number = _fn(f"ml_{kind}_meta_set_number", None, p,
+                              C.c_uint32, C.c_uint, C.c_double)
+        self.set_text = _fn(f"ml_{kind}_meta_set_text", None, p, C.c_uint32,
+                            C.c_uint, C.c_char_p, C.c_float)
+        self.get_marks = _fn(f"ml_{kind}_meta_get_marks", C.c_uint64, p)
+
+    def read(self, ptr):
+        values, v = {}, _Value()
+        for i in range(self.count(ptr)):
+            self.nth(ptr, i, C.byref(v))
+            name = _quark_name(v.name).decode("utf-8", "replace")
+            if v.type == _NUMBER:
+                values[name] = v.number
+            elif v.type == _TEXT:
+                values[name] = v.text.decode("utf-8", "replace")
+        return values
+
+    def write(self, ptr, name, value, node, score):
+        if not 0 <= node < 64:
+            raise ValueError("node: expected 0 to 63")
+        q = _quark(name.encode("utf-8"))
+        if isinstance(value, str):
+            self.set_text(ptr, q, node, value.encode("utf-8"), score)
+        else:
+            self.set_number(ptr, q, node, float(value))
+
+
+_obj_values = _ValueFns("object", _ObjectMeta)
+_frame_values = _ValueFns("frame", _FrameMeta)
 
 
 def hide_passwords(text):
@@ -170,6 +220,35 @@ class ObjectMeta:
 
     def __init__(self, ptr):
         self._p = ptr
+
+    def __eq__(self, other):
+        return isinstance(other, ObjectMeta) and \
+            C.addressof(self._p.contents) == C.addressof(other._p.contents)
+
+    def __hash__(self):
+        return hash(C.addressof(self._p.contents))
+
+    @property
+    def parent(self):
+        """The object this one was found in (a plate in a car), or None."""
+        p = self._p.contents.parent
+        return ObjectMeta(C.cast(p, C.POINTER(_ObjectMeta))) if p else None
+
+    @property
+    def values(self):
+        """Named values that the nodes of a flow left on the object, e.g.
+        {"text": "30A12345", "speed": 3.5}. A copy; without images."""
+        return _obj_values.read(self._p)
+
+    def set_value(self, name, value, node=63, score=1.0):
+        """Leave a text or a number on the object. `node`: whose value it is,
+        an output port of the flow."""
+        _obj_values.write(self._p, name, value, node, score)
+
+    @property
+    def marks(self):
+        """Bit N: went out at output port N of a flow."""
+        return _obj_values.get_marks(self._p)
 
     @property
     def class_id(self):
@@ -233,11 +312,15 @@ class ObjectMeta:
         _obj_add_cls(self._p, C.byref(c))
 
     def to_dict(self):
-        return {"class_id": self.class_id, "label": self.label,
-                "confidence": round(self.confidence, 4),
-                "object_id": self.object_id,
-                "box": [round(x, 1) for x in self.box],
-                "classifications": self.classifications}
+        d = {"class_id": self.class_id, "label": self.label,
+             "confidence": round(self.confidence, 4),
+             "object_id": self.object_id,
+             "box": [round(x, 1) for x in self.box],
+             "classifications": self.classifications}
+        values = self.values
+        if values:
+            d["values"] = values
+        return d
 
     def __repr__(self):
         l, t, w, h = self.box
@@ -283,6 +366,20 @@ class FrameMeta:
         _add_object(self._p, o)
         return ObjectMeta(o)
 
+    @property
+    def values(self):
+        """Named values about the whole frame, see ObjectMeta.values."""
+        return _frame_values.read(self._p)
+
+    def set_value(self, name, value, node=63, score=1.0):
+        """See ObjectMeta.set_value()."""
+        _frame_values.write(self._p, name, value, node, score)
+
+    @property
+    def marks(self):
+        """Bit N: went out at output port N of a flow."""
+        return _frame_values.get_marks(self._p)
+
     def remove_object(self, obj):
         _remove_object(self._p, obj._p)
 
@@ -293,11 +390,15 @@ class FrameMeta:
                 for i in range(_frame_num_cls(self._p))]
 
     def to_dict(self):
-        return {"source_id": self.source_id, "frame_num": self.frame_num,
-                "pts": self.pts, "width": self.width, "height": self.height,
-                "infer_done": self.infer_done,
-                "objects": [o.to_dict() for o in self.objects],
-                "classifications": self.classifications}
+        d = {"source_id": self.source_id, "frame_num": self.frame_num,
+             "pts": self.pts, "width": self.width, "height": self.height,
+             "infer_done": self.infer_done,
+             "objects": [o.to_dict() for o in self.objects],
+             "classifications": self.classifications}
+        values = self.values
+        if values:
+            d["values"] = values
+        return d
 
     def __repr__(self):
         return (f"<FrameMeta src={self.source_id} #{self.frame_num} "

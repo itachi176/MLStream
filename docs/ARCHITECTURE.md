@@ -43,6 +43,9 @@ src_7 → mldec ─┘
   (`ml_hide_passwords()`)
 - `libmlstreammemory`: `mlstream/mlpixelbuffermemory.h`
   (wrap / alloc / pool / GstVideoFormat ↔ OSType)
+- `libmlstreaminfer`: see [mlinfer design](#mlinfer-design-model-agnostic)
+- `libmlstreamflow`: `mlstream/mlflow.h`, `mlstream/mlflownode.h`, see
+  [Flows](#flows-mlnode)
 
 ## Roadmap
 
@@ -228,7 +231,10 @@ in objects created by name from the model config file:
   `[model] [preprocess] [inference]`; the backend and the task get the whole
   `GKeyFile` and read their own keys (`compute-units`, `[parser]`,
   `[detector]`, `[classifier]`), so a new class brings its own options.
-- **Backend `coreml`**: `.mlpackage`/`.mlmodel` compiled on load, image
+- **Backend `coreml`**: `.mlpackage`/`.mlmodel` compiled on first use and kept in
+  `~/Library/Caches/mlstream/models` (`MLSTREAM_CACHE_DIR`), by path, size and
+  date of all files and the version of macOS: at a fixed place Core ML also
+  finds its own cache again, so a second start takes 0.3 s and not 2 s. Image
   input size/format read from the model, all inputs of a call in one
   `predictionsFromBatch`, multi-array outputs exposed as `MLTensor` views
   without copies. Classifier models output a class -> probability
@@ -296,10 +302,11 @@ in objects created by name from the model config file:
   attaching a clean aperture to the shared source buffer, so secondary
   needs `scaler=metal`.
 - **Per-track cache** (`classifier` and `ctc`, `secondary-reinfer-interval`
-  N > 0): (source, object_id) -> classifications and the frame they were
+  N > 0): (source, detector, object_id) -> classifications and the frame they were
   computed on. A tracked object reuses them for N frames, also on batches
   skipped by `interval`; untracked objects are always inferred. Entries
-  not seen for 1024 batches are dropped. 8 streams with tracker and
+  not seen for 1024 batches are dropped, and those of a source that starts
+  again. 8 streams with tracker and
   YOLOv8n-cls on vehicles: 631 frames/s with N=15, 260 with N=0, 738
   without the classifier.
 - **Classification meta**: `MLClassification` (component, class, confidence,
@@ -416,8 +423,12 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
   down), EOS (let through the decoder so it drains its reorder queue,
   dropped at the decoder output), or no frame for `data-timeout` s, unless
   downstream is what blocks (a frame still held by the decoder's sink pad).
-  Waits `reconnect-interval`, posts `ml-source-reconnect`, gives up with one
+  Waits `reconnect-interval`, posts `ml-source-reconnect` with the reason (from
+  the RTSP status: 401 is a wrong password, 404 a wrong path), gives up with one
   error after `reconnect-attempts` consecutive failures.
+- A file without an H.264/HEVC video would end in fakesinks and never give a
+  picture. If the decoder has no video 1 s after the list of streams came, that
+  is an error: `no-video` or `video-unreadable`.
 - rtspsrc falls back from UDP to TCP after its `timeout`, set to half of
   `data-timeout`: with the same 5 s, the watchdog restarted the connection
   before TCP was ever tried.
@@ -504,16 +515,114 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
   `-Db_sanitize=address,undefined` or `-Db_sanitize=thread`, and
   `-Db_lundef=false`.
 
+## Flows (mlnode)
+
+Nodes wired together by the user in a flow file (`mlstream-flow`, `MLFlow`;
+an app is to come). The
+elements stay one straight chain, whatever the shape of the flow:
+
+- **Wires are marks.** Every output port of a node has a number (0..63). A
+  node marks the frames and objects it lets through with its port
+  (`ml_object_meta_mark()`), the next one takes what has the marks of the
+  ports wired to it (`in-marks`). A branch or a join is one more bit: no
+  `tee`, no copy of pictures or metadata, and nothing is removed, so what
+  went through every node can be read at the end of the chain.
+- **Named values** belong to the node that made them. The chain has an order
+  the flow does not have: a node of another branch may already have written a
+  value of the same name. `upstream` limits a node to the values of the nodes
+  before it. Lookup: the object, its parent, the frame.
+- `MLFlowNode` (`libmlstreamflow`) is an abstract class with a registry, one
+  file per node in `libs/mlstreamflow/nodes/`. The base class checks settings
+  against the node's own description of them (`MLFlowNodeInfo`) and lets one
+  call at a time into the node, so settings can change while it runs.
+- `mlinfer`, `mltracker` and `mlosd` are nodes too (`in-marks`, `out-port`;
+  all off by default, then nothing changes). What a model did not find must
+  not look like what it did not look for: `mlinfer` notes on each frame which
+  models ran (`ml_frame_meta_set_ran()`, by `unique-id`), and `mltracker`
+  predicts the objects of those that did not. This also holds without a flow:
+  two detectors at different `interval`s can share a tracker.
+- Places (`roi`, `shapes`, lines and zones) are in 0..1 of the source's
+  own picture (`MLFlowPlaces`), so they survive scaling, padding and tiling.
+  `mltiler` keeps the size of the picture before tiling for this
+  (`ml_frame_meta_get_picture_size()`).
+- Two lines of text (`text-rows=auto`): an object under 3 times as wide as
+  high is read whole and as two lines; two lines count as sure as the less
+  sure one, and the surer reading wins. Three inputs instead of one, on tracked
+  objects only once in `secondary-reinfer-interval` frames. `mltextrows.c`
+  finds the lines in the brightness of the image: it cuts where it changes
+  least along x, in the middle third of the box, and makes each line as wide as
+  its text, as the model reads nothing on a line that is mostly empty.
+- A model that looks into crops can find one thing in two of them, when the box of a
+  bus reaches over the car before it. Only the one in the nearer box (it ends
+  lower; if about equal, the smaller one) gets the mark of the node.
+- In a flow the mux gives NV12 (`capsfilter`). Left alone it changes to BGRA when a
+  `mltiler` follows, and models then see slightly other colours: what is saved would
+  depend on whether there is a Show.
+- Detect right before a ByteTrack Track runs with threshold 0.1. What is under
+  its own score has no mark (`mark-threshold`), so no node takes it but this
+  Track: for the low-score round only, never for a new track. If it goes on with
+  a track it gets the mark of Track.
+- `mlnode` runs one node. At EOS a node may still hold results that no
+  picture can carry: they go downstream before EOS in the event
+  `ml-late-rows`, as a buffer with metadata and no memory.
+- What nodes tell each other and nobody else has a name that begins with a dot
+  (`.event`: a line was crossed, a result of Best, a minute is over; Save and
+  Send with `when: change` look for it). It is not in rows and not drawn.
+- Settings can be hidden (`MLFlowSetting.hidden`): the plan fills them in from the
+  rest of the flow, like the columns of a `.csv` or the `age` of the Track before
+  a Best, and a file that has them is wrong.
+- Save, Send and Python work outside of the pipeline's threads. Save has a thread and a queue
+  with an end; when it is full the pipeline waits, so nothing is lost. Send
+  has one, too, but drops the oldest, so nothing waits. At EOS `finish` waits
+  until the queue is empty (Send: at most 8 s, and only while the other side
+  answers). Python is a process per node, one line of JSON there and one back for
+  each image over a socket (0.2 ms), in a process group of its own, so that what
+  it started ends with it.
+- Best keeps at most 8 different readings of a thing, each with its picture.
+- `MLFlow` has three parts: `mlflow.c` reads the file, `mlflowplan.c` checks
+  it and turns it into a list of elements with their properties,
+  `mlflowrun.c` runs that. The list becomes a pipeline description, so
+  `--describe` prints exactly what runs, and new settings are compared with
+  it: what differs is set on the running elements if they allow it
+  (`GST_PARAM_MUTABLE_PLAYING`), else `ml_flow_needs_restart()` says so.
+- Everything about nodes is read at one place, after the last node and before
+  `mltiler`, which changes boxes and repeats pictures. It costs nothing until
+  a node is watched.
+- `end: loop` and tests of a part are seeks with a flush: models stay loaded,
+  and every element forgets its state on `FLUSH_STOP` (ids, caches, intervals,
+  counts). A test is repeatable to the last digit.
+- A thread with its own main loop looks after the pipeline
+  (`mlrunner.c`, shared with `mlstream-app`), so an app needs no GLib loop.
+- What can be wrong is one table (`mlflowissues.c`): code, title, what to do, kind
+  of repair. A code that is not in it is a critical warning, so tests fail.
+  Errors while it runs bring their code along: a node with
+  `ml_flow_node_fail_error()`, an element in the details of its message
+  (`ml-code`); only what has none is sorted by its GStreamer error.
+- A node with `"off": true` has no element. Like `crop` it puts out the marks that
+  come in.
+- `mlstream-host` runs one flow for an application. Three threads: one reads
+  commands, one writes answers, the main one works. A test waits for a slow
+  application, a flow that just runs drops rows and pictures instead. When the
+  input ends, or the parent process is gone, the flow stops like after Ctrl-C and
+  files are closed; what hangs is cut off after 15 s.
+- Pictures go to the application as IOSurfaces over a Mach port
+  (`mlpictureport.c`), 3 at most on their way. The sender holds on to the last
+  ones, or its pool would draw over them before the other side has taken them.
+- Cameras in a flow have a leaky queue of 2 pictures in front of the muxer.
+- Cost: six nodes on 8 x 1080p with DEIM-N and the tracker make no measurable
+  difference (396 frames/s before, 399 with them, runs vary by 5 %).
+
 ## Known limits
 
 - Max 16 frames per batch (GstBuffer memory limit). Hidden behind
   `ml_buffer_peek_pixel_buffer()`; can move to a single batch memory later.
 - `gst_memory_map()` fails on planar formats (NV12/I420/P010) by design.
-- Overload: nothing skips frames when live cameras deliver more than the
-  pipeline can do, they pile up in the jitterbuffers. 8 cameras at 30 fps with
+- Overload outside of flows: nothing skips frames when live cameras deliver
+  more than the pipeline can do, they pile up in the jitterbuffers. 8 cameras at 30 fps with
   RT-DETR-L (91 of 240 frames/s): 39 s behind after a minute, and a synced
   display, which drops late frames, shows 0.3 fps although 8 to 12 per camera
-  are processed.
+  are processed. Flows drop the oldest (0.5 to 0.7 s behind with the same
+  cameras and model).
 
 ## mltracker notes
 
@@ -525,7 +634,8 @@ while k finishes), a batch-N Core ML model, zero-copy display sink.
   high-score detections vs tentative tracks; leftovers start tracks. Greedy
   matching by IoU against the Kalman-predicted box, per model
   (`unique_component_id`) and per class unless `class-agnostic`: class 0 of
-  one model has nothing to do with class 0 of another.
+  one model has nothing to do with class 0 of another. With `class-agnostic`
+  a track has the class with the largest sum of scores, and so have its objects.
 - `algorithm=sort`: one round, high-score detections vs every track
   (confirmed or tentative) with `match-iou`. `algorithm=iou`: the same
   round without Kalman filter, the track's box is its last detection and

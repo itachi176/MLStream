@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "Cars and what is written on them",
+  "nodes": [
+    {"id": "cam", "type": "source", "set": {
+      "from": "file", "v": ["../samples/deepstream/sample_1080p_h264.mp4"],
+      "end": "loop"}},
+    {"id": "car", "type": "detect", "set": {
+      "m": "deim", "look": ["car", "truck", "bus"]}},
+    {"id": "track", "type": "track"},
+    {"id": "near", "type": "filter", "set": {
+      "if": [{"f": "width", "op": ">=", "v": 120}]}},
+    {"id": "cut", "type": "crop", "set": {"of": "each", "pad": 5}},
+    {"id": "find", "type": "detect", "set": {"m": "text", "n": 5}},
+    {"id": "read", "type": "readtext", "set": {"s": 0.7}},
+    {"id": "screen", "type": "show", "set": {"fps": true}}
+  ],
+  "wires": [
+    ["cam", "car"], ["car", "track"], ["track", "near"], ["near", "cut"],
+    ["cut", "find"], ["find", "read"], ["read", "screen"],
+    ["track", "screen"]
+  ]
+}

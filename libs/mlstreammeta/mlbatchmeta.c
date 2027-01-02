@@ -1,5 +1,6 @@
 #include "mlstream/mlbatchmeta.h"
 
+#include <CoreFoundation/CoreFoundation.h>
 #include <string.h>
 
 GST_DEBUG_CATEGORY_STATIC (ml_meta_debug);
@@ -10,6 +11,19 @@ GST_DEBUG_CATEGORY_STATIC (ml_meta_debug);
  * struct sizes do not change. */
 #define CLS_OBJ(o) (*(GArray **) &(o)->_reserved[0])
 #define CLS_FRAME(f) (*(GArray **) &(f)->_reserved[0])
+/* Named values (GArray of MLValue, like the classifications), marks, and the
+ * models that looked at the frame. */
+#define VAL_OBJ(o) (*(GArray **) &(o)->_reserved[1])
+#define VAL_FRAME(f) (*(GArray **) &(f)->_reserved[1])
+#define MARKS_OBJ(o) (*(guint64 *) &(o)->_reserved[2])
+#define MARKS_FRAME(f) (*(guint64 *) &(f)->_reserved[2])
+#define RAN_FRAME(f) (*(guint64 *) &(f)->_reserved[3])
+/* width << 32 | height; 0: pipeline_width and pipeline_height */
+#define PICTURE_FRAME(f) (*(guint64 *) &(f)->_reserved[4])
+/* video time + 1 (0: unknown), and wall time */
+#define VIDEO_FRAME(f) (*(guint64 *) &(f)->_reserved[5])
+#define WALL_FRAME(f) (*(gint64 *) &(f)->_reserved[6])
+G_STATIC_ASSERT (sizeof (gpointer) == sizeof (guint64));
 
 /* Bound on idle structs kept around; excess is freed. */
 #define POOL_MAX_FREE_FRAMES 256
@@ -55,11 +69,12 @@ pool_take_object (void)
   g_mutex_unlock (&pool->lock);
 
   if (obj) {
-    GArray *cls = CLS_OBJ (obj);
+    GArray *cls = CLS_OBJ (obj), *val = VAL_OBJ (obj);
     memset (obj, 0, sizeof (*obj));
     if (cls)
       g_array_set_size (cls, 0);
     CLS_OBJ (obj) = cls;
+    VAL_OBJ (obj) = val;
   } else {
     obj = g_new0 (MLObjectMeta, 1);
   }
@@ -76,6 +91,10 @@ pool_give_object (MLObjectMeta *obj)
   MLMetaPool *pool = pool_get ();
   gboolean keep;
 
+  /* now, not on reuse: an idle struct must not hold an image */
+  if (VAL_OBJ (obj))
+    g_array_set_size (VAL_OBJ (obj), 0);
+
   g_mutex_lock (&pool->lock);
   keep = pool->free_objects->len < POOL_MAX_FREE_OBJECTS;
   if (keep)
@@ -85,6 +104,8 @@ pool_give_object (MLObjectMeta *obj)
   if (!keep) {
     if (CLS_OBJ (obj))
       g_array_unref (CLS_OBJ (obj));
+    if (VAL_OBJ (obj))
+      g_array_unref (VAL_OBJ (obj));
     g_free (obj);
   }
 }
@@ -103,13 +124,14 @@ pool_take_frame (void)
   g_mutex_unlock (&pool->lock);
 
   if (frame) {
-    GArray *cls = CLS_FRAME (frame);
+    GArray *cls = CLS_FRAME (frame), *val = VAL_FRAME (frame);
     objects = frame->_objects;
     memset (frame, 0, sizeof (*frame));
     frame->_objects = objects;
     if (cls)
       g_array_set_size (cls, 0);
     CLS_FRAME (frame) = cls;
+    VAL_FRAME (frame) = val;
   } else {
     frame = g_new0 (MLFrameMeta, 1);
     frame->_objects = g_ptr_array_new ();
@@ -130,6 +152,8 @@ pool_give_frame (MLFrameMeta *frame)
   for (guint i = 0; i < frame->_objects->len; i++)
     pool_give_object (g_ptr_array_index (frame->_objects, i));
   g_ptr_array_set_size (frame->_objects, 0);
+  if (VAL_FRAME (frame))
+    g_array_set_size (VAL_FRAME (frame), 0);
 
   g_mutex_lock (&pool->lock);
   keep = pool->free_frames->len < POOL_MAX_FREE_FRAMES;
@@ -141,6 +165,8 @@ pool_give_frame (MLFrameMeta *frame)
     g_ptr_array_free (frame->_objects, TRUE);
     if (CLS_FRAME (frame))
       g_array_unref (CLS_FRAME (frame));
+    if (VAL_FRAME (frame))
+      g_array_unref (VAL_FRAME (frame));
     g_free (frame);
   }
 }
@@ -526,6 +552,315 @@ ml_frame_meta_clear_classifications (MLFrameMeta *frame,
   cls_clear (CLS_FRAME (frame), unique_component_id);
 }
 
+/* ---- named values -------------------------------------------------------- */
+
+static void
+value_clear (gpointer p)
+{
+  MLValue *v = p;
+
+  if (v->text)
+    g_ref_string_release ((char *) v->text);
+  if (v->image)
+    CFRelease (v->image);
+  v->text = NULL;
+  v->image = NULL;
+}
+
+static GArray *
+values_new (void)
+{
+  GArray *arr = g_array_new (FALSE, FALSE, sizeof (MLValue));
+  g_array_set_clear_func (arr, value_clear);
+  return arr;
+}
+
+/* Takes over v->text and v->image. */
+static void
+values_set (GArray **arr, const MLValue *v)
+{
+  if (!*arr)
+    *arr = values_new ();
+  for (guint i = 0; i < (*arr)->len; i++) {
+    MLValue *old = &g_array_index (*arr, MLValue, i);
+    if (old->name == v->name && old->node == v->node) {
+      value_clear (old);
+      *old = *v;
+      return;
+    }
+  }
+  g_array_append_val (*arr, *v);
+}
+
+static void
+values_set_number (GArray **arr, GQuark name, guint node, gdouble number)
+{
+  MLValue v = { name, ML_VALUE_NUMBER, node, 1.0f, number, NULL, NULL };
+  values_set (arr, &v);
+}
+
+static void
+values_set_text (GArray **arr, GQuark name, guint node, const gchar *text,
+    gfloat score)
+{
+  MLValue v = { name, ML_VALUE_TEXT, node, score, 0.0,
+    g_ref_string_new (text ? text : ""), NULL
+  };
+  values_set (arr, &v);
+}
+
+static void
+values_set_image (GArray **arr, GQuark name, guint node, gconstpointer image)
+{
+  MLValue v = { name, ML_VALUE_IMAGE, node, 1.0f, 0.0, NULL,
+    CFRetain (image)
+  };
+  values_set (arr, &v);
+}
+
+static gboolean
+values_get (const GArray *arr, GQuark name, guint64 nodes, MLValue *value)
+{
+  for (guint i = arr ? arr->len : 0; i-- > 0;) {
+    const MLValue *v = &g_array_index (arr, MLValue, i);
+    if (v->name == name && (!nodes || (nodes & ML_PORT_MASK (v->node)))) {
+      *value = *v;
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+static gboolean
+values_nth (const GArray *arr, guint index, MLValue *value)
+{
+  if (!arr || index >= arr->len)
+    return FALSE;
+  *value = g_array_index (arr, MLValue, index);
+  return TRUE;
+}
+
+static void
+copy_values (GArray **dst, const GArray *src)
+{
+  for (guint i = 0; src && i < src->len; i++) {
+    MLValue v = g_array_index (src, MLValue, i);
+    if (v.text)
+      g_ref_string_acquire ((char *) v.text);
+    if (v.image)
+      CFRetain (v.image);
+    if (!*dst)
+      *dst = values_new ();
+    g_array_append_val (*dst, v);
+  }
+}
+
+void
+ml_object_meta_set_number (MLObjectMeta *object, GQuark name, guint node,
+    gdouble number)
+{
+  g_return_if_fail (object != NULL && name != 0 && node < 64);
+  values_set_number (&VAL_OBJ (object), name, node, number);
+}
+
+void
+ml_object_meta_set_text (MLObjectMeta *object, GQuark name, guint node,
+    const gchar *text, gfloat score)
+{
+  g_return_if_fail (object != NULL && name != 0 && node < 64);
+  values_set_text (&VAL_OBJ (object), name, node, text, score);
+}
+
+void
+ml_object_meta_set_image (MLObjectMeta *object, GQuark name, guint node,
+    gconstpointer image)
+{
+  g_return_if_fail (object != NULL && name != 0 && node < 64);
+  g_return_if_fail (image != NULL);
+  values_set_image (&VAL_OBJ (object), name, node, image);
+}
+
+gboolean
+ml_object_meta_get_value (const MLObjectMeta *object, GQuark name,
+    guint64 nodes, MLValue *value)
+{
+  g_return_val_if_fail (object != NULL && value != NULL, FALSE);
+  return values_get (VAL_OBJ (object), name, nodes, value);
+}
+
+guint
+ml_object_meta_get_num_values (const MLObjectMeta *object)
+{
+  g_return_val_if_fail (object != NULL, 0);
+  return VAL_OBJ (object) ? VAL_OBJ (object)->len : 0;
+}
+
+gboolean
+ml_object_meta_get_nth_value (const MLObjectMeta *object, guint index,
+    MLValue *value)
+{
+  g_return_val_if_fail (object != NULL && value != NULL, FALSE);
+  return values_nth (VAL_OBJ (object), index, value);
+}
+
+void
+ml_frame_meta_set_number (MLFrameMeta *frame, GQuark name, guint node,
+    gdouble number)
+{
+  g_return_if_fail (frame != NULL && name != 0 && node < 64);
+  values_set_number (&VAL_FRAME (frame), name, node, number);
+}
+
+void
+ml_frame_meta_set_text (MLFrameMeta *frame, GQuark name, guint node,
+    const gchar *text, gfloat score)
+{
+  g_return_if_fail (frame != NULL && name != 0 && node < 64);
+  values_set_text (&VAL_FRAME (frame), name, node, text, score);
+}
+
+void
+ml_frame_meta_set_image (MLFrameMeta *frame, GQuark name, guint node,
+    gconstpointer image)
+{
+  g_return_if_fail (frame != NULL && name != 0 && node < 64);
+  g_return_if_fail (image != NULL);
+  values_set_image (&VAL_FRAME (frame), name, node, image);
+}
+
+gboolean
+ml_frame_meta_get_value (const MLFrameMeta *frame, GQuark name,
+    guint64 nodes, MLValue *value)
+{
+  g_return_val_if_fail (frame != NULL && value != NULL, FALSE);
+  return values_get (VAL_FRAME (frame), name, nodes, value);
+}
+
+guint
+ml_frame_meta_get_num_values (const MLFrameMeta *frame)
+{
+  g_return_val_if_fail (frame != NULL, 0);
+  return VAL_FRAME (frame) ? VAL_FRAME (frame)->len : 0;
+}
+
+gboolean
+ml_frame_meta_get_nth_value (const MLFrameMeta *frame, guint index,
+    MLValue *value)
+{
+  g_return_val_if_fail (frame != NULL && value != NULL, FALSE);
+  return values_nth (VAL_FRAME (frame), index, value);
+}
+
+/* ---- marks --------------------------------------------------------------- */
+
+void
+ml_object_meta_mark (MLObjectMeta *object, guint port)
+{
+  g_return_if_fail (object != NULL && port < 64);
+  MARKS_OBJ (object) |= ML_PORT_MASK (port);
+}
+
+gboolean
+ml_object_meta_has_mark (const MLObjectMeta *object, guint64 ports)
+{
+  g_return_val_if_fail (object != NULL, FALSE);
+  return (MARKS_OBJ (object) & ports) != 0;
+}
+
+guint64
+ml_object_meta_get_marks (const MLObjectMeta *object)
+{
+  g_return_val_if_fail (object != NULL, 0);
+  return MARKS_OBJ (object);
+}
+
+void
+ml_frame_meta_mark (MLFrameMeta *frame, guint port)
+{
+  g_return_if_fail (frame != NULL && port < 64);
+  MARKS_FRAME (frame) |= ML_PORT_MASK (port);
+}
+
+gboolean
+ml_frame_meta_has_mark (const MLFrameMeta *frame, guint64 ports)
+{
+  g_return_val_if_fail (frame != NULL, FALSE);
+  return (MARKS_FRAME (frame) & ports) != 0;
+}
+
+guint64
+ml_frame_meta_get_marks (const MLFrameMeta *frame)
+{
+  g_return_val_if_fail (frame != NULL, 0);
+  return MARKS_FRAME (frame);
+}
+
+void
+ml_frame_meta_set_ran (MLFrameMeta *frame, guint id)
+{
+  g_return_if_fail (frame != NULL && id < 64);
+  RAN_FRAME (frame) |= ML_PORT_MASK (id);
+}
+
+gboolean
+ml_frame_meta_has_ran (const MLFrameMeta *frame, guint64 ids)
+{
+  g_return_val_if_fail (frame != NULL, FALSE);
+  return (RAN_FRAME (frame) & ids) != 0;
+}
+
+guint64
+ml_frame_meta_get_ran (const MLFrameMeta *frame)
+{
+  g_return_val_if_fail (frame != NULL, 0);
+  return RAN_FRAME (frame);
+}
+
+void
+ml_frame_meta_set_times (MLFrameMeta *frame, GstClockTime video_time,
+    gint64 wall_time)
+{
+  g_return_if_fail (frame != NULL);
+  VIDEO_FRAME (frame) = GST_CLOCK_TIME_IS_VALID (video_time) ?
+      video_time + 1 : 0;
+  WALL_FRAME (frame) = wall_time;
+}
+
+GstClockTime
+ml_frame_meta_get_video_time (const MLFrameMeta *frame)
+{
+  g_return_val_if_fail (frame != NULL, GST_CLOCK_TIME_NONE);
+  return VIDEO_FRAME (frame) ? VIDEO_FRAME (frame) - 1 : GST_CLOCK_TIME_NONE;
+}
+
+gint64
+ml_frame_meta_get_wall_time (const MLFrameMeta *frame)
+{
+  g_return_val_if_fail (frame != NULL, 0);
+  return WALL_FRAME (frame);
+}
+
+void
+ml_frame_meta_get_picture_size (const MLFrameMeta *frame, guint *width,
+    guint *height)
+{
+  g_return_if_fail (frame != NULL && width != NULL && height != NULL);
+  *width = frame->pipeline_width;
+  *height = frame->pipeline_height;
+  if (PICTURE_FRAME (frame)) {
+    *width = (guint) (PICTURE_FRAME (frame) >> 32);
+    *height = (guint) PICTURE_FRAME (frame);
+  }
+}
+
+void
+ml_frame_meta_set_picture_size (MLFrameMeta *frame, guint width,
+    guint height)
+{
+  g_return_if_fail (frame != NULL);
+  PICTURE_FRAME (frame) = (guint64) width << 32 | height;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Deep copy                                                                */
 /* ------------------------------------------------------------------------ */
@@ -547,12 +882,14 @@ copy_frame (MLBatchMeta *dst, const MLFrameMeta *sf, GHashTable *remap)
 {
   MLFrameMeta *df = ml_batch_meta_acquire_frame (dst);
   GPtrArray *keep_objects = df->_objects;
-  GArray *keep_cls = CLS_FRAME (df);
+  GArray *keep_cls = CLS_FRAME (df), *keep_val = VAL_FRAME (df);
 
   memcpy (df, sf, sizeof (*df));
   df->_objects = keep_objects;
   CLS_FRAME (df) = keep_cls;
+  VAL_FRAME (df) = keep_val;
   copy_classifications (&CLS_FRAME (df), CLS_FRAME (sf));
+  copy_values (&VAL_FRAME (df), VAL_FRAME (sf));
   if (!ml_batch_meta_add_frame (dst, df)) {
     ml_batch_meta_release_frame (df);
     return NULL;
@@ -561,11 +898,13 @@ copy_frame (MLBatchMeta *dst, const MLFrameMeta *sf, GHashTable *remap)
   for (guint j = 0; j < sf->_objects->len; j++) {
     const MLObjectMeta *so = g_ptr_array_index (sf->_objects, j);
     MLObjectMeta *dobj = pool_take_object ();
-    GArray *keep = CLS_OBJ (dobj);
+    GArray *keep_ocls = CLS_OBJ (dobj), *keep_oval = VAL_OBJ (dobj);
 
     memcpy (dobj, so, sizeof (*dobj));
-    CLS_OBJ (dobj) = keep;
+    CLS_OBJ (dobj) = keep_ocls;
+    VAL_OBJ (dobj) = keep_oval;
     copy_classifications (&CLS_OBJ (dobj), CLS_OBJ (so));
+    copy_values (&VAL_OBJ (dobj), VAL_OBJ (so));
     ml_frame_meta_add_object (df, dobj);
     g_hash_table_insert (remap, (gpointer) so, dobj);
   }

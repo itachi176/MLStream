@@ -43,6 +43,11 @@ jobs:
       - name: Core tests
         run: meson test -C build --no-rebuild --print-errorlogs --suite core
 
+      - name: The app, and the tests that need no window
+        run: |
+          swift build --package-path studio
+          swift test --package-path studio --filter FlowModelTests
+
       - name: Tests with video and GPU
         id: media
         continue-on-error: true

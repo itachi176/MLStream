@@ -6,6 +6,9 @@ install_headers(
   'include/mlstream/mlinfer.h',
   'include/mlstream/mlinferbackend.h',
   'include/mlstream/mlinfertask.h',
+  'include/mlstream/mlflow.h',
+  'include/mlstream/mlflownode.h',
+  'include/mlstream/mlpictureport.h',
   'include/mlstream/mlutil.h',
   subdir : 'mlstream')
 
@@ -14,7 +17,8 @@ mlstreammeta_lib = shared_library('mlstreammeta',
   'mlstreammeta/mlbatchmeta.c',
   'mlstreammeta/mlutil.c',
   include_directories : mlstream_inc,
-  dependencies : [gst_dep],
+  dependencies : [gst_dep,
+                  dependency('appleframeworks', modules : ['CoreFoundation'])],
   version : meson.project_version(),
   install : true)
 
@@ -74,3 +78,72 @@ pkg.generate(mlstreaminfer_lib,
   name : 'mlstreaminfer',
   description : 'MLStream inference ABI (tensors, parsers)',
   requires : ['gstreamer-1.0'])
+
+# --- libmlstreamflow: flows (docs/FLOW_CONTRACT.md), their nodes one file each
+# in nodes/. json-glib comes with Homebrew's GStreamer, curl with macOS.
+json_glib_dep = dependency('json-glib-1.0', version : '>= 1.6')
+curl_dep = cc.find_library('curl', has_headers : 'curl/curl.h')
+picture_dep = dependency('appleframeworks',
+  modules : ['CoreGraphics', 'ImageIO', 'VideoToolbox'])
+mlstreamflow_lib = shared_library('mlstreamflow',
+  'mlstreamflow/mlflow.c',
+  'mlstreamflow/mlflowissues.c',
+  'mlstreamflow/mlflowjson.c',
+  'mlstreamflow/mlflowkeep.c',
+  'mlstreamflow/mlflownode.c',
+  'mlstreamflow/mlflowpicture.c',
+  'mlstreamflow/mlflowplan.c',
+  'mlstreamflow/mlflowrows.c',
+  'mlstreamflow/mlflowrun.c',
+  'mlstreamflow/mlflowtypes.c',
+  'mlstreamflow/mlpictureport.c',
+  'mlstreamflow/mlrunner.c',
+  'mlstreamflow/mlflowrules.c',
+  'mlstreamflow/mlflowplaces.c',
+  'mlstreamflow/nodes/begin.c',
+  'mlstreamflow/nodes/best.c',
+  'mlstreamflow/nodes/count.c',
+  'mlstreamflow/nodes/filter.c',
+  'mlstreamflow/nodes/if.c',
+  'mlstreamflow/nodes/line.c',
+  'mlstreamflow/nodes/python.c',
+  'mlstreamflow/nodes/save.c',
+  'mlstreamflow/nodes/send.c',
+  'mlstreamflow/nodes/zone.c',
+  include_directories : mlstream_inc,
+  dependencies : [gst_dep, json_glib_dep, mlstreammeta_dep,
+                  mlstreammemory_dep, apple_dep, curl_dep, picture_dep],
+  version : meson.project_version(),
+  install : true,
+  install_rpath : ml_install_rpath)
+
+mlstreamflow_dep = declare_dependency(
+  link_with : mlstreamflow_lib,
+  include_directories : mlstream_inc,
+  dependencies : [gst_dep, json_glib_dep, mlstreammeta_dep, apple_dep])
+
+pkg.generate(mlstreamflow_lib,
+  name : 'mlstreamflow',
+  description : 'MLStream flows and their nodes',
+  requires : ['gstreamer-1.0', 'json-glib-1.0', 'mlstreammeta'])
+
+# The models that flows name ("deim", "yolo", "text"), found next to the
+# library. The models themselves are exported by the user (../models).
+install_data(
+  '../configs/deim_n.ini',
+  '../configs/plate.ini',
+  '../configs/ppocrv5_det.ini',
+  '../configs/ppocrv5_rec_en.ini',
+  '../configs/text_labels.txt',
+  '../configs/yolov8n.ini',
+  '../configs/yolov8n_cls.ini',
+  install_dir : get_option('datadir') / 'mlstream' / 'configs')
+install_data(
+  '../tools/export_common.sh',
+  '../tools/export_deim.sh',
+  '../tools/export_plate.sh',
+  '../tools/export_ppocr.sh',
+  '../tools/export_versions.txt',
+  '../tools/export_yolo.sh',
+  install_mode : 'rwxr-xr-x',
+  install_dir : get_option('datadir') / 'mlstream' / 'tools')

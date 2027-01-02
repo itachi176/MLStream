@@ -273,6 +273,24 @@ test_rtdetr (void)
   g_assert_cmpfloat_with_epsilon (d->rect.left, 0.0f, 1e-3);
   g_assert_cmpfloat_with_epsilon (d->rect.width, 320.0f, 1e-3);
 
+  /* a YOLO model's output is no list of queries */
+  {
+    static gfloat zeros[84 * 8400];
+    MLTensor y = { .data = zeros, .dtype = ML_TENSOR_FLOAT32, .ndims = 3,
+      .shape = {1, 84, 8400}, .strides = {84 * 8400, 8400, 1}
+    };
+    const MLNetworkInfo n640 = { .width = 640, .height = 640 };
+
+    g_assert_false (ml_parse_rtdetr (&y, 1, &n640, &p, l));
+    g_assert_true (ml_parse_yolo (&y, 1, &n640, &p, l));
+    /* and the other way round */
+    y.shape[1] = 300;
+    y.shape[2] = 84;
+    y.strides[1] = 84;
+    g_assert_false (ml_parse_yolo (&y, 1, &n640, &p, l));
+    g_assert_true (ml_parse_rtdetr (&y, 1, &n640, &p, l));
+  }
+
   /* not a [1, N, K >= 5] tensor */
   r.shape[2] = 4;
   g_assert_false (ml_parse_rtdetr (&r, 1, &net, &p, l));

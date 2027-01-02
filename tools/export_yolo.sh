@@ -27,15 +27,7 @@ MODEL=${1:-yolov8n}
 case $MODEL in *-cls) DEF_IMGSZ=224 ;; *) DEF_IMGSZ=640 ;; esac
 IMGSZ=${2:-$DEF_IMGSZ}
 PRECISION=${3:-fp16}
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
-VENV="$ROOT/.venv-export"
-OUT="$ROOT/models"
-mkdir -p "$OUT"
-
-if [[ ! -x "$VENV/bin/python" ]]; then
-  uv venv --python 3.12 "$VENV"
-  uv pip install --python "$VENV/bin/python" ultralytics coremltools
-fi
+. "$(dirname "$0")/export_common.sh"      # ROOT, VENV, OUT
 
 cd "$OUT"
 "$VENV/bin/python" - "$MODEL" "$IMGSZ" "$PRECISION" <<'PY'

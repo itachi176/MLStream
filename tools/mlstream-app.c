@@ -52,11 +52,11 @@
 #include <ifaddrs.h>
 #include <arpa/inet.h>
 #include <net/if.h>
-#include <mach-o/dyld.h>
 #include <mlstream/mlbatchmeta.h>
 #include <mlstream/mlutil.h>
 
 #include "mlconfig-private.h"
+#include "mlflow-private.h"
 
 #define MAX_SOURCES 16          /* frames per batch, see mlstreammux */
 
@@ -93,13 +93,11 @@ typedef struct {
 
   /* running */
   GstElement *pipeline;
+  MLRunner *runner;
   GMainLoop *loop;
   gint exit_code;
   gboolean interrupted;
   guint perf_interval;
-  guint64 frames[MAX_SOURCES];  /* atomically updated by the probe */
-  guint64 last_frames[MAX_SOURCES];
-  gint64 t_start, t_last;
 } App;
 
 /* ---- config helpers ----------------------------------------------------- */
@@ -707,59 +705,18 @@ out:
 
 /* ---- running ------------------------------------------------------------ */
 
-static GstPadProbeReturn
-perf_probe (GstPad *pad, GstPadProbeInfo *info, gpointer data)
-{
-  App *app = data;
-  MLBatchMeta *b = ml_buffer_get_batch_meta (GST_PAD_PROBE_INFO_BUFFER (info));
-
-  for (guint i = 0; b && i < ml_batch_meta_get_num_frames (b); i++) {
-    guint id = ml_batch_meta_get_frame (b, i)->source_id;
-    if (id < MAX_SOURCES)
-      __atomic_add_fetch (&app->frames[id], 1, __ATOMIC_RELAXED);
-  }
-  return GST_PAD_PROBE_OK;
-}
-
 static void
 print_perf (App *app, gboolean final)
 {
-  gint64 now = g_get_monotonic_time ();
-  gdouble dt = (now - app->t_last) / 1e6, total = (now - app->t_start) / 1e6;
-  gdouble sum = 0;
-  GString *s = g_string_new (final ? "**PERF (total):" : "**PERF:");
-
-  for (guint i = 0; i < app->num_sources; i++) {
-    guint64 f = __atomic_load_n (&app->frames[i], __ATOMIC_RELAXED);
-    gdouble fps = dt > 0 ? (f - app->last_frames[i]) / dt : 0;
-    gdouble avg = total > 0 ? f / total : 0;
-    if (final)
-      g_string_append_printf (s, "  %.2f", avg);
-    else
-      g_string_append_printf (s, "  %.2f (%.2f)", fps, avg);
-    sum += final ? avg : fps;
-    app->last_frames[i] = f;
-  }
-  g_string_append_printf (s, "   | %.1f fps total", sum);
-  g_print ("%s\n", s->str);
-  g_string_free (s, TRUE);
-  app->t_last = now;
+  gchar *text = ml_runner_perf_text (app->runner, app->num_sources, final);
+  g_print ("%s\n", text);
+  g_free (text);
 }
 
-static gboolean
-on_perf_timer (gpointer data)
+static void
+on_tick (gpointer data)
 {
   print_perf (data, FALSE);
-  return G_SOURCE_CONTINUE;
-}
-
-static gboolean
-on_eos_timeout (gpointer data)
-{
-  App *app = data;
-  g_printerr ("no EOS after 10 s, quitting\n");
-  g_main_loop_quit (app->loop);
-  return G_SOURCE_REMOVE;
 }
 
 static gboolean
@@ -774,58 +731,63 @@ on_sigint (gpointer data)
   }
   app->interrupted = TRUE;
   g_printerr ("\nstopping (EOS, Ctrl+C again to quit now)...\n");
-  gst_element_send_event (app->pipeline, gst_event_new_eos ());
-  g_timeout_add_seconds (10, on_eos_timeout, app);
+  ml_runner_finish (app->runner);
   return G_SOURCE_CONTINUE;
 }
 
-static gboolean
-on_bus (GstBus *bus, GstMessage *msg, gpointer data)
+static void
+on_error (GstObject *src, const GError *error, const gchar *debug,
+    const GstStructure *details, gpointer data)
 {
-  App *app = data;
-
-  switch (GST_MESSAGE_TYPE (msg)) {
-    case GST_MESSAGE_ERROR:{
-      GError *e = NULL;
-      gchar *dbg = NULL;
-      gst_message_parse_error (msg, &e, &dbg);
-      g_printerr ("ERROR from %s: %s\n", GST_OBJECT_NAME (msg->src),
-          e->message);
-      if (dbg)
-        g_printerr ("  %s\n", dbg);
-      g_error_free (e);
-      g_free (dbg);
-      app->exit_code = 1;
-      g_main_loop_quit (app->loop);
-      break;
-    }
-    case GST_MESSAGE_WARNING:{
-      GError *e = NULL;
-      gst_message_parse_warning (msg, &e, NULL);
-      g_printerr ("WARNING from %s: %s\n", GST_OBJECT_NAME (msg->src),
-          e->message);
-      g_error_free (e);
-      break;
-    }
-    case GST_MESSAGE_EOS:
-      g_print ("end of stream\n");
-      g_main_loop_quit (app->loop);
-      break;
-    case GST_MESSAGE_ELEMENT:
-      if (gst_message_has_name (msg, "ml-source-reconnect")) {
-        const GstStructure *st = gst_message_get_structure (msg);
-        gint attempt = 0;
-        gst_structure_get_int (st, "attempt", &attempt);
-        g_printerr ("[%s] reconnecting (attempt %d): %s\n",
-            GST_OBJECT_NAME (msg->src), attempt,
-            gst_structure_get_string (st, "uri"));
-      }
-      break;
-    default:
-      break;
-  }
-  return G_SOURCE_CONTINUE;
+  (void) details;
+  if (src)
+    g_printerr ("ERROR from %s: %s\n", GST_OBJECT_NAME (src),
+        error->message);
+  else
+    g_printerr ("ERROR: %s\n", error->message);
+  if (debug)
+    g_printerr ("  %s\n", debug);
+  ((App *) data)->exit_code = 1;
 }
+
+static void
+on_warning (GstObject *src, const GError *error, const gchar *debug,
+    const GstStructure *details, gpointer data)
+{
+  (void) details;
+  (void) debug;
+  (void) data;
+  g_printerr ("WARNING from %s: %s\n", GST_OBJECT_NAME (src),
+      error->message);
+}
+
+static void
+on_message (GstMessage *msg, gpointer data)
+{
+  (void) data;
+  if (gst_message_has_name (msg, "ml-source-reconnect")) {
+    const GstStructure *st = gst_message_get_structure (msg);
+    gint attempt = 0;
+    gst_structure_get_int (st, "attempt", &attempt);
+    g_printerr ("[%s] reconnecting (attempt %d): %s\n",
+        GST_OBJECT_NAME (msg->src), attempt,
+        gst_structure_get_string (st, "uri"));
+  }
+}
+
+static void
+on_ended (MLRunnerEnd why, gpointer data)
+{
+  if (why == ML_RUNNER_EOS)
+    g_print ("end of stream\n");
+  else if (why == ML_RUNNER_TIMEOUT)
+    g_printerr ("no EOS after 10 s, quitting\n");
+  g_main_loop_quit (((App *) data)->loop);
+}
+
+static const MLRunnerEvents events = {
+  on_error, on_warning, on_message, NULL, on_tick, on_ended
+};
 
 /* IPv4 addresses viewers on the network can use. */
 static GPtrArray *
@@ -917,8 +879,7 @@ static gint
 run (App *app)
 {
   GError *err = NULL;
-  GstBus *bus;
-  guint perf_id = 0, sig_id;
+  guint sig_id;
   GPtrArray *servers = g_ptr_array_new_with_free_func (g_object_unref);
   GArray *watch_ids = g_array_new (FALSE, FALSE, sizeof (guint));
 
@@ -940,47 +901,20 @@ run (App *app)
     return 1;
   }
 
-  if (app->perf_interval > 0) {
-    GstElement *e = gst_bin_get_by_name (GST_BIN (app->pipeline),
-        app->perf_element);
-    GstPad *pad = gst_element_get_static_pad (e, app->perf_pad);
-    gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, perf_probe, app, NULL);
-    gst_object_unref (pad);
-    gst_object_unref (e);
-  }
-
   app->loop = g_main_loop_new (NULL, FALSE);
-  bus = gst_element_get_bus (app->pipeline);
-  gst_bus_add_watch (bus, on_bus, app);
+  app->runner = ml_runner_new (app->pipeline, &events, app,
+      app->perf_interval, app->perf_interval > 0 ? app->perf_element : NULL,
+      app->perf_pad);
   sig_id = g_unix_signal_add (SIGINT, on_sigint, app);
 
-  if (gst_element_set_state (app->pipeline, GST_STATE_PLAYING) ==
-      GST_STATE_CHANGE_FAILURE) {
-    /* the bus has the reason */
-    app->exit_code = 1;
-    GstMessage *m = gst_bus_pop_filtered (bus, GST_MESSAGE_ERROR);
-    if (m) {
-      on_bus (bus, m, app);
-      gst_message_unref (m);
-    } else {
-      g_printerr ("ERROR: pipeline failed to start\n");
-    }
-  } else {
-    app->t_start = app->t_last = g_get_monotonic_time ();
-    if (app->perf_interval > 0)
-      perf_id = g_timeout_add_seconds (app->perf_interval, on_perf_timer,
-          app);
+  if (ml_runner_play (app->runner, GST_STATE_PLAYING)) {
     g_main_loop_run (app->loop);
     if (app->perf_interval > 0)
       print_perf (app, TRUE);
   }
 
-  if (perf_id)
-    g_source_remove (perf_id);
   g_source_remove (sig_id);
-  gst_bus_remove_watch (bus);
-  gst_object_unref (bus);
-  gst_element_set_state (app->pipeline, GST_STATE_NULL);
+  ml_runner_free (app->runner);
   gst_object_unref (app->pipeline);
   g_main_loop_unref (app->loop);
   for (guint i = 0; i < watch_ids->len; i++)
@@ -991,43 +925,6 @@ run (App *app)
 }
 
 /* ---- main --------------------------------------------------------------- */
-
-/* Find the mlstream plugin next to this executable (build tree, install
- * prefix, binary package) when GST_PLUGIN_PATH doesn't already have it. */
-static void
-setup_plugin_path (void)
-{
-  char exe[4096];
-  uint32_t size = sizeof (exe);
-  static const gchar *rel[] = {
-    "../plugins/mlstream",                     /* build tree: build/tools */
-    "../lib/gstreamer-1.0",                    /* meson install */
-    "../share/gstreamer-1.0/plugins",          /* binary package */
-    NULL
-  };
-
-  if (_NSGetExecutablePath (exe, &size) != 0)
-    return;
-  gchar *dir = g_path_get_dirname (exe);
-  gboolean found = FALSE;
-  for (const gchar **r = rel; *r && !found; r++) {
-    gchar *p = g_build_filename (dir, *r, NULL);
-    gchar *canon = g_canonicalize_filename (p, NULL);
-    gchar *lib = g_build_filename (canon, "libgstmlstream.dylib", NULL);
-    if (g_file_test (lib, G_FILE_TEST_EXISTS)) {
-      const gchar *cur = g_getenv ("GST_PLUGIN_PATH");
-      gchar *v = cur && *cur ? g_strjoin (":", canon, cur, NULL) :
-          g_strdup (canon);
-      g_setenv ("GST_PLUGIN_PATH", v, TRUE);
-      g_free (v);
-      found = TRUE;
-    }
-    g_free (lib);
-    g_free (canon);
-    g_free (p);
-  }
-  g_free (dir);
-}
 
 static int
 real_main (int argc, char **argv, gpointer data)
@@ -1126,7 +1023,7 @@ done:
 int
 main (int argc, char **argv)
 {
-  setup_plugin_path ();
+  ml_runner_find_plugin ();
   /* osxvideosink needs the Cocoa main loop on the main thread */
   return gst_macos_main ((GstMainFunc) real_main, argc, argv, NULL);
 }

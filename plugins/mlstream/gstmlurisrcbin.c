@@ -32,9 +32,16 @@
  * (which drains its reorder queue), let out of the bin, and every later
  * reconnect trigger is ignored, so the pipeline can finish cleanly.
  * Each reconnect waits reconnect-interval s and posts an element message
- *   ml-source-reconnect, uri=(string), attempt=(int)
+ *   ml-source-reconnect, uri=(string), attempt=(int), code=(string),
+ *   text=(string)
+ * code: camera-password (wrong, or needed), camera-address (the camera has
+ * nothing there), camera-format (not H.264 or H.265), camera-offline
+ * (everything else). text says it in words.
  * After reconnect-attempts consecutive failures an ERROR is posted.
  * Files (non-live) behave like a normal source: EOS and errors pass through.
+ * One without a video that we can decode would end up in fakesinks and never
+ * give a picture: that is an ERROR, too, with the code no-video or
+ * video-unreadable in its details ("ml-code").
  *
  * Passwords in the URI do not appear in logs and messages (the message above
  * has rtsp://user:***@...), including those of the elements in here.
@@ -68,6 +75,8 @@ enum {
 #define DEFAULT_LATENCY 200
 #define DEFAULT_RTSP_PROTOCOLS "tcp+udp-mcast+udp"
 #define WATCHDOG_PERIOD_US (250 * G_TIME_SPAN_MILLISECOND)
+/* The video of a file that has one is at the decoder long before. */
+#define NO_VIDEO_US (1 * G_TIME_SPAN_SECOND)
 
 static GstStaticPadTemplate src_template = GST_STATIC_PAD_TEMPLATE ("src",
     GST_PAD_SRC, GST_PAD_ALWAYS,
@@ -87,6 +96,140 @@ static gboolean
 reconnect_enabled (GstMLUriSrcBin *self)
 {
   return self->live && self->reconnect_interval > 0;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Reasons                                                                  */
+/* ------------------------------------------------------------------------ */
+
+/* With the lock. */
+static void
+set_why (GstMLUriSrcBin *self, const gchar *code, const gchar *text)
+{
+  gchar *shown = ml_hide_passwords (text);
+
+  g_free (self->why_text);
+  self->why = code;
+  self->why_text = shown;
+}
+
+/* What an error of rtspsrc means for who has typed in the address. */
+static const gchar *
+camera_code (const GError *err, const GstStructure *details)
+{
+  guint status = 0;
+
+  if (details)
+    gst_structure_get_uint (details, "rtsp-status-code", &status);
+  if (status == 401 || status == 403 || g_error_matches (err,
+          GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_NOT_AUTHORIZED))
+    return "camera-password";
+  if (status == 404 || status == 454 || g_error_matches (err,
+          GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_NOT_FOUND))
+    return "camera-address";
+  return "camera-offline";
+}
+
+static const gchar *
+camera_text (const gchar *code, const GError *err)
+{
+  if (g_str_equal (code, "camera-password"))
+    return "the camera does not accept this name and password";
+  if (g_str_equal (code, "camera-address"))
+    return "the camera answers, but there is no video at this address";
+  return err->message;
+}
+
+static gboolean
+is_our_video (const gchar *media)
+{
+  return g_str_equal (media, "video/x-h264") ||
+      g_str_equal (media, "video/x-h265");
+}
+
+/* "video/x-vp9" -> "VP9" */
+static gchar *
+video_name (const GstStructure *s)
+{
+  static const struct {
+    const gchar *media, *name;
+  } known[] = {
+    {"video/x-vp8", "VP8"}, {"video/x-vp9", "VP9"}, {"video/x-av1", "AV1"},
+    {"video/x-prores", "ProRes"}, {"image/jpeg", "JPEG"},
+    {"image/png", "PNG"}, {"video/x-h266", "H.266"},
+  };
+  const gchar *media = gst_structure_get_name (s);
+  gint version;
+
+  for (guint i = 0; i < G_N_ELEMENTS (known); i++)
+    if (g_str_equal (media, known[i].media))
+      return g_strdup (known[i].name);
+  if (g_str_equal (media, "video/mpeg") && gst_structure_get_int (s,
+          "mpegversion", &version))
+    return g_strdup_printf ("MPEG-%d", version);
+  return g_strdup (media);
+}
+
+/* NULL: there is a video for the decoder. */
+static gchar *
+no_video_text (GstStreamCollection *streams, const gchar **code)
+{
+  gchar *other = NULL, *text;
+
+  for (guint i = 0; i < gst_stream_collection_get_size (streams); i++) {
+    GstStream *s = gst_stream_collection_get_stream (streams, i);
+    GstCaps *caps = gst_stream_get_caps (s);
+    gboolean video = (gst_stream_get_stream_type (s) &
+        GST_STREAM_TYPE_VIDEO) != 0;
+    const GstStructure *st = caps && gst_caps_get_size (caps) ?
+        gst_caps_get_structure (caps, 0) : NULL;
+    gboolean ours = video && (!st || is_our_video (gst_structure_get_name
+            (st)));
+
+    if (video && st && !ours && !other)
+      other = video_name (st);
+    gst_clear_caps (&caps);
+    if (ours) {
+      g_free (other);
+      return NULL;
+    }
+  }
+  *code = other ? "video-unreadable" : "no-video";
+  text = other ? g_strdup_printf ("this video is %s: only H.264 and H.265 "
+      "can be read", other) : g_strdup ("there is no video in this file");
+  g_free (other);
+  return text;
+}
+
+/* The video stream of a file has come, or the source is gone. */
+static void
+forget_streams (GstMLUriSrcBin *self)
+{
+  g_mutex_lock (&self->lock);
+  gst_clear_object (&self->streams);
+  g_mutex_unlock (&self->lock);
+}
+
+/* On the watchdog thread, with the lock, which it gives back for a moment. */
+static void
+check_streams (GstMLUriSrcBin *self)
+{
+  GstStreamCollection *streams;
+  const gchar *code;
+  gchar *text;
+
+  if (!self->streams || g_get_monotonic_time () < self->streams_time +
+      NO_VIDEO_US)
+    return;
+  streams = g_steal_pointer (&self->streams);
+  g_mutex_unlock (&self->lock);
+  text = no_video_text (streams, &code);
+  if (text)
+    GST_ELEMENT_ERROR_WITH_DETAILS (self, STREAM, WRONG_TYPE, ("%s", text),
+        ("%s", self->shown_uri), ("ml-code", G_TYPE_STRING, code, NULL));
+  g_free (text);
+  gst_object_unref (streams);
+  g_mutex_lock (&self->lock);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -132,8 +275,7 @@ caps_are_video (GstCaps *caps, gboolean coded_only)
   s = gst_caps_get_structure (caps, 0);
   name = gst_structure_get_name (s);
   if (coded_only)
-    return g_str_equal (name, "video/x-h264") ||
-        g_str_equal (name, "video/x-h265");
+    return is_our_video (name);
   if (g_str_equal (name, "application/x-rtp")) {
     media = gst_structure_get_string (s, "media");
     return g_strcmp0 (media, "video") == 0;
@@ -302,6 +444,12 @@ on_rtsp_pad (GstElement *src, GstPad *pad, GstMLUriSrcBin *self)
   }
   if (!linked) {
     GST_INFO_OBJECT (self, "discarding RTSP stream %" GST_PTR_FORMAT, caps);
+    if (g_strcmp0 (media, "video") == 0 && !gst_pad_is_linked (decsink)) {
+      g_mutex_lock (&self->lock);
+      g_free (self->other_video);
+      self->other_video = g_strdup (enc ? enc : "of an unknown kind");
+      g_mutex_unlock (&self->lock);
+    }
     link_to_fakesink (self, pad);
   }
 
@@ -323,6 +471,8 @@ on_source_pad (GstElement *src, GstPad *pad, GstMLUriSrcBin *self)
   if (caps_are_video (caps, TRUE) && !gst_pad_is_linked (decsink))
     linked = link_video (self, pad,
         gst_structure_get_name (gst_caps_get_structure (caps, 0)));
+  if (linked)
+    forget_streams (self);
   if (!linked) {
     GST_INFO_OBJECT (self, "discarding stream %" GST_PTR_FORMAT, caps);
     link_to_fakesink (self, pad);
@@ -440,12 +590,13 @@ teardown_source (GstMLUriSrcBin *self)
 /* ------------------------------------------------------------------------ */
 
 static void
-request_reconnect (GstMLUriSrcBin *self, const gchar *why)
+request_reconnect (GstMLUriSrcBin *self, const gchar *code, const gchar *why)
 {
   g_mutex_lock (&self->lock);
   if (!self->reconnect_requested && !self->stopping && !self->eos_sent &&
       !self->gave_up) {
     GST_WARNING_OBJECT (self, "%s: reconnecting %s", why, self->shown_uri);
+    set_why (self, code, why);
     self->reconnect_requested = TRUE;
     g_cond_signal (&self->cond);
   }
@@ -472,26 +623,35 @@ do_reconnect (GstMLUriSrcBin *self)
 {
   gint attempt;
   gint64 until;
+  const gchar *code;
+  gchar *text;
 
   g_mutex_lock (&self->lock);
   attempt = ++self->attempts;
   self->reconnects++;
+  code = self->why;
+  text = g_strdup (self->why_text);
   g_mutex_unlock (&self->lock);
 
   if (self->reconnect_attempts >= 0 && attempt > self->reconnect_attempts) {
     g_mutex_lock (&self->lock);
     self->gave_up = TRUE;       /* one ERROR, then the watchdog rests */
     g_mutex_unlock (&self->lock);
-    GST_ELEMENT_ERROR (self, RESOURCE, READ,
+    GST_ELEMENT_ERROR_WITH_DETAILS (self, RESOURCE, READ,
         ("%s: giving up after %d reconnect attempts", self->shown_uri,
-            self->reconnect_attempts), (NULL));
+            self->reconnect_attempts), ("%s", text),
+        ("ml-code", G_TYPE_STRING, code, NULL));
+    g_free (text);
     return;
   }
 
   gst_element_post_message (GST_ELEMENT (self),
       gst_message_new_element (GST_OBJECT (self),
           gst_structure_new ("ml-source-reconnect", "uri", G_TYPE_STRING,
-              self->shown_uri, "attempt", G_TYPE_INT, attempt, NULL)));
+              self->shown_uri, "attempt", G_TYPE_INT, attempt,
+              "code", G_TYPE_STRING, code, "text", G_TYPE_STRING, text,
+              NULL)));
+  g_free (text);
 
   /* Stopping the source waits for its streaming thread: not while that is
    * blocked pushing downstream (with the application stopping meanwhile,
@@ -519,6 +679,7 @@ do_reconnect (GstMLUriSrcBin *self)
   }
   self->reconnect_requested = FALSE;    /* drop requests from the old source */
   self->need_offset = TRUE;
+  g_clear_pointer (&self->other_video, g_free);
   self->last_activity = g_get_monotonic_time ();
   g_mutex_unlock (&self->lock);
 
@@ -576,9 +737,18 @@ watchdog_thread (gpointer data)
       }
       GST_WARNING_OBJECT (self, "no data for %u s: reconnecting %s",
           self->data_timeout, self->shown_uri);
+      if (self->other_video) {
+        gchar *text = g_strdup_printf ("the camera sends %s: only H.264 and "
+            "H.265 can be read", self->other_video);
+        set_why (self, "camera-format", text);
+        g_free (text);
+      } else {
+        set_why (self, "camera-offline", "no pictures come from the camera");
+      }
       self->reconnect_requested = TRUE;
       continue;
     }
+    check_streams (self);
 
     g_cond_wait_until (&self->cond, &self->lock, now + WATCHDOG_PERIOD_US);
   }
@@ -710,7 +880,7 @@ dec_src_probe (GstPad *pad, GstPadProbeInfo *info, gpointer data)
 
   if (GST_EVENT_TYPE (ev) == GST_EVENT_EOS && reconnect_enabled (self) &&
       !g_atomic_int_get (&self->eos_sent)) {
-    request_reconnect (self, "stream ended");
+    request_reconnect (self, "camera-offline", "the camera has stopped");
     return GST_PAD_PROBE_DROP;
   }
   return GST_PAD_PROBE_OK;
@@ -836,11 +1006,33 @@ gst_ml_uri_src_bin_handle_message (GstBin *bin, GstMessage *msg)
   if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_ERROR && reconnect_enabled (self)
       && from_source_part (self, GST_MESSAGE_SRC (msg))) {
     GError *err = NULL;
+    const GstStructure *details = NULL;
+    const gchar *code;
+
     gst_message_parse_error (msg, &err, NULL);
-    request_reconnect (self, err ? err->message : "source error");
+    gst_message_parse_error_details (msg, &details);
+    code = camera_code (err, details);
+    request_reconnect (self, code, camera_text (code, err));
     g_clear_error (&err);
     gst_message_unref (msg);
     return;
+  }
+  if (GST_MESSAGE_TYPE (msg) == GST_MESSAGE_STREAM_COLLECTION &&
+      !self->live) {
+    GstStreamCollection *streams = NULL;
+    GstPad *decsink = gst_element_get_static_pad (self->dec, "sink");
+
+    gst_message_parse_stream_collection (msg, &streams);
+    g_mutex_lock (&self->lock);
+    if (gst_pad_is_linked (decsink)) {
+      gst_clear_object (&streams);
+    } else {
+      gst_clear_object (&self->streams);
+      self->streams = g_steal_pointer (&streams);
+      self->streams_time = g_get_monotonic_time ();
+    }
+    g_mutex_unlock (&self->lock);
+    gst_object_unref (decsink);
   }
   GST_BIN_CLASS (gst_ml_uri_src_bin_parent_class)->handle_message (bin, msg);
 }
@@ -908,6 +1100,8 @@ gst_ml_uri_src_bin_change_state (GstElement *element, GstStateChange t)
     self->reconnect_requested = FALSE;
     self->gave_up = FALSE;
     self->need_offset = self->live;
+    g_clear_pointer (&self->other_video, g_free);
+    set_why (self, "camera-offline", "no pictures come from the camera");
     self->arrival = GST_CLOCK_TIME_NONE;
     self->last_activity = g_get_monotonic_time ();
     if (!build_source (self))
@@ -935,6 +1129,7 @@ gst_ml_uri_src_bin_change_state (GstElement *element, GstStateChange t)
       self->watchdog = NULL;
     }
     teardown_source (self);
+    forget_streams (self);
   }
   return ret;
 }
@@ -1011,6 +1206,9 @@ gst_ml_uri_src_bin_finalize (GObject *object)
   g_free (self->uri);
   g_free (self->shown_uri);
   g_free (self->rtsp_protocols);
+  g_free (self->why_text);
+  g_free (self->other_video);
+  gst_clear_object (&self->streams);
   gst_caps_unref (self->arrival_ref);
   g_mutex_clear (&self->lock);
   g_cond_clear (&self->cond);

@@ -5,6 +5,8 @@ test_env.set('G_DEBUG', 'fatal-criticals')
 test_env.prepend('GST_PLUGIN_PATH', mlstream_plugin_dir)
 test_env.set('MLSTREAM_ROOT', meson.project_source_root())
 test_env.set('RTSP_TEST_SERVER', rtsp_test_server.full_path())
+test_env.set('MLSTREAM_CACHE_DIR', meson.current_build_dir() / 'cache')
+test_env.set('MLSTREAM_HOST', mlstream_host.full_path())
 
 # Loses VideoToolbox sessions for test_mldec; only a library loaded at start
 # can replace a system function.
@@ -16,7 +18,7 @@ vtlost_dep = declare_dependency(link_with : shared_library('vtlost',
 # Suites: "core" is plain computation, "media" decodes video or uses the GPU,
 # which virtual machines (.github/workflows/ci.yml) do not always do right.
 foreach t : [
-    ['test_meta',   [mlstreammeta_dep], [], 'core'],
+    ['test_meta',   [mlstreammeta_dep, apple_dep], [], 'core'],
     ['test_memory', [mlstreammemory_dep, mlstreammeta_dep], [], 'core'],
     ['test_mldec',  [mlstreammemory_dep, gst_video_dep, gst_app_dep,
                     vtlost_dep], [gstmlstream], 'media'],
@@ -25,6 +27,10 @@ foreach t : [
     ['test_mltiler', [mlstreammemory_dep, mlstreammeta_dep, gst_app_dep],
                     [gstmlstream], 'media'],
     ['test_infer_core', [mlstreaminfer_dep], [], 'core'],
+    ['test_flow_nodes', [mlstreamflow_dep, gst_app_dep], [gstmlstream], 'core'],
+    ['test_flow_steps', [mlstreamflow_dep, mlstreammeta_dep,
+                    dependency('appleframeworks', modules : ['CoreVideo'])], [],
+                    'core'],
     ['test_mlinfer', [mlstreammeta_dep, gst_app_dep], [gstmlstream], 'media'],
     ['test_mlosd', [mlstreammemory_dep, mlstreammeta_dep, gst_app_dep],
                     [gstmlstream], 'media'],
@@ -42,6 +48,16 @@ foreach t : [
   test(t[0], exe, env : test_env, timeout : 240, depends : t[2],
     suite : t[3])
 endforeach
+
+# Flows. Reading and checking them needs no video.
+test_flow = executable('test_flow', 'test_flow.c',
+  dependencies : [mlstreamflow_dep])
+flow_check_env = environment()
+flow_check_env.set('G_DEBUG', 'fatal-criticals')
+flow_check_env.set('MLSTREAM_FLOW_NO_VIDEO', '1')
+test('test_flow_check', test_flow, env : flow_check_env, suite : 'core')
+test('test_flow', test_flow, env : test_env, timeout : 360, suite : 'media',
+  depends : [gstmlstream, rtsp_test_server])
 
 # Metal preprocessing is internal to the plugin: build its source in.
 test('test_preprocess', executable('test_preprocess',
@@ -64,6 +80,14 @@ test('test_tracker_core', executable('test_tracker_core',
     'test_tracker_core.c', '../plugins/mlstream/mltrackercore.c',
     include_directories : include_directories('../plugins/mlstream'),
     dependencies : [mlstreammeta_dep]),
+  env : test_env, timeout : 30, suite : 'core')
+
+# Two lines of text on one object: the same.
+test('test_text_rows', executable('test_text_rows',
+    'test_text_rows.c', '../plugins/mlstream/mltextrows.c',
+    include_directories : include_directories('../plugins/mlstream'),
+    dependencies : [mlstreammeta_dep,
+                    dependency('appleframeworks', modules : ['CoreVideo'])]),
   env : test_env, timeout : 30, suite : 'core')
 
 # Reordering depth: internal to the plugin too.
@@ -89,6 +113,7 @@ if python_for_tests.found()
   py_env.set('PYTHONPATH', meson.project_source_root() / 'bindings' / 'python')
   py_env.set('MLSTREAM_LIB_DIR', meson.project_build_root() / 'libs')
   py_env.set('RTSP_TEST_SERVER', rtsp_test_server.full_path())
+  py_env.set('MLSTREAM_CACHE_DIR', meson.current_build_dir() / 'cache')
   py_env.prepend('GST_PLUGIN_PATH', mlstream_plugin_dir)
   test('test_python', python_for_tests,
     args : [files('test_python.py')],
@@ -101,3 +126,15 @@ test('test_mlstream_app', find_program('bash'),
   args : [files('test_mlstream_app.sh'), mlstream_app.full_path()],
   env : test_env, timeout : 120, suite : 'media',
   depends : [gstmlstream, mlstream_app, rtsp_test_server])
+
+# mlstream-host, and pictures between two processes
+test('test_host', executable('test_host', 'test_host.c',
+    dependencies : [mlstreamflow_dep]),
+  env : test_env, timeout : 120, suite : 'media',
+  depends : [gstmlstream, mlstream_host])
+
+# mlstream-flow
+test('test_mlstream_flow', find_program('bash'),
+  args : [files('test_mlstream_flow.sh'), mlstream_flow.full_path()],
+  env : test_env, timeout : 120, suite : 'media',
+  depends : [gstmlstream, mlstream_flow])

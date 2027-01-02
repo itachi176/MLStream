@@ -1,0 +1,117 @@
+{
+ "version": 1,
+ "name": "People in an area",
+ "nodes": [
+  {
+   "id": "source",
+   "type": "source",
+   "set": {
+    "v": [],
+    "end": "stop"
+   }
+  },
+  {
+   "id": "people",
+   "type": "detect",
+   "set": {
+    "look": [
+     "person"
+    ]
+   }
+  },
+  {
+   "id": "zone",
+   "type": "zone",
+   "set": {
+    "name": "Area"
+   }
+  },
+  {
+   "id": "inside",
+   "type": "filter",
+   "set": {
+    "if": [
+     {
+      "f": "Area",
+      "op": "=",
+      "v": "inside"
+     }
+    ]
+   }
+  },
+  {
+   "id": "count",
+   "type": "count",
+   "set": {
+    "by": "all"
+   }
+  },
+  {
+   "id": "save",
+   "type": "save",
+   "set": {
+    "file": "people.csv",
+    "when": "change"
+   }
+  },
+  {
+   "id": "show",
+   "type": "show"
+  }
+ ],
+ "wires": [
+  [
+   "source",
+   "people"
+  ],
+  [
+   "people",
+   "zone"
+  ],
+  [
+   "zone",
+   "inside"
+  ],
+  [
+   "inside",
+   "count"
+  ],
+  [
+   "count",
+   "save"
+  ],
+  [
+   "count",
+   "show"
+  ],
+  [
+   "zone",
+   "show"
+  ]
+ ],
+ "ui": {
+  "guide": {
+   "say": "How many people are in an area right now",
+   "steps": [
+    {
+     "say": "Choose your video or camera",
+     "node": "source",
+     "setting": "v"
+    },
+    {
+     "say": "Draw the area",
+     "node": "zone",
+     "setting": "at"
+    },
+    {
+     "say": "Test 2 seconds of it",
+     "do": "test"
+    },
+    {
+     "say": "Run all of it",
+     "do": "run"
+    }
+   ]
+  }
+ }
+}

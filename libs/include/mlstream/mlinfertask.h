@@ -74,7 +74,8 @@ gchar **ml_infer_task_list (void);
 
 /* [parser] name=yolo
  * [detector] threshold nms-iou class-agnostic-nms max-detections
- *            num-classes filter-classes */
+ *            num-classes filter-classes filter-class-names (as in the
+ *            labels; both given: both must agree) */
 #define ML_TYPE_DETECTOR_TASK (ml_detector_task_get_type ())
 GType ml_detector_task_get_type (void);
 

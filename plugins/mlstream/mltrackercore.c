@@ -14,6 +14,7 @@
  */
 #include "mltrackercore.h"
 
+#include <math.h>
 #include <string.h>
 
 #define STD_POS (1.0f / 20.0f)
@@ -30,6 +31,14 @@ typedef struct {
   gfloat p00, p01, p11;         /* covariance (symmetric) */
 } Kf1;
 
+/* What the detections of a track said it is. */
+typedef struct {
+  gint class_id;
+  gfloat sum;                   /* of their scores */
+  gchar label[ML_MAX_LABEL_SIZE];
+} Vote;
+#define MAX_VOTES 4
+
 typedef struct {
   Kf1 kf[4];                    /* cx, cy, w, h */
   TrackState state;
@@ -40,7 +49,10 @@ typedef struct {
   gint class_id;
   gint component_id;
   gchar label[ML_MAX_LABEL_SIZE];
+  Vote votes[MAX_VOTES];        /* class_agnostic */
+  guint n_votes;
   gboolean matched;             /* scratch, current frame */
+  gboolean looked;              /* the same: its model saw this frame */
 } Track;
 
 typedef struct {
@@ -153,21 +165,50 @@ track_predict (Track *t)
   kf_predict (&t->kf[3], h);
 }
 
+/* A van is a car on one image and a truck on the next: what it was most. */
 static void
-track_take_det (Track *t, const MLTrackerDet *d)
+track_vote (Track *t, const MLTrackerDet *d)
+{
+  guint i, best = 0;
+
+  for (i = 0; i < t->n_votes && t->votes[i].class_id != d->class_id; i++);
+  if (i == MAX_VOTES)           /* no room: the least likely one goes */
+    for (guint k = i = 0; k < MAX_VOTES; k++)
+      if (t->votes[k].sum < t->votes[i].sum)
+        i = k;
+  if (i == t->n_votes || t->votes[i].class_id != d->class_id) {
+    t->votes[i] = (Vote) { .class_id = d->class_id };
+    t->n_votes = MAX (t->n_votes, i + 1);
+  }
+  t->votes[i].sum += d->score;
+  g_strlcpy (t->votes[i].label, d->label ? d->label : "",
+      sizeof (t->votes[i].label));
+  for (guint k = 1; k < t->n_votes; k++)
+    if (t->votes[k].sum > t->votes[best].sum)
+      best = k;
+  t->class_id = t->votes[best].class_id;
+  g_strlcpy (t->label, t->votes[best].label, sizeof (t->label));
+}
+
+static void
+track_take_det (Track *t, const MLTrackerDet *d, gboolean class_agnostic)
 {
   t->score = d->score;
-  t->class_id = d->class_id;
   t->component_id = d->component_id;
+  if (class_agnostic) {
+    track_vote (t, d);
+    return;
+  }
+  t->class_id = d->class_id;
   g_strlcpy (t->label, d->label ? d->label : "", sizeof (t->label));
 }
 
 static void
-track_update (Track *t, const MLTrackerDet *d, gboolean filter)
+track_update (Track *t, const MLTrackerDet *d, const MLTrackerParams *p)
 {
   gfloat w = MAX (d->rect.width, 1.0f), h = MAX (d->rect.height, 1.0f);
 
-  if (!filter) {                /* IOU tracker: the box is the detection */
+  if (p->algorithm == ML_TRACKER_IOU) { /* the box is the detection */
     t->kf[0].x = d->rect.left + d->rect.width / 2.0f;
     t->kf[1].x = d->rect.top + d->rect.height / 2.0f;
     t->kf[2].x = d->rect.width;
@@ -179,14 +220,14 @@ track_update (Track *t, const MLTrackerDet *d, gboolean filter)
   kf_update (&t->kf[2], d->rect.width, w);
   kf_update (&t->kf[3], d->rect.height, h);
 done:
-  track_take_det (t, d);
+  track_take_det (t, d, p->class_agnostic);
   t->since_update = 0;
   t->hits++;
   t->matched = TRUE;
 }
 
 static Track *
-track_new (const MLTrackerDet *d)
+track_new (const MLTrackerDet *d, const MLTrackerParams *p)
 {
   Track *t = g_new0 (Track, 1);
   gfloat w = MAX (d->rect.width, 1.0f), h = MAX (d->rect.height, 1.0f);
@@ -195,7 +236,7 @@ track_new (const MLTrackerDet *d)
   kf_init (&t->kf[1], d->rect.top + d->rect.height / 2.0f, h);
   kf_init (&t->kf[2], d->rect.width, w);
   kf_init (&t->kf[3], d->rect.height, h);
-  track_take_det (t, d);
+  track_take_det (t, d, p->class_agnostic);
   t->state = TRACK_TENTATIVE;
   t->id = ML_UNTRACKED_OBJECT_ID;
   t->hits = 1;
@@ -306,6 +347,14 @@ is_any (const Track *t)
   return TRUE;
 }
 
+/* Of a weak detection the score counts only as less than the high one. */
+static gfloat
+rank (const MLTrackerCore *core, const MLTrackerDet *d)
+{
+  return d->weak && d->score >= core->p.high_thresh ?
+      nextafterf (core->p.high_thresh, 0.0f) : d->score;
+}
+
 /* Greedy IoU matching of unmatched tracks (passing `filter`) with unmatched
  * detections whose score is in [min_score, max_score). */
 static void
@@ -324,8 +373,8 @@ match_round (MLTrackerCore *core, Source *src, const MLTrackerDet *dets,
     tr = track_rect (t);
     for (guint di = 0; di < n; di++) {
       Pair p;
-      if (det_track[di] >= 0 || dets[di].score < min_score ||
-          dets[di].score >= max_score)
+      if (det_track[di] >= 0 || rank (core, &dets[di]) < min_score ||
+          rank (core, &dets[di]) >= max_score)
         continue;
       /* each model numbers its classes on its own: never across models */
       if (dets[di].component_id != t->component_id)
@@ -346,14 +395,15 @@ match_round (MLTrackerCore *core, Source *src, const MLTrackerDet *dets,
     Track *t = g_ptr_array_index (src->tracks, p->t);
     if (t->matched || det_track[p->d] >= 0)
       continue;
-    track_update (t, &dets[p->d], core->p.algorithm != ML_TRACKER_IOU);
+    track_update (t, &dets[p->d], &core->p);
     det_track[p->d] = (gint) p->t;
   }
 }
 
 void
-ml_tracker_core_update (MLTrackerCore *core, guint source_id,
-    const MLTrackerDet *dets, guint n, gboolean has_detections, GArray *out)
+ml_tracker_core_update_models (MLTrackerCore *core, guint source_id,
+    const MLTrackerDet *dets, guint n, MLTrackerRanFunc ran,
+    gpointer user_data, GArray *out)
 {
   const MLTrackerParams *P = &core->p;
   Source *src = get_source (core, source_id);
@@ -367,26 +417,7 @@ ml_tracker_core_update (MLTrackerCore *core, guint source_id,
       track_predict (t);
     t->since_update++;
     t->matched = FALSE;
-  }
-
-  if (!has_detections) {
-    /* report the active tracks where they are expected to be (IOU: where
-     * they were last seen) */
-    for (guint i = 0; i < src->tracks->len; i++) {
-      Track *t = g_ptr_array_index (src->tracks, i);
-      MLTrackerOut o;
-      if (t->state != TRACK_ACTIVE)
-        continue;
-      o.det_index = -1;
-      o.id = t->id;
-      o.rect = track_rect (t);
-      o.score = t->score;
-      o.class_id = t->class_id;
-      o.label = t->label;
-      o.component_id = t->component_id;
-      g_array_append_val (out, o);
-    }
-    goto age;
+    t->looked = ran (t->component_id, user_data);
   }
 
   det_track = g_newa (gint, MAX (n, 1));
@@ -419,6 +450,8 @@ ml_tracker_core_update (MLTrackerCore *core, guint source_id,
       } else if (t->state == TRACK_LOST) {
         t->state = TRACK_ACTIVE;
       }
+    } else if (!t->looked) {
+      continue;                 /* nothing is known: neither lost nor dead */
     } else if (t->state == TRACK_TENTATIVE) {
       g_ptr_array_remove_index (src->tracks, i);
       /* det_track indices past i shifted: fix them */
@@ -434,9 +467,10 @@ ml_tracker_core_update (MLTrackerCore *core, guint source_id,
   /* 4: new tracks */
   for (guint d = 0; d < n; d++) {
     Track *t;
-    if (det_track[d] >= 0 || dets[d].score < P->new_track_thresh)
+    if (det_track[d] >= 0 || dets[d].weak || dets[d].score <
+        P->new_track_thresh)
       continue;
-    t = track_new (&dets[d]);
+    t = track_new (&dets[d], P);
     if (P->min_hits <= 1) {
       t->state = TRACK_ACTIVE;
       t->id = src->next_id++;
@@ -459,15 +493,51 @@ ml_tracker_core_update (MLTrackerCore *core, guint source_id,
       if (t->state == TRACK_ACTIVE) {
         o.id = t->id;
         o.rect = track_rect (t);
+        if (P->class_agnostic) {
+          o.class_id = t->class_id;
+          o.label = t->label;
+        }
       }
     }
     g_array_append_val (out, o);
   }
 
-age:
+  /* where the active tracks of the other models are expected to be (IOU:
+   * where they were last seen) */
+  for (guint i = 0; i < src->tracks->len; i++) {
+    Track *t = g_ptr_array_index (src->tracks, i);
+    MLTrackerOut o;
+    if (t->matched || t->looked || t->state != TRACK_ACTIVE)
+      continue;
+    o.det_index = -1;
+    o.id = t->id;
+    o.rect = track_rect (t);
+    o.score = t->score;
+    o.class_id = t->class_id;
+    o.label = t->label;
+    o.component_id = t->component_id;
+    g_array_append_val (out, o);
+  }
+
   for (guint i = src->tracks->len; i-- > 0;) {
     Track *t = g_ptr_array_index (src->tracks, i);
     if (t->since_update > P->max_age)
       g_ptr_array_remove_index (src->tracks, i);
   }
+}
+
+static gboolean
+same_answer (gint component_id, gpointer user_data)
+{
+  (void) component_id;
+  return GPOINTER_TO_INT (user_data);
+}
+
+void
+ml_tracker_core_update (MLTrackerCore *core, guint source_id,
+    const MLTrackerDet *dets, guint n, gboolean has_detections, GArray *out)
+{
+  ml_tracker_core_update_models (core, source_id, dets,
+      has_detections ? n : 0, same_answer,
+      GINT_TO_POINTER (has_detections != FALSE), out);
 }

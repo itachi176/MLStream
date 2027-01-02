@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "Cars and plates",
+  "nodes": [
+    {"id": "cam", "type": "source", "set": {
+      "from": "file", "v": ["road.mp4"], "end": "stop"}},
+    {"id": "car", "type": "detect", "set": {
+      "m": "deim", "look": ["car", "truck", "bus"]}},
+    {"id": "track", "type": "track"},
+    {"id": "gate", "type": "line", "set": {
+      "name": "Gate", "at": {"*": [[0.2, 0.6], [1, 0.6]]}}},
+    {"id": "count", "type": "count", "set": {"over": "min"}},
+    {"id": "cut", "type": "crop", "set": {"of": "each", "pad": 5}},
+    {"id": "plate", "type": "detect", "set": {"m": "plate"}},
+    {"id": "wide", "type": "filter", "set": {
+      "if": [{"f": "width", "op": ">=", "v": 60}]}},
+    {"id": "read", "type": "readtext", "set": {"rows": "auto"}},
+    {"id": "ok", "type": "filter", "set": {
+      "all": "all", "if": [{"f": "text", "op": "like", "v": "##@#####"}]}},
+    {"id": "best", "type": "best", "set": {"min": 2}},
+    {"id": "save", "type": "save", "set": {
+      "file": "plates.csv", "pictures": "thing"}},
+    {"id": "screen", "type": "show", "set": {"fps": true}}
+  ],
+  "wires": [
+    ["cam", "car"], ["car", "track"], ["track", "gate"], ["gate", "count"],
+    ["count", "cut"], ["cut", "plate"], ["plate", "wide"], ["wide", "read"],
+    ["read", "ok"], ["ok", "best"], ["best", "save"],
+    ["count", "screen"], ["read", "screen"]
+  ]
+}

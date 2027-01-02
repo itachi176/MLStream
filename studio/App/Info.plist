@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>MLStream Studio</string>
+  <key>CFBundleDisplayName</key><string>MLStream Studio</string>
+  <key>CFBundleIdentifier</key><string>dev.mlstream.studio</string>
+  <key>CFBundleExecutable</key><string>StudioStart</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.3.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>26.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>To get the pictures of the cameras in your flows.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>To read the videos and write the files of your flows.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>To read the videos and write the files of your flows.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>To read the videos and write the files of your flows.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>To read the videos and write the files of your flows.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>To read the videos and write the files of your flows.</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Flow</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.json</string></array>
+    </dict>
+  </array>
+</dict>
+</plist>

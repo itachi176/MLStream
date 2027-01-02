@@ -89,6 +89,102 @@ test_load (void)
   g_object_unref (b);
 }
 
+/* ---- kept models ---------------------------------------------------------- */
+
+static gchar *cache_dir;
+
+/* "mean-...-....mlmodelc" in the cache, and how many there are. */
+static gchar *
+kept_model (guint *n)
+{
+  gchar *folder = g_build_filename (cache_dir, "models", NULL), *out = NULL;
+  GDir *dir = g_dir_open (folder, 0, NULL);
+  const gchar *name;
+
+  *n = 0;
+  while (dir && (name = g_dir_read_name (dir)))
+    if (g_str_has_suffix (name, ".mlmodelc")) {
+      (*n)++;
+      g_free (out);
+      out = g_build_filename (folder, name, NULL);
+    }
+  g_clear_pointer (&dir, g_dir_close);
+  g_free (folder);
+  return out;
+}
+
+static guint64
+made_at (const gchar *path)
+{
+  GStatBuf st;
+
+  g_assert_cmpint (g_stat (path, &st), ==, 0);
+  return st.st_ino;
+}
+
+static void
+test_kept (void)
+{
+  gchar *first, *now, *weights, *left;
+  guint n;
+  guint64 id;
+
+  g_object_unref (load ());
+  first = kept_model (&n);
+  g_assert_cmpuint (n, ==, 1);
+  id = made_at (first);
+
+  /* again: the same one */
+  g_object_unref (load ());
+  now = kept_model (&n);
+  g_assert_cmpuint (n, ==, 1);
+  g_assert_cmpuint (made_at (now), ==, id);
+  g_free (now);
+
+  /* damaged: made new */
+  weights = g_build_filename (first, "coremldata.bin", NULL);
+  g_assert_true (g_file_test (weights, G_FILE_TEST_EXISTS));
+  g_assert_true (g_file_set_contents (weights, "x", 1, NULL));
+  g_object_unref (load ());
+  now = kept_model (&n);
+  g_assert_cmpuint (n, ==, 1);
+  g_assert_cmpstr (now, ==, first);
+  g_assert_cmpuint (made_at (now), !=, id);
+  g_free (now);
+
+  /* the model changes: the old one goes, and so does what was left half done
+   * long ago */
+  left = g_strdup_printf ("%s/models/x.1.part", cache_dir);
+  g_assert_true (g_file_set_contents (left, "", 0, NULL));
+  [[NSFileManager defaultManager] setAttributes:@{NSFileModificationDate:
+        [NSDate dateWithTimeIntervalSinceNow:-3 * 24 * 3600]}
+                                   ofItemAtPath:@(left) error:nil];
+  g_assert_true (g_file_set_contents (model_path, (const gchar *) mean_model,
+          sizeof (mean_model), NULL));
+  g_object_unref (load ());
+  now = kept_model (&n);
+  g_assert_cmpuint (n, ==, 1);
+  g_assert_cmpstr (now, !=, first);
+  g_assert_false (g_file_test (left, G_FILE_TEST_EXISTS));
+  g_free (now);
+  g_free (left);
+  g_free (weights);
+  g_free (first);
+}
+
+/* No place to keep it: a temporary one, which goes again. */
+static void
+test_not_kept (void)
+{
+  gchar *file = g_build_filename (cache_dir, "file", NULL);
+
+  g_assert_true (g_file_set_contents (file, "", 0, NULL));
+  g_setenv ("MLSTREAM_CACHE_DIR", file, TRUE);
+  g_object_unref (load ());
+  g_setenv ("MLSTREAM_CACHE_DIR", cache_dir, TRUE);
+  g_free (file);
+}
+
 /* ---- threads -------------------------------------------------------------- */
 
 /* Around every -[MLModel predictionsFromBatch:error:]: which thread is using
@@ -218,13 +314,18 @@ main (int argc, char **argv)
   g_assert_true (g_file_set_contents (model_path, (const gchar *) mean_model,
           sizeof (mean_model), NULL));
 
+  cache_dir = g_build_filename (dir, "cache", NULL);
+  g_setenv ("MLSTREAM_CACHE_DIR", cache_dir, TRUE);
+
   g_test_add_func ("/coreml/load", test_load);
+  g_test_add_func ("/coreml/kept", test_kept);
+  g_test_add_func ("/coreml/not-kept", test_not_kept);
   g_test_add_func ("/coreml/threads", test_threads);
   ret = g_test_run ();
 
-  g_remove (model_path);
-  g_rmdir (dir);
+  [[NSFileManager defaultManager] removeItemAtPath:@(dir) error:nil];
   g_free (model_path);
+  g_free (cache_dir);
   g_free (dir);
   return ret;
 }

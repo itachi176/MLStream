@@ -15,6 +15,7 @@ typedef struct {
   MLDetectorParams params;
   gint *filter_classes;
   gsize n_filter_classes;
+  gchar **filter_names;         /* NULL: any */
   /* scratch detection lists, one per concurrent process() */
   GMutex lock;
   GPtrArray *free_lists;
@@ -57,6 +58,11 @@ detector_configure (MLInferTask *task, GKeyFile *kf, const gchar *path,
   g_free (self->filter_classes);
   self->filter_classes = cfg_int_list (kf, "detector", "filter-classes",
       &self->n_filter_classes, &err);
+  g_strfreev (self->filter_names);
+  self->filter_names = g_key_file_get_string_list (kf, "detector",
+      "filter-class-names", NULL, NULL);
+  for (gchar **s = self->filter_names; s && *s; s++)
+    g_strstrip (*s);
   if (err) {
     g_propagate_error (error, err);
     return FALSE;
@@ -65,8 +71,11 @@ detector_configure (MLInferTask *task, GKeyFile *kf, const gchar *path,
 }
 
 static gboolean
-keeps_class (MLDetectorTask *self, gint class_id)
+keeps_class (MLDetectorTask *self, gint class_id, const gchar *name)
 {
+  if (self->filter_names && (!name ||
+          !g_strv_contains ((const gchar * const *) self->filter_names, name)))
+    return FALSE;
   if (!self->filter_classes)
     return TRUE;
   for (gsize i = 0; i < self->n_filter_classes; i++)
@@ -102,7 +111,8 @@ detector_process (MLInferTask *task, const MLTensor *outputs, guint n,
       MLObjectMeta *o;
       MLRect r;
 
-      if (!keeps_class (self, d->class_id))
+      if (!keeps_class (self, d->class_id, label_at (in->labels,
+                  d->class_id)))
         continue;
       r = ml_network_info_to_frame (in->net, &d->rect);
       if (r.width <= 0.0f || r.height <= 0.0f)
@@ -132,6 +142,7 @@ detector_finalize (GObject *obj)
 
   g_free (self->parser_name);
   g_free (self->filter_classes);
+  g_strfreev (self->filter_names);
   if (self->params.config)
     g_key_file_unref (self->params.config);
   g_ptr_array_unref (self->free_lists);

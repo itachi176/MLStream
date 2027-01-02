@@ -1,0 +1,20 @@
+# The packages with which the export scripts were tested. Newer ones of PyTorch
+# have no torch.jit.trace any more, which coremltools needs.
+calflops==0.3.2
+coremltools==9.0
+faster-coco-eval==1.8.1
+gdown==6.5.2
+numpy==2.3.5
+onnx==1.23.2
+onnx2torch==1.5.15
+onnxruntime==1.32.0
+onnxsim==0.8.1
+opencv-python==5.1.0.95
+pillow==13.0.0
+pyyaml==6.0.4
+scipy==1.18.1
+tensorboard==2.21.0
+torch==2.15.0
+torchvision==0.29.2
+transformers==5.25.0
+ultralytics==8.4.222

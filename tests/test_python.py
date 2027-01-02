@@ -3,6 +3,7 @@
 Run by meson with PYTHONPATH=bindings/python; exits 77 (skip) when
 PyGObject is not available to this interpreter.
 """
+import ctypes
 import os
 import random
 import signal
@@ -92,6 +93,40 @@ class Bindings(unittest.TestCase):
         self.assertAlmostEqual(objs[0]["confidence"], 0.75, places=3)
         self.assertEqual(objs[0]["box"], [10.0, 20.0, 30.0, 40.0])
         self.assertIsNone(objs[0]["object_id"])
+
+    def test_parent_and_values(self):
+        p = mlstream.Pipeline([self.clip], width=320, height=240)
+        frames, seen = [], []
+
+        @p.on_batch
+        def add(batch, buf):
+            for f in batch.frames:
+                car = f.add_object("car", (10, 20, 30, 40))
+                plate = f.add_object("plate", (12, 30, 9, 4))
+                plate._p.contents.parent = ctypes.addressof(car._p.contents)
+                plate.set_value("text", "30A-Đ1", score=0.9)
+                plate.set_value("speed", 3.5)
+                plate.set_value("speed", 4)
+                f.set_value("Gate in", 7, node=2)
+                with self.assertRaises(ValueError):
+                    f.set_value("x", 1, node=64)
+                a, b = f.objects
+                self.assertIsNone(a.parent)
+                self.assertEqual(b.parent, a)
+                self.assertNotEqual(b, a)
+                self.assertEqual(b.parent.label, "car")
+                self.assertEqual(b.values, {"text": "30A-Đ1", "speed": 4.0})
+                self.assertEqual((a.values, a.marks, f.marks), ({}, 0, 0))
+                seen.append(f.values)
+
+        p.on_frame(frames.append)
+        p.run()
+        self.assertTrue(frames)
+        self.assertEqual(seen[0], {"Gate in": 7.0})
+        self.assertEqual(frames[0]["values"], {"Gate in": 7.0})
+        car, plate = frames[0]["objects"]
+        self.assertEqual(plate["values"], {"text": "30A-Đ1", "speed": 4.0})
+        self.assertNotIn("values", car)     # as before when there are none
 
     def test_exception_in_callback(self):
         """It stops the pipeline and comes out of run(): GObject prints it

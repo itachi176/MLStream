@@ -7,6 +7,82 @@ before 1.0 the API and ABI may change between minor versions.
 
 ### Added
 
+- MLStream Studio (`studio/`), a Mac app to build flows with the mouse: drag and
+  connect nodes, undo everything, and see at once what is wrong, with a button
+  that repairs it. Every setting has a field of its own: lines and areas are drawn
+  on a picture of the video, tests and names are chosen from what a node really
+  gets, and a new name can be changed in all nodes that use it. `Test` runs some
+  seconds of a video and shows the input and output of every node as image, table
+  or JSON; when nothing comes out of a node it says why. `Preview` runs the whole
+  flow with a live picture: images a second of each video, the time of each node,
+  what was saved and sent, and settings that are used at once where the engine
+  can. Passwords of cameras are kept in the keychain of the Mac. It begins with a
+  video, a camera or one of five sample flows, which say step by step what is left
+  to do. `make_app.sh` puts the engine into the app, so it can be moved to
+  `/Applications`; GStreamer and the models stay outside, and the app shows how to
+  get what is missing
+- Flows find models in `MLSTREAM_MODEL_PATH`, too, and a missing model comes with
+  the command that gets it. The catalog has `guides`: what to do outside of the app
+- The export scripts use fixed versions of the Python packages
+  (`tools/export_versions.txt`): with the newest ones, and on a Mac without
+  `.venv-export/`, they did not work any more. They are installed with the library
+- Flows say what Save and Send have done (`did` in `MLFlowCallbacks`, `did` of
+  `mlstream-host`), and passwords can be given for one name at a camera
+  (`me@10.0.0.5`)
+- Tests of flows: `cut` in the rows of Crop, the pieces that the next model gets.
+  Issues about a video say which one (`source`), and a video that is missing no
+  longer stops a test of another one
+- `mlstream-flow flow.json`: checks and runs a flow, nodes wired together in a
+  JSON file (`configs/flow_plates.json`). It says what is wrong with a flow
+  before it runs, prints what goes into and comes out of every node
+  (`--rows`), runs a part of one video (`--test 5-7`), plays videos again and
+  again without loading the models again, and with cameras drops the oldest
+  pictures when the models cannot keep up (8 cameras, RT-DETR-L: 0.7 s
+  behind at most; it was 26 s after 44 s, and growing)
+- Nodes for flows: `zone`, `line`, `count`, `best` (one result for each id),
+  `save` (`.csv` or `.jsonl`, with pictures), `send` (HTTP POST) and `python`
+  (own code, in its own process)
+- Number plates: `tools/export_plate.sh`, `configs/plate.ini`, `"m": "plate"` in
+  `detect`, and the flow `configs/flow_cars_plates.json`
+- Fewer new ids in flows: a `track` right behind a `detect` also uses the boxes
+  that `detect` was less sure of, to go on with things that it knows
+  (`mlinfer mark-threshold`), and a van that is a car on one image and a truck on
+  the next stays one thing with one name. On the sample road video 11 vehicles
+  instead of 26 lost their id in the middle of the picture
+- Text in two lines: cut between the lines and close to the text, not in the
+  middle of the box (drawn plates in a road scene: 98% of the readings right
+  instead of 81%)
+- A plate in the boxes of two vehicles belongs to the nearer one
+- The same for programs: `mlstream/mlflow.h` in `libmlstreamflow`
+- For applications with flows: `mlstream-host` runs a flow in a process of its
+  own (JSON lines, pictures over `mlstream/mlpictureport.h`); a repair for each
+  issue and a list of all codes in the catalog; `ml_flow_about()` (values and
+  names to choose from); the callback `frame` with the clean pictures of a
+  test; `editor` for settings, with the models that there are and their
+  licenses; `"off": true` for a node
+- Flows check before they run that files, folders and Python are there
+- Flows and `ml-source-reconnect` say why there is no picture: wrong password,
+  wrong path, other format, or no answer; and `stuck` after 10 s without images
+- `ml_frame_meta_get_video_time()`, `_get_wall_time()`: seconds since the source
+  began, and the time of day for cameras; `mlstreammux` writes them
+- Groundwork for flows:
+  - named values on objects and frames (`ml_object_meta_set_number()`,
+    `_set_text()`, `_set_image()`, `_get_value()`, the same for frames) and
+    marks (`ml_object_meta_mark()`, `ml_frame_meta_mark()`,
+    `ml_frame_meta_set_ran()`), in reserved space: struct sizes unchanged
+  - `libmlstreamflow` (`mlstream/mlflownode.h`): abstract class `MLFlowNode`
+    with a registry, and the nodes `filter` and `if`; needs json-glib, which
+    Homebrew's GStreamer already brings
+  - element `mlnode`: runs one node in a pipeline
+  - `mlinfer`, `mltracker` and `mlosd` as nodes: `in-marks`, `out-port`;
+    `mlinfer value-name` leaves the class or text as a named value,
+    `mlosd display-values` and `upstream` draw them
+- `mlinfer`: `overrides` (keys that replace those of the config file), `roi`
+  (one part of the picture, per source), `crop-pad`; in the config file
+  `[detector] filter-class-names` and `[inference] text-rows=1|2|auto` for
+  text in two lines, like the plate of a motorbike
+- `mlosd shapes`: lines and zones, with the numbers of their nodes
+- Python: `obj.parent`, `obj.values`, `obj.set_value()`, the same for frames
 - `mltracker` (like nvtracker): persistent object ids across frames,
   per source; `algorithm=bytetrack` (default: two-round IoU matching,
   Kalman filter), `sort` (Kalman filter, one round) or `iou` (no motion
@@ -89,6 +165,23 @@ before 1.0 the API and ABI may change between minor versions.
 
 ### Fixed
 
+- Core ML models were compiled again at every start, and macOS kept one more
+  copy each time (gigabytes after some weeks). They are kept in
+  `~/Library/Caches/mlstream/models` now: the second start with three models
+  takes 0.3 s, it was 2 s. The old copies in `~/Library/Caches/mlstream-app`,
+  `mlstream-flow` and `mlstream-dump` can be deleted
+- A file with sound only, or with a video that is not H.264 or H.265, hung
+  forever without a word; it is an error now
+- After a seek, `mlstreammux` gave out times outside of the new segment, and
+  the sinks dropped every picture; `mlinfer` went on with its `interval` and
+  its cached results from before
+- The parsers `yolo` and `rtdetr` refuse the output of the other family. It
+  was read as nonsense: no boxes, or wrong ones
+- `mltracker` behind two models with different `interval`s: the objects of the
+  slower model lost their tracks on the images that only the other one looked
+  at, and got no id at all
+- `mlinfer secondary-reinfer-interval`: results of a stream that starts again
+  are no longer used for its new objects
 - RTSP cameras (`mlurisrcbin`):
   - a camera that is offline at start no longer blocks all the others, nor
     the end of the pipeline

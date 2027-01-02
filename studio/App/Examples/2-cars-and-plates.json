@@ -1,0 +1,166 @@
+{
+ "version": 1,
+ "name": "Cars and plates",
+ "nodes": [
+  {
+   "id": "source",
+   "type": "source",
+   "set": {
+    "v": [],
+    "end": "stop"
+   }
+  },
+  {
+   "id": "cars",
+   "type": "detect",
+   "set": {
+    "look": [
+     "car",
+     "truck",
+     "bus"
+    ]
+   }
+  },
+  {
+   "id": "track",
+   "type": "track"
+  },
+  {
+   "id": "crop",
+   "type": "crop",
+   "set": {
+    "pad": 5
+   }
+  },
+  {
+   "id": "plates",
+   "type": "detect",
+   "set": {
+    "m": "plate"
+   }
+  },
+  {
+   "id": "wide",
+   "type": "filter",
+   "set": {
+    "if": [
+     {
+      "f": "width",
+      "op": ">=",
+      "v": 60
+     }
+    ]
+   }
+  },
+  {
+   "id": "read",
+   "type": "readtext"
+  },
+  {
+   "id": "form",
+   "type": "filter",
+   "set": {
+    "if": [
+     {
+      "f": "text",
+      "op": "like",
+      "v": "##@#####"
+     }
+    ]
+   }
+  },
+  {
+   "id": "best",
+   "type": "best",
+   "set": {
+    "min": 2
+   }
+  },
+  {
+   "id": "save",
+   "type": "save",
+   "set": {
+    "file": "plates.csv",
+    "pictures": "thing"
+   }
+  },
+  {
+   "id": "show",
+   "type": "show"
+  }
+ ],
+ "wires": [
+  [
+   "source",
+   "cars"
+  ],
+  [
+   "cars",
+   "track"
+  ],
+  [
+   "track",
+   "crop"
+  ],
+  [
+   "crop",
+   "plates"
+  ],
+  [
+   "plates",
+   "wide"
+  ],
+  [
+   "wide",
+   "read"
+  ],
+  [
+   "read",
+   "form"
+  ],
+  [
+   "form",
+   "best"
+  ],
+  [
+   "best",
+   "save"
+  ],
+  [
+   "read",
+   "show"
+  ]
+ ],
+ "ui": {
+  "guide": {
+   "say": "One line in a file for each car, with its number plate",
+   "steps": [
+    {
+     "say": "Choose your video or camera",
+     "node": "source",
+     "setting": "v"
+    },
+    {
+     "say": "Say how your plates look",
+     "node": "form",
+     "setting": "if",
+     "was": [
+      {
+       "f": "text",
+       "op": "like",
+       "v": "##@#####"
+      }
+     ]
+    },
+    {
+     "say": "Test 2 seconds of it",
+     "do": "test"
+    },
+    {
+     "say": "Run all of it",
+     "do": "run"
+    }
+   ]
+  }
+ }
+}
