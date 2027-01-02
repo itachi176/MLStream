@@ -1,7 +1,7 @@
 import FlowEngine
 import SwiftUI
 
-/// The window: one open flow.
+/// The window: Home, or one open flow.
 public struct MainView: View {
   @Bindable var workspace: Workspace
 
@@ -20,6 +20,8 @@ public struct MainView: View {
         .modifier(CodeQuestion(document: document))
         .modifier(GuideSheet(document: document))
         .id(document.id)
+      } else {
+        HomeView(workspace: workspace)
       }
     }
     .frame(minWidth: 900, minHeight: 600)
@@ -41,7 +43,6 @@ struct DocumentView: View {
 
   var body: some View {
     FlowCanvas(document: document)
-      .overlay { if document.isUntouched { StartView(workspace: workspace) } }
       .overlay(alignment: .top) {
         VStack(spacing: 10) {
           FlowHeader(document: document)

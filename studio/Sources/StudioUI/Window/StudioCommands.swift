@@ -14,18 +14,21 @@ public struct StudioCommands: Commands {
         .keyboardShortcut("o")
       Button("Close Flow") { if let document { workspace?.close(document) } }
         .keyboardShortcut("w")
+        .disabled(document == nil)
     }
     CommandGroup(replacing: .saveItem) {
       Button("Save") {
         if let document { workspace?.save(document, place: WorkspaceAlerts.place) }
       }
       .keyboardShortcut("s")
+      .disabled(document == nil)
       Button("Save As…") {
         if let document, let url = WorkspaceAlerts.place(document) {
           workspace?.save(document, as: url)
         }
       }
       .keyboardShortcut("s", modifiers: [.command, .shift])
+      .disabled(document == nil)
     }
     CommandGroup(replacing: .undoRedo) {
       Button("Undo \(document?.history.undoName ?? "")") { document?.undo() }
@@ -71,8 +74,11 @@ public struct StudioCommands: Commands {
         .disabled(document?.play.state != .running)
     }
     CommandGroup(before: .toolbar) {
+      Button("Home") { workspace?.goHome() }.keyboardShortcut("h", modifiers: [.command, .shift])
       Button("Build") { document?.isPreview = false }.keyboardShortcut("1")
+        .disabled(document == nil)
       Button("Preview") { document?.isPreview = true }.keyboardShortcut("2")
+        .disabled(document == nil)
       Divider()
       Button("Show All") {
         if let document { document.canvas.showAll(document.flow, panelIsOpen: document.isPanelOpen) }

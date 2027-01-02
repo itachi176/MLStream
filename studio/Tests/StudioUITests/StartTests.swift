@@ -28,20 +28,43 @@ extension WindowTests {
       Issue.record("never: \(what)")
     }
 
-    @Test func firstScreen() async throws {
-      let stage = try await Stage()
+    /// The mouse goes from Home to a flow and back.
+    @Test func home() async throws {
+      let stage = try await Stage(atHome: true)
       defer { stage.close() }
       #expect(stage.workspace.examples.count == 5)
       try await stage.rest(300)
-      try stage.picture("start")
-      #expect(stage.document.isUntouched)
+      try stage.screenshot("home-new")
+      // "Blank flow", the first card at the left
+      try await stage.click(CGPoint(x: 400, y: 120))
+      #expect(stage.document.flow.nodes.map(\.type) == ["source"])
+      try await stage.rest(400)
+      try stage.screenshot("home-blank")
+
+      let folder = URL.temporaryDirectory.appending(path: "studio-\(UUID().uuidString)")
+      try Folders.make(folder.path(percentEncoded: false))
+      for (i, name) in ["Gate 2 cars", "Shop door", "Parking"].enumerated() {
+        stage.workspace.start(stage.workspace.examples[i])
+        #expect(
+          stage.workspace.save(stage.document, as: folder.appending(path: "\(name).json")))
+        if i > 0 { stage.workspace.close(stage.document) }
+      }
+      stage.workspace.take([URL(filePath: "/tmp/a.mp4")])
+      stage.workspace.goHome()
+      await stage.workspace.shelf.settle()
+      try await stage.rest(400)
+      #expect(stage.workspace.ownFlows.count == 3)
+      try stage.screenshot("home-own")
+      // the first of "Your flows"
+      try await stage.click(CGPoint(x: 400, y: 290))
+      #expect(stage.workspace.current != nil)
     }
 
     @Test func fitsInASmallWindow() async throws {
-      let stage = try await Stage(size: CGSize(width: 900, height: 600))
+      let stage = try await Stage(atHome: true, size: CGSize(width: 900, height: 600))
       defer { stage.close() }
       try await stage.rest(300)
-      try stage.picture("start-small")
+      try stage.screenshot("home-small")
       stage.workspace.start(stage.workspace.examples[4])
       try await stage.rest(400)
       try stage.picture("steps-small")
@@ -95,14 +118,14 @@ extension WindowTests {
     /// All five, without touching a file: open, choose a video, test, run.
     @Test(arguments: videos.indices) func example(_ i: Int) async throws {
       let (id, video, file) = Self.videos[i]
-      let stage = try await Stage()
+      let stage = try await Stage(atHome: true)
       defer { stage.close() }
       let example = try #require(stage.workspace.examples.first { $0.id == id })
       stage.workspace.start(example)
       #expect(stage.workspace.documents.count == 1)
       let document = stage.document
       try await stage.rest(400)
-      #expect(document.title == example.title && !document.isSaved)
+      #expect(document.title == example.title && document.isUntouched)
       #expect(document.nextStep?.id == 0 && document.selected?.type == "source")
       try stage.picture("\(id)-opened")
 

@@ -10,6 +10,8 @@ public final class FlowDocument: Identifiable {
   public let catalog: Catalog
   @ObservationIgnored let engine: any Engine
   @ObservationIgnored let trusted: TrustedCode
+  /// A new flow or a copy of a sample as it was given to the user.
+  @ObservationIgnored private let begin: Flow?
 
   public private(set) var flow: Flow
   /// nil: never saved
@@ -68,33 +70,34 @@ public final class FlowDocument: Identifiable {
   /// A test begins: its pictures need room.
   @ObservationIgnored var onTest: () -> Void = {}
 
+  /// `isNew`: nobody has done anything with `flow` yet.
   public init(
-    flow: Flow, file: FlowFile? = nil, catalog: Catalog, engine: any Engine,
-    trusted: TrustedCode = TrustedCode()
+    flow: Flow, file: FlowFile? = nil, isNew: Bool = false, catalog: Catalog,
+    engine: any Engine, trusted: TrustedCode = TrustedCode()
   ) {
+    var flow = flow
+    flow.placeNewNodes()
     self.trusted = trusted
     self.flow = flow
+    begin = isNew ? flow : nil
     self.file = file
     self.catalog = catalog
     self.engine = engine
     stills = Stills(engine: engine, catalog: catalog)
     passwords = CameraPasswords(store: engine.passwords)
-    self.flow.placeNewNodes()
     canvas.hasSteps = flow.guide != nil
     look()
   }
 
   // MARK: Names
 
-  public var title: String {
-    if let name = flow.name, !name.isEmpty { return name }
-    return file?.url.deletingPathExtension().lastPathComponent ?? "New flow"
-  }
+  public var title: String { flow.title(in: file?.url) }
 
-  public var isSaved: Bool { file.map { $0.flow == flow } ?? flow.nodes.isEmpty }
+  /// Also when there is nothing to lose.
+  public var isSaved: Bool { file.map { $0.flow == flow } ?? isUntouched }
 
   /// Nothing has been done with it yet.
-  public var isUntouched: Bool { file == nil && flow.nodes.isEmpty }
+  public var isUntouched: Bool { file == nil && (flow.nodes.isEmpty || flow == begin) }
 
   /// Where the paths in the flow begin.
   public var folder: URL {

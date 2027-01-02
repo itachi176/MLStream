@@ -1,3 +1,4 @@
+import FlowModel
 import Foundation
 
 /// The parts of the app that are not in its program.
@@ -10,6 +11,14 @@ public enum AppFiles {
     return [inApp, inSource].compactMap(\.self).first {
       FileManager.default.fileExists(atPath: $0.path(percentEncoded: false))
     }
+  }
+
+  /// Where flows are saved if the user does not say another place. It is made
+  /// now: macOS asks about the Documents folder when somebody saves, not before.
+  public static var flows: URL? {
+    let folder = URL.documentsDirectory.appending(path: "MLStream")
+    do { try Folders.make(folder.path(percentEncoded: false)) } catch { return nil }
+    return folder
   }
 
   /// Where flows look for models, before the engine is asked for the first time.

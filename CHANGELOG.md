@@ -5,6 +5,17 @@ before 1.0 the API and ABI may change between minor versions.
 
 ## [Unreleased]
 
+### Added
+
+- MLStream Studio begins at Home: your own flows, found again wherever their files
+  are, and the samples, with tags that tell them apart (`Sample`, `Not saved`,
+  `Running`, `Not found`). `Blank flow` goes straight to the canvas, with a Source on it
+
+### Changed
+
+- MLStream Studio: a flow that is saved under another name is called like its file, and
+  `Documents/MLStream` is offered as the place to save
+
 ## [0.3.0] - 2027-01-02
 
 There was no release 0.2: what it was meant to have is in this one. In short:

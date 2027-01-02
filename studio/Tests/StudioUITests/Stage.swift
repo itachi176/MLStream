@@ -15,7 +15,8 @@ final class Stage {
   var document: FlowDocument { workspace.current! }
   var canvas: CanvasState { document.canvas }
 
-  init(_ flow: Flow? = nil, file: URL? = nil, size: CGSize = CGSize(width: 1440, height: 900))
+  /// With an empty flow, if it is not `atHome`.
+  init(_ flow: Flow? = nil, file: URL? = nil, atHome: Bool = false, size: CGSize = CGSize(width: 1440, height: 900))
     async throws
   {
     NSApplication.shared.setActivationPolicy(.accessory)
@@ -26,7 +27,7 @@ final class Stage {
     workspace = Workspace(
       catalog: catalog, engine: engine, drafts: Drafts(folder: folder), trusted: TrustedCode(),
       examples: Example.all(in: AppFiles.examples))
-    if let file { workspace.open(file) }
+    if let file { workspace.open(file) } else if !atHome { workspace.openTab(Flow()) }
     window = TestWindow(
       contentRect: CGRect(origin: .zero, size: size),
       styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
@@ -46,9 +47,9 @@ final class Stage {
 
   /// Until the engine has answered and all is drawn.
   func rest(_ milliseconds: Int = 120) async throws {
-    await document.settle()
+    await workspace.current?.settle()
     try await Task.sleep(for: .milliseconds(milliseconds))
-    await document.settle()
+    await workspace.current?.settle()
   }
 
   // MARK: Mouse
@@ -142,6 +143,16 @@ final class Stage {
   }
 
   // MARK: Picture
+
+  /// The window as it is on the screen: `picture` leaves out what scrolls.
+  func screenshot(_ name: String) throws {
+    guard let folder = ProcessInfo.processInfo.environment["STUDIO_PICTURES"] else { return }
+    let program = Process()
+    program.executableURL = URL(filePath: "/usr/sbin/screencapture")
+    program.arguments = ["-x", "-o", "-l\(window.windowNumber)", "\(folder)/\(name).png"]
+    try program.run()
+    program.waitUntilExit()
+  }
 
   /// STUDIO_PICTURES=folder keeps pictures of the window there.
   func picture(_ name: String, of other: NSWindow? = nil) throws {

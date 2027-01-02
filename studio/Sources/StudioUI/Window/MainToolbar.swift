@@ -35,11 +35,48 @@ struct TabsBar: View {
 
   var body: some View {
     HStack(spacing: 2) {
+      HomeTab(workspace: workspace)
       ForEach(workspace.documents) { document in
         FlowTab(workspace: workspace, document: document)
       }
       IconButton("New flow", symbol: "plus") { workspace.new() }
     }
+  }
+}
+
+/// Always there, and cannot be closed.
+private struct HomeTab: View {
+  let workspace: Workspace
+
+  var body: some View {
+    let isCurrent = workspace.current == nil
+    Button {
+      workspace.goHome()
+    } label: {
+      Label("Home", systemImage: "house")
+        .labelStyle(.titleAndIcon)
+        .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
+        .foregroundStyle(isCurrent ? Look.ink : Look.ink2)
+        .fixedSize()
+        .padding(.horizontal, 12)
+        .frame(height: 30)
+        .modifier(TabShape(isCurrent: isCurrent))
+    }
+    .buttonStyle(.plain)
+    .help("Your flows and samples")
+    .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    .accessibilityIdentifier("tab.home")
+  }
+}
+
+private struct TabShape: ViewModifier {
+  let isCurrent: Bool
+
+  func body(content: Content) -> some View {
+    content
+      .background(isCurrent ? Look.panel : .clear, in: .rect(cornerRadius: 9))
+      .overlay { if isCurrent { RoundedRectangle(cornerRadius: 9).strokeBorder(Look.hair) } }
+      .contentShape(.rect)
   }
 }
 
@@ -83,9 +120,7 @@ private struct FlowTab: View {
     .padding(.leading, 12)
     .padding(.trailing, 6)
     .frame(height: 30)
-    .background(isCurrent ? Look.panel : .clear, in: .rect(cornerRadius: 9))
-    .overlay { if isCurrent { RoundedRectangle(cornerRadius: 9).strokeBorder(Look.hair) } }
-    .contentShape(.rect)
+    .modifier(TabShape(isCurrent: isCurrent))
     .onTapGesture { workspace.current = document }
     .onHover { isHovered = $0 }
     .help(document.file?.url.path(percentEncoded: false) ?? "Not saved yet")

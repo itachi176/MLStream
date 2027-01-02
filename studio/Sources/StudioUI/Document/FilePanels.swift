@@ -30,6 +30,14 @@ enum FilePanels {
     return panel.runModal() == .OK ? panel.urls : []
   }
 
+  /// A flow that is not where it was.
+  static func findFlow(_ url: URL) -> URL? {
+    let panel = NSOpenPanel()
+    panel.message = "Where is \(url.lastPathComponent)?"
+    panel.allowedContentTypes = [.json]
+    return panel.runModal() == .OK ? panel.url : nil
+  }
+
   static func chooseFlows() -> [URL] {
     let panel = NSOpenPanel()
     panel.allowedContentTypes = [.json]
@@ -41,7 +49,7 @@ enum FilePanels {
     let panel = NSSavePanel()
     panel.allowedContentTypes = [.json]
     panel.nameFieldStringValue = name.replacing("/", with: "-") + ".json"
-    panel.directoryURL = folder
+    panel.directoryURL = folder ?? AppFiles.flows
     return panel.runModal() == .OK ? panel.url : nil
   }
 

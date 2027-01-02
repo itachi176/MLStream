@@ -13,9 +13,10 @@ public struct Drafts: Sendable {
     }
   }
 
-  private let url: URL
+  public let folder: URL
+  private var url: URL { folder.appending(path: "open.json") }
 
-  public init(folder: URL) { url = folder.appending(path: "open.json") }
+  public init(folder: URL) { self.folder = folder }
 
   public static var standard: Drafts {
     Drafts(

@@ -55,11 +55,11 @@ open "build/MLStream Studio.app"
 
 You can move the app to `/Applications`.
 
-![The first screen](docs/assets/studio-start.png)
+![Home: new flows, your flows and samples](docs/assets/studio-start.png)
 
 **Your first flow: count cars**
 
-1. Click `Count cars`.
+1. Click the sample `Count cars`.
 2. Choose your video.
 3. Drag the line across the road.
 4. Press `Test` to check 2 seconds of it.
@@ -67,7 +67,8 @@ You can move the app to `/Applications`.
    if you have not saved the flow yet.
 
 The steps at the top of the window take you through this. To build your own flow,
-drop a video into the app and press `+` to add the next node.
+click `Blank flow` or drop a video into the app, and press `+` to add the next node. Flows that
+you save are at Home the next time.
 
 **What you can do with it**
 
