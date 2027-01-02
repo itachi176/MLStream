@@ -10,9 +10,9 @@
  * also held elsewhere (another branch of a tee) is copied first.
  *
  * Drawing: CoreGraphics bitmap context over the locked IOSurface (no copy;
- * the CPU only touches the pixels it draws) + CoreText for labels.
- * One colour per class id; tracked objects (mltracker) are labelled
- * "class #id confidence".
+ * the CPU only touches the pixels it draws) + CoreText for labels; how it
+ * looks is in mlosdlook.c. One colour per class name; tracked objects
+ * (mltracker) are labelled "class #id confidence".
  *
  * display-fps: per-source frame rate (new frames of that source reaching
  * mlosd, measured over 1 s windows) in the top-left corner of the frame's
@@ -52,7 +52,7 @@ enum {
 #define DEFAULT_DISPLAY_BBOX TRUE
 #define DEFAULT_DISPLAY_TEXT TRUE
 #define DEFAULT_BORDER_WIDTH 2.0
-#define DEFAULT_TEXT_SIZE 12.0
+#define DEFAULT_TEXT_SIZE 0.0
 #define DEFAULT_DISPLAY_FPS FALSE
 #define DEFAULT_DISPLAY_VALUES FALSE
 #define FPS_WINDOW_US G_USEC_PER_SEC
@@ -68,39 +68,6 @@ static GstStaticPadTemplate src_template = GST_STATIC_PAD_TEMPLATE ("src",
 G_DEFINE_TYPE (GstMLOsd, gst_ml_osd, GST_TYPE_BASE_TRANSFORM);
 
 /* ------------------------------------------------------------------------ */
-
-/* Distinct, bright colours; class k uses palette[k % N]. */
-static const guint8 palette[][3] = {
-  {255, 56, 56}, {255, 157, 151}, {255, 112, 31}, {255, 178, 29},
-  {207, 210, 49}, {72, 249, 10}, {146, 204, 23}, {61, 219, 134},
-  {26, 147, 52}, {0, 212, 187}, {44, 153, 168}, {0, 194, 255},
-  {52, 69, 147}, {100, 115, 255}, {0, 24, 236}, {132, 56, 255},
-  {82, 0, 133}, {203, 56, 255}, {255, 149, 200}, {255, 55, 199},
-};
-
-void ml_osd_class_color (gint class_id, guint8 rgb[3]);
-
-/* Exposed for tests: the colour mlosd uses for a class. */
-void
-ml_osd_class_color (gint class_id, guint8 rgb[3])
-{
-  guint n = G_N_ELEMENTS (palette);
-  guint i = class_id < 0 ? 0 : (guint) class_id % n;
-  rgb[0] = palette[i][0];
-  rgb[1] = palette[i][1];
-  rgb[2] = palette[i][2];
-}
-
-static void
-set_rgb (CGContextRef ctx, const guint8 c[3], gboolean fill)
-{
-  if (fill)
-    CGContextSetRGBFillColor (ctx, c[0] / 255.0, c[1] / 255.0, c[2] / 255.0,
-        1.0);
-  else
-    CGContextSetRGBStrokeColor (ctx, c[0] / 255.0, c[1] / 255.0, c[2] / 255.0,
-        1.0);
-}
 
 /* ---- what to draw -------------------------------------------------------- */
 
@@ -206,15 +173,46 @@ read_shapes (const gchar *json, GPtrArray **shapes, GError **error)
   return TRUE;
 }
 
-/* The values that the nodes before this one left on an object: a result of a
- * model as "30A12345 0.97", the rest as "speed: 3.5". */
+/* A number or a text with its score: "30A12345" and " 0.97". */
 static void
-append_values (GString *text, const MLObjectMeta *o, guint64 upstream)
+add_scored (MLOsdChip *chip, guint row, const gchar *text, gfloat score)
 {
-  guint n = ml_object_meta_get_num_values (o);
+  gchar num[16];
+
+  g_snprintf (num, sizeof (num), " %.2f", score);
+  ml_osd_chip_add (chip, row, ML_OSD_TEXT_NAME, text);
+  ml_osd_chip_add (chip, row, ML_OSD_TEXT_DIM, num);
+}
+
+static void
+object_name (const MLObjectMeta *o, gchar name[ML_MAX_LABEL_SIZE],
+    guint8 color[3])
+{
+  if (o->label[0])
+    g_strlcpy (name, o->label, ML_MAX_LABEL_SIZE);
+  else
+    g_snprintf (name, ML_MAX_LABEL_SIZE, "%d", o->class_id);
+  ml_osd_color (name, color);
+}
+
+/* Between two things in the second line. */
+static void
+add_space (MLOsdChip *chip, guint n)
+{
+  if (n)
+    ml_osd_chip_add (chip, 1, ML_OSD_TEXT_DIM, "   ");
+}
+
+/* The values that the nodes before this one left on an object: a result of a
+ * model as "30A12345 0.97", the rest as "speed 3.5". */
+static void
+add_values (MLOsdChip *chip, const MLObjectMeta *o, guint64 upstream)
+{
+  guint n = ml_object_meta_get_num_values (o), shown = 0;
 
   for (guint i = 0; i < n; i++) {
     MLValue v, last;
+    gchar num[32];
 
     ml_object_meta_get_nth_value (o, i, &v);
     /* one per name: the one that a node would get */
@@ -223,98 +221,48 @@ append_values (GString *text, const MLObjectMeta *o, guint64 upstream)
                 ML_PORT_MASK (v.node))) || !ml_object_meta_get_value (o,
             v.name, upstream, &last) || last.node != v.node)
       continue;
-    if (v.type == ML_VALUE_NUMBER)
-      g_string_append_printf (text, " | %s: %g", g_quark_to_string (v.name),
-          v.number);
-    else if (v.score >= 0 && v.score < 1.0f)
-      g_string_append_printf (text, " | %s %.2f", v.text, v.score);
-    else
-      g_string_append_printf (text, " | %s: %s", g_quark_to_string (v.name),
-          v.text);
+    add_space (chip, shown++);
+    if (v.type != ML_VALUE_NUMBER && v.score >= 0 && v.score < 1.0f) {
+      add_scored (chip, 1, v.text, v.score);
+      continue;
+    }
+    g_snprintf (num, sizeof (num), "%g", v.number);
+    ml_osd_chip_add (chip, 1, ML_OSD_TEXT_DIM, g_quark_to_string (v.name));
+    ml_osd_chip_add (chip, 1, ML_OSD_TEXT_DIM, " ");
+    ml_osd_chip_add (chip, 1, ML_OSD_TEXT_VALUE,
+        v.type == ML_VALUE_NUMBER ? num : v.text);
   }
 }
 
-/* Label: filled box in the class colour above the object's top-left
- * corner (inside the box when there is no room above), black text. */
-static void
-draw_label (GstMLOsd *self, CGContextRef ctx, const MLObjectMeta *o,
-    const guint8 color[3], guint surf_w, const DrawOptions *opt)
+/* "car #3 0.91", and below it what else is known: the values of a flow, or
+ * the results of secondary classifiers ("minivan 0.72"). Not `all`: "car #3". */
+static MLOsdChip *
+object_chip (GstMLOsd *self, const MLObjectMeta *o, const gchar *name,
+    const guint8 color[3], const DrawOptions *opt, gboolean all)
 {
-  gchar text[4 * ML_MAX_LABEL_SIZE];
-  CFStringRef str;
-  CFAttributedStringRef astr;
-  CFMutableDictionaryRef attrs;
-  CTLineRef line;
-  CGFloat ascent, descent, leading, tw;
-  CGFloat pad = 2.0, x, y, h;
+  MLOsdChip *chip = ml_osd_chip_new (&self->look, color);
+  gchar num[32];
 
-  gchar name[ML_MAX_LABEL_SIZE];
-
-  if (o->label[0])
-    g_strlcpy (name, o->label, sizeof (name));
-  else
-    g_snprintf (name, sizeof (name), "%d", o->class_id);
-  if (o->object_id != ML_UNTRACKED_OBJECT_ID)    /* mltracker */
-    g_snprintf (text, sizeof (text), "%s #%" G_GUINT64_FORMAT " %.2f", name,
-        o->object_id, o->confidence);
-  else
-    g_snprintf (text, sizeof (text), "%s %.2f", name, o->confidence);
-  if (opt->values) {
-    GString *s = g_string_new (text);
-    append_values (s, o, opt->upstream);
-    g_strlcpy (text, s->str, sizeof (text));
-    g_string_free (s, TRUE);
+  ml_osd_chip_add (chip, 0, ML_OSD_TEXT_NAME, name);
+  if (o->object_id != ML_UNTRACKED_OBJECT_ID) { /* mltracker */
+    g_snprintf (num, sizeof (num), " #%" G_GUINT64_FORMAT, o->object_id);
+    ml_osd_chip_add (chip, 0, ML_OSD_TEXT_ID, num);
   }
-  /* secondary classifiers: "car #3 0.91 | minivan 0.72" (in a flow their
-   * results are values) */
+  if (!all)
+    return chip;
+  g_snprintf (num, sizeof (num), " %.2f", o->confidence);
+  ml_osd_chip_add (chip, 0, ML_OSD_TEXT_DIM, num);
+  if (opt->values)
+    add_values (chip, o, opt->upstream);
   for (guint i = 0; !opt->values &&
       i < ml_object_meta_get_num_classifications (o); i++) {
     const MLClassification *c = ml_object_meta_get_classification (o, i);
-    gsize len = strlen (text);
-    if (c->label[0])
-      g_snprintf (text + len, sizeof (text) - len, " | %s %.2f", c->label,
-          c->confidence);
-    else
-      g_snprintf (text + len, sizeof (text) - len, " | %d %.2f", c->class_id,
-          c->confidence);
+
+    g_snprintf (num, sizeof (num), "%d", c->class_id);
+    add_space (chip, i);
+    add_scored (chip, 1, c->label[0] ? c->label : num, c->confidence);
   }
-
-  str = CFStringCreateWithCString (kCFAllocatorDefault, text,
-      kCFStringEncodingUTF8);
-  if (!str) {                   /* not UTF-8, or cut inside a character */
-    gchar *valid = g_utf8_make_valid (text, -1);
-    str = CFStringCreateWithCString (kCFAllocatorDefault, valid,
-        kCFStringEncodingUTF8);
-    g_free (valid);
-  }
-  attrs = CFDictionaryCreateMutable (kCFAllocatorDefault, 2,
-      &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-  CFDictionarySetValue (attrs, kCTFontAttributeName, self->font);
-  CFDictionarySetValue (attrs, kCTForegroundColorFromContextAttributeName,
-      kCFBooleanTrue);
-  astr = CFAttributedStringCreate (kCFAllocatorDefault, str, attrs);
-  line = CTLineCreateWithAttributedString (astr);
-
-  tw = CTLineGetTypographicBounds (line, &ascent, &descent, &leading);
-  h = ascent + descent + 2 * pad;
-  x = MIN (o->rect.left, MAX (0.0, surf_w - tw - 2 * pad));
-  y = o->rect.top - h;
-  if (y < 0)
-    y = o->rect.top;            /* no room above: inside the box */
-
-  set_rgb (ctx, color, TRUE);
-  CGContextFillRect (ctx, CGRectMake (x, y, tw + 2 * pad, h));
-
-  /* Context is flipped (top-left origin); text must be flipped back. */
-  CGContextSetRGBFillColor (ctx, 0, 0, 0, 1);
-  CGContextSetTextMatrix (ctx, CGAffineTransformMakeScale (1.0, -1.0));
-  CGContextSetTextPosition (ctx, x + pad, y + pad + ascent);
-  CTLineDraw (line, ctx);
-
-  CFRelease (line);
-  CFRelease (astr);
-  CFRelease (attrs);
-  CFRelease (str);
+  return chip;
 }
 
 /* ---- per-source FPS ---------------------------------------------------- */
@@ -359,67 +307,57 @@ fps_tick (GstMLOsd *self, const MLFrameMeta *f, gint64 now)
   return st;
 }
 
-/* White text on a translucent dark box with its top-left at (x, y). */
-static void
-draw_text_box (GstMLOsd *self, CGContextRef ctx, const gchar *text,
-    CGFloat x, CGFloat y)
+/* Where the picture of a frame is on its surface. */
+static CGRect
+frame_area (const MLFrameMeta *f, size_t w, size_t h)
 {
-  CFStringRef str = CFStringCreateWithCString (kCFAllocatorDefault, text,
-      kCFStringEncodingUTF8);
-  CFMutableDictionaryRef attrs = CFDictionaryCreateMutable (kCFAllocatorDefault,
-      2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-  CFAttributedStringRef astr;
-  CTLineRef line;
-  CGFloat ascent, descent, leading, tw, pad = 3.0;
+  const MLRect *r = &f->surface_rect;
 
-  CFDictionarySetValue (attrs, kCTFontAttributeName, self->font);
-  CFDictionarySetValue (attrs, kCTForegroundColorFromContextAttributeName,
-      kCFBooleanTrue);
-  astr = CFAttributedStringCreate (kCFAllocatorDefault, str, attrs);
-  line = CTLineCreateWithAttributedString (astr);
-  tw = CTLineGetTypographicBounds (line, &ascent, &descent, &leading);
-
-  CGContextSetRGBFillColor (ctx, 0, 0, 0, 0.6);
-  CGContextFillRect (ctx, CGRectMake (x, y, tw + 2 * pad,
-          ascent + descent + 2 * pad));
-  CGContextSetRGBFillColor (ctx, 1, 1, 1, 1);
-  CGContextSetTextMatrix (ctx, CGAffineTransformMakeScale (1.0, -1.0));
-  CGContextSetTextPosition (ctx, x + pad, y + pad + ascent);
-  CTLineDraw (line, ctx);
-
-  CFRelease (line);
-  CFRelease (astr);
-  CFRelease (attrs);
-  CFRelease (str);
+  return r->width <= 0 || r->height <= 0 ? CGRectMake (0, 0, w, h) :
+      CGRectMake (r->left, r->top, r->width, r->height);
 }
 
+/* In the corner of the picture. */
 static void
 draw_frame_fps (GstMLOsd *self, CGContextRef ctx, const MLFrameMeta *f,
-    const MLOsdFps *st)
+    const MLOsdFps *st, CGRect area, GArray *taken)
 {
-  gchar text[64];
-  gboolean whole = f->surface_rect.width <= 0 || f->surface_rect.height <= 0;
-  CGFloat x = whole ? 0 : f->surface_rect.left;
-  CGFloat y = whole ? 0 : f->surface_rect.top;
+  static const guint8 grey[3] = { 168, 178, 191 };
+  MLOsdChip *chip = ml_osd_chip_new (&self->look, grey);
+  CGFloat margin = round (self->look.size * 0.5);
+  CGRect r;
+  gchar text[32];
 
+  g_snprintf (text, sizeof (text), "src %u  ", f->source_id);
+  ml_osd_chip_add (chip, 0, ML_OSD_TEXT_DIM, text);
   if (st->fps < 0)
-    g_snprintf (text, sizeof (text), "src %u  -- fps", f->source_id);
+    g_strlcpy (text, "--", sizeof (text));
   else
-    g_snprintf (text, sizeof (text), "src %u  %.1f fps", f->source_id,
-        st->fps);
-  draw_text_box (self, ctx, text, x + 4, y + 4);
+    g_snprintf (text, sizeof (text), "%.1f", st->fps);
+  ml_osd_chip_add (chip, 0, ML_OSD_TEXT_NAME, text);
+  ml_osd_chip_add (chip, 0, ML_OSD_TEXT_DIM, " fps");
+  r.origin = CGPointMake (round (area.origin.x) + margin,
+      round (area.origin.y) + margin);
+  r.size = ml_osd_chip_size (chip);
+  ml_osd_chip_draw (chip, ctx, r.origin);
+  g_array_append_val (taken, r);
+  ml_osd_chip_free (chip);
 }
 
 /* " in 3", if the frame has this number. */
 static void
-append_total (GString *text, const MLFrameMeta *f, GQuark name,
+add_total (MLOsdChip *chip, const MLFrameMeta *f, GQuark name,
     guint64 upstream, const gchar *what)
 {
   MLValue v;
+  gchar num[32];
 
-  if (name && ml_frame_meta_get_value (f, name, upstream, &v) &&
-      v.type == ML_VALUE_NUMBER)
-    g_string_append_printf (text, "%s%g", what, v.number);
+  if (!name || !ml_frame_meta_get_value (f, name, upstream, &v) ||
+      v.type != ML_VALUE_NUMBER)
+    return;
+  g_snprintf (num, sizeof (num), "%.10g", v.number);
+  ml_osd_chip_add (chip, 0, ML_OSD_TEXT_DIM, what);
+  ml_osd_chip_add (chip, 0, ML_OSD_TEXT_NAME, num);
 }
 
 static void
@@ -428,54 +366,43 @@ draw_shape (GstMLOsd *self, CGContextRef ctx, const MLFrameMeta *f,
 {
   guint n;
   const MLFlowPoint *p = ml_flow_places_get (s->at, f->source_id, &n);
-  MLFlowPoint a, b;
-  CGFloat width = MAX (opt->border, 1.0) * 1.5, top;
-  GString *text;
+  CGPoint *points;
 
   if (!p)
     return;
-  a = b = ml_flow_point_to_frame (f, p[0]);
-  top = a.y;
-  CGContextBeginPath (ctx);
-  CGContextMoveToPoint (ctx, a.x, a.y);
-  for (guint i = 1; i < n; i++) {
-    b = ml_flow_point_to_frame (f, p[i]);
-    CGContextAddLineToPoint (ctx, b.x, b.y);
+  points = g_new (CGPoint, n);
+  for (guint i = 0; i < n; i++) {
+    MLFlowPoint a = ml_flow_point_to_frame (f, p[i]);
+    points[i] = CGPointMake (a.x, a.y);
   }
-  CGContextSetLineWidth (ctx, width);
-  if (s->line) {
-    /* an arrow in the middle, from left to right as seen from the first
-     * point: "in" */
-    CGFloat dx = b.x - a.x, dy = b.y - a.y, len = hypot (dx, dy);
-    CGFloat mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, l = 8 * width;
+  ml_osd_draw_shape (ctx, points, n, s->line, opt->border, self->look.size);
+  g_free (points);
+}
 
-    CGContextSetRGBStrokeColor (ctx, 1.0, 0.8, 0.0, 1.0);
-    if (len >= 1.0) {
-      dx /= len;
-      dy /= len;
-      CGContextMoveToPoint (ctx, mx, my);
-      CGContextAddLineToPoint (ctx, mx - dy * l, my + dx * l);
-      CGContextMoveToPoint (ctx, mx - dy * l * 0.6 - dx * l * 0.3,
-          my + dx * l * 0.6 - dy * l * 0.3);
-      CGContextAddLineToPoint (ctx, mx - dy * l, my + dx * l);
-      CGContextAddLineToPoint (ctx, mx - dy * l * 0.6 + dx * l * 0.3,
-          my + dx * l * 0.6 + dy * l * 0.3);
-    }
-    CGContextStrokePath (ctx);
-  } else {
-    CGContextClosePath (ctx);
-    CGContextSetRGBStrokeColor (ctx, 0.0, 0.8, 1.0, 1.0);
-    CGContextSetRGBFillColor (ctx, 0.0, 0.8, 1.0, 0.15);
-    CGContextDrawPath (ctx, kCGPathFillStroke);
-  }
-  if (!opt->text)
+/* At its first point: "Gate  in 3  out 2". */
+static void
+draw_shape_label (GstMLOsd *self, CGContextRef ctx, const MLFrameMeta *f,
+    const MLOsdShape *s, const DrawOptions *opt, CGRect area, GArray *taken)
+{
+  guint n;
+  const MLFlowPoint *p = ml_flow_places_get (s->at, f->source_id, &n);
+  MLOsdChip *chip;
+  MLFlowPoint a;
+  CGPoint at;
+
+  if (!p)
     return;
-  text = g_string_new (s->name);
-  append_total (text, f, s->in, opt->upstream, s->line ? "  in " : ": ");
-  append_total (text, f, s->out, opt->upstream, "  out ");
-  if (text->len)
-    draw_text_box (self, ctx, text->str, a.x + width, top + width);
-  g_string_free (text, TRUE);
+  a = ml_flow_point_to_frame (f, p[0]);
+  chip = ml_osd_chip_new (&self->look, ml_osd_shape_color);
+  if (s->name[0])
+    ml_osd_chip_add (chip, 0, ML_OSD_TEXT_NAME, s->name);
+  add_total (chip, f, s->in, opt->upstream, s->line ? "  in " : "  ");
+  add_total (chip, f, s->out, opt->upstream, "  out ");
+  if (!ml_osd_chip_is_empty (chip) && ml_osd_place (ml_osd_chip_size (chip),
+          CGRectMake (a.x, a.y, 0, 0), area, round (self->look.size * 0.4),
+          taken, &at))
+    ml_osd_chip_draw (chip, ctx, at);
+  ml_osd_chip_free (chip);
 }
 
 static gboolean
@@ -484,30 +411,90 @@ frame_came_in (const MLFrameMeta *f, const DrawOptions *opt)
   return !opt->in_marks || ml_frame_meta_has_mark (f, opt->in_marks);
 }
 
-static void
-draw_frame_objects (GstMLOsd *self, CGContextRef ctx, const MLFrameMeta *f,
-    const DrawOptions *opt, guint surf_w)
+/* Who gets a place for its label first: the oldest one, then the largest. It
+ * is the same one in the next frame, so labels stay where they are. */
+static gint
+compare_objects (gconstpointer a, gconstpointer b)
 {
-  gdouble border = opt->border;
+  const MLObjectMeta *x = *(const MLObjectMeta *const *) a;
+  const MLObjectMeta *y = *(const MLObjectMeta *const *) b;
+  gfloat size_x = x->rect.width * x->rect.height;
+  gfloat size_y = y->rect.width * y->rect.height;
 
-  for (guint k = 0; k < ml_frame_meta_get_num_objects (f); k++) {
-    const MLObjectMeta *o = ml_frame_meta_get_object (f, k);
+  if (x->object_id != y->object_id)     /* untracked: the highest id */
+    return x->object_id < y->object_id ? -1 : 1;
+  return size_x > size_y ? -1 : size_x < size_y;
+}
+
+/* All of it, or the name only, or nothing where it is too crowded: labels on
+ * top of each other cannot be read. */
+static void
+draw_label (GstMLOsd *self, CGContextRef ctx, const MLObjectMeta *o,
+    const DrawOptions *opt, CGRect area, GArray *taken)
+{
+  gchar name[ML_MAX_LABEL_SIZE];
+  guint8 color[3];
+  CGRect box = CGRectMake (o->rect.left, o->rect.top, o->rect.width,
+      o->rect.height);
+  gboolean done = FALSE;
+
+  object_name (o, name, color);
+  for (guint k = 0; k < 2 && !done; k++) {
+    MLOsdChip *chip = object_chip (self, o, name, color, opt, k == 0);
+    CGPoint at;
+
+    done = ml_osd_place (ml_osd_chip_size (chip), box, area,
+        MAX (2, round (self->look.size * 0.15)), taken, &at);
+    if (done)
+      ml_osd_chip_draw (chip, ctx, at);
+    ml_osd_chip_free (chip);
+  }
+}
+
+/* Every label above every line. */
+static void
+draw_frame (GstMLOsd *self, CGContextRef ctx, const MLFrameMeta *f,
+    const DrawOptions *opt, const MLOsdFps *fps, CGRect area)
+{
+  guint n_shapes = opt->shapes ? opt->shapes->len : 0;
+  GArray *taken;                /* by labels */
+  GPtrArray *shown = g_ptr_array_new ();
+
+  if (!frame_came_in (f, opt)) {
+    n_shapes = 0;
+  } else {
+    for (guint k = 0; k < ml_frame_meta_get_num_objects (f); k++) {
+      MLObjectMeta *o = ml_frame_meta_get_object (f, k);
+
+      if (!opt->in_marks || ml_object_meta_has_mark (o, opt->in_marks))
+        g_ptr_array_add (shown, o);
+    }
+    g_ptr_array_sort (shown, compare_objects);
+  }
+
+  for (guint k = 0; k < n_shapes; k++)
+    draw_shape (self, ctx, f, g_ptr_array_index (opt->shapes, k), opt);
+  for (guint k = 0; opt->bbox && opt->border > 0 && k < shown->len; k++) {
+    const MLObjectMeta *o = g_ptr_array_index (shown, k);
+    gchar name[ML_MAX_LABEL_SIZE];
     guint8 color[3];
 
-    if (opt->in_marks && !ml_object_meta_has_mark (o, opt->in_marks))
-      continue;
-    ml_osd_class_color (o->class_id, color);
-    if (opt->bbox && border > 0) {
-      set_rgb (ctx, color, FALSE);
-      CGContextSetLineWidth (ctx, border);
-      /* stroke inside the box so it stays within the object */
-      CGContextStrokeRect (ctx, CGRectInset (CGRectMake (o->rect.left,
-                  o->rect.top, o->rect.width, o->rect.height), border / 2,
-              border / 2));
-    }
-    if (opt->text)
-      draw_label (self, ctx, o, color, surf_w, opt);
+    object_name (o, name, color);
+    ml_osd_draw_box (ctx, CGRectMake (o->rect.left, o->rect.top,
+            o->rect.width, o->rect.height), color, opt->border,
+        self->look.size);
   }
+
+  taken = g_array_new (FALSE, FALSE, sizeof (CGRect));
+  if (fps)
+    draw_frame_fps (self, ctx, f, fps, area, taken);
+  for (guint k = 0; opt->text && k < n_shapes; k++)
+    draw_shape_label (self, ctx, f, g_ptr_array_index (opt->shapes, k), opt,
+        area, taken);
+  for (guint k = 0; opt->text && k < shown->len; k++)
+    draw_label (self, ctx, g_ptr_array_index (shown, k), opt, area, taken);
+  g_array_unref (taken);
+  g_ptr_array_unref (shown);
 }
 
 static GstFlowReturn
@@ -522,15 +509,6 @@ draw_batch (GstMLOsd *self, GstBuffer *buf, MLBatchMeta *batch,
   for (guint i = 0; i < ml_batch_meta_get_num_frames (batch) &&
       i < ML_MAX_BATCH_SIZE; i++)
     frame_fps[i] = fps_tick (self, ml_batch_meta_get_frame (batch, i), now);
-
-  if ((opt->text || opt->fps) && (!self->font ||
-          self->font_size != opt->size)) {
-    if (self->font)
-      CFRelease (self->font);
-    self->font = CTFontCreateWithName (CFSTR ("Helvetica-Bold"), opt->size,
-        NULL);
-    self->font_size = opt->size;
-  }
 
   /* One context per surface; draw every frame that lives on it. */
   n_mem = gst_buffer_n_memory (buf);
@@ -580,15 +558,15 @@ draw_batch (GstMLOsd *self, GstBuffer *buf, MLBatchMeta *batch,
 
     for (guint i = 0; i < ml_batch_meta_get_num_frames (batch); i++) {
       const MLFrameMeta *f = ml_batch_meta_get_frame (batch, i);
+      CGRect area;
+
       if (f->batch_id != surface)
         continue;
-      if (frame_came_in (f, opt)) {
-        for (guint k = 0; opt->shapes && k < opt->shapes->len; k++)
-          draw_shape (self, ctx, f, g_ptr_array_index (opt->shapes, k), opt);
-        draw_frame_objects (self, ctx, f, opt, (guint) w);
-      }
-      if (opt->fps && i < ML_MAX_BATCH_SIZE)
-        draw_frame_fps (self, ctx, f, frame_fps[i]);
+      area = frame_area (f, w, h);
+      ml_osd_look_set_size (&self->look, opt->size > 0 ? opt->size :
+          ml_osd_text_size (h, area.size.height));
+      draw_frame (self, ctx, f, opt, opt->fps && i < ML_MAX_BATCH_SIZE ?
+          frame_fps[i] : NULL, area);
     }
 
     CGContextFlush (ctx);
@@ -703,6 +681,8 @@ gst_ml_osd_set_property (GObject *object, guint prop_id, const GValue *value,
       break;
     case PROP_TEXT_SIZE:
       self->text_size = g_value_get_double (value);
+      if (self->text_size > 0)
+        self->text_size = MAX (self->text_size, 4.0);
       break;
     case PROP_DISPLAY_FPS:
       self->display_fps = g_value_get_boolean (value);
@@ -768,8 +748,7 @@ gst_ml_osd_finalize (GObject *object)
 {
   GstMLOsd *self = GST_ML_OSD (object);
 
-  if (self->font)
-    CFRelease (self->font);
+  ml_osd_look_clear (&self->look);
   g_hash_table_destroy (self->fps_stats);
   g_free (self->shapes_json);
   g_clear_pointer (&self->shapes, g_ptr_array_unref);
@@ -802,10 +781,11 @@ gst_ml_osd_class_init (GstMLOsdClass *klass)
           "Draw labels (class + confidence)", DEFAULT_DISPLAY_TEXT, flags));
   g_object_class_install_property (gobject_class, PROP_BORDER_WIDTH,
       g_param_spec_double ("border-width", "Border width",
-          "Box line width in pixels", 0.0, 32.0, DEFAULT_BORDER_WIDTH, flags));
+          "Line width in pixels; finer on small objects (0: no boxes)", 0.0, 32.0, DEFAULT_BORDER_WIDTH, flags));
   g_object_class_install_property (gobject_class, PROP_TEXT_SIZE,
-      g_param_spec_double ("text-size", "Text size", "Label font size",
-          4.0, 128.0, DEFAULT_TEXT_SIZE, flags));
+      g_param_spec_double ("text-size", "Text size",
+          "Label font size in pixels (0: to fit the picture, else at least 4)",
+          0.0, 128.0, DEFAULT_TEXT_SIZE, flags));
   g_object_class_install_property (gobject_class, PROP_DISPLAY_FPS,
       g_param_spec_boolean ("display-fps", "Display FPS",
           "Per-source frame rate in the top-left corner of each frame/tile",

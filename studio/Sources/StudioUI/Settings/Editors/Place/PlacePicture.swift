@@ -113,8 +113,8 @@ private struct ShapeView: View {
     }
     ZStack {
       if shape.kind != .line { path.fill(Look.shape.opacity(0.22)) }
-      path.stroke(.white.opacity(0.8), style: StrokeStyle(lineWidth: 5, lineJoin: .round))
-      path.stroke(Look.shape, style: StrokeStyle(lineWidth: 2.5, lineJoin: .round))
+      path.stroke(.white.opacity(0.8), style: StrokeStyle(lineWidth: 3.5, lineJoin: .round))
+      path.stroke(Look.shape, style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
       if shape.kind == .line, points.count == 2 { WayIn(a: points[0], b: points[1]) }
       ForEach(Array(shape.middles.map(place).enumerated()), id: \.offset) { _, p in
         Circle().fill(.white).overlay { Circle().strokeBorder(Look.shape, lineWidth: 1.5) }

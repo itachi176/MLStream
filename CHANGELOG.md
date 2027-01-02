@@ -13,8 +13,18 @@ before 1.0 the API and ABI may change between minor versions.
 
 ### Changed
 
+- Boxes and labels on the video look different: fine outlines with strong corners,
+  dark labels that do not lie on each other, values in a second line, and one colour per
+  class name instead of per class id. Test results in MLStream Studio look the same
+- `mlosd`: `text-size` is 0 by default, which fits the text to the picture (it was 12)
 - MLStream Studio: a flow that is saved under another name is called like its file, and
   `Documents/MLStream` is offered as the place to save
+
+### Fixed
+
+- A wide `Line width` covered small objects completely; in the small pictures of a test
+  in MLStream Studio every box was too thick
+- MLStream Studio: "Waiting for the first image" was written on the first image
 
 ## [0.3.0] - 2027-01-02
 

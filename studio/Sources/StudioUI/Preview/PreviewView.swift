@@ -48,7 +48,9 @@ private struct PreviewStage: View {
             Text("A model that is new on this Mac can take a minute.")
               .font(.system(size: 13)).foregroundStyle(Look.ink2)
           }
-        } else if play.state == .running, !play.stats.images.contains(where: { $0 > 0 }) {
+        } else if play.state == .running, !play.screen.hasPicture,
+          !play.stats.images.contains(where: { $0 > 0 })
+        {
           Text("Waiting for the first image").font(.system(size: 13)).foregroundStyle(Look.ink2)
         }
       }

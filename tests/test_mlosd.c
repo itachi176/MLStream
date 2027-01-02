@@ -15,13 +15,13 @@ typedef struct {
   guint8 r, g, b;
 } RGB;
 
-/* mlosd palette entries for the classes used here */
-static const RGB class0 = { 255, 56, 56 };
-static const RGB class2 = { 255, 112, 31 };
+/* of "person" and "car" */
+static const RGB class0 = { 77, 181, 255 };
+static const RGB class2 = { 52, 224, 161 };
 static const RGB black = { 0, 0, 0 };
 
-static const MLRect box_a = { 100, 100, 120, 80 };     /* class 2, "car" */
-static const MLRect box_b = { 20, 20, 40, 40 };        /* class 0, "person" */
+static MLRect box_a = { 100, 100, 120, 80 };     /* class 2, "car" */
+static MLRect box_b = { 20, 20, 40, 40 };        /* class 0, "person" */
 static const gchar *label_a = "car";
 
 static GstPadProbeReturn
@@ -193,17 +193,16 @@ render_flow (const gchar *osd_props, const gchar *mux_size,
   return last;
 }
 
-/* How far right the label of box A goes. */
+/* How far right the label of box A goes: light text on a dark plate. */
 static guint
 label_end (GstSample *s)
 {
   guint end = 0;
 
-  for (guint x = 0; x < W; x++) {
-    RGB p = px (s, x, (guint) box_a.top - 2);
-    if (p.r > 200 && ABS ((gint) p.g - class2.g) < 12)
-      end = x;
-  }
+  for (guint x = 0; x < W; x++)
+    for (guint y = (guint) box_a.top - 30; y < (guint) box_a.top - 2; y++)
+      if (px (s, x, y).r > 120)
+        end = x;
   return end;
 }
 
@@ -241,21 +240,20 @@ test_marks_and_values (void)
     "{'*':[[0.25,0.75],[0.75,0.75]]}},{'type':'zone','name':'','at':" \
     "{'*':[[0.5,0.1],[0.9,0.1],[0.9,0.5],[0.5,0.5]]}}]\" display-bbox=false"
 
-static const RGB line_color = { 255, 204, 0 };
-static const RGB zone_edge = { 0, 204, 255 };
+static const RGB shape_color = { 143, 117, 255 };
 
 /* (x, y): where 0..1 of the source's picture is on the surface */
 static void
 check_shapes (GstSample *s, gdouble left, gdouble top, gdouble w, gdouble h)
 {
 #define AT(px, py) (guint) (left + (px) * w), (guint) (top + (py) * h)
-  RGB fill = { 0, 31, 38 };
+  RGB fill = { 20, 16, 36 };
 
-  expect (s, AT (0.7, 0.75), line_color, "line");
+  expect (s, AT (0.7, 0.75), shape_color, "line");
   expect (s, AT (0.2, 0.75), black, "left of the line");
-  expect (s, AT (0.5, 0.75 + 12.0 / h), line_color, "arrow: down is in");
-  expect (s, AT (0.5, 0.75 - 12.0 / h), black, "no arrow on the other side");
-  expect (s, AT (0.9, 0.3), zone_edge, "zone, right edge");
+  expect (s, AT (0.5, 0.75 + 6.0 / h), shape_color, "arrow: down is in");
+  expect (s, AT (0.5, 0.75 - 6.0 / h), black, "no arrow on the other side");
+  expect (s, AT (0.9, 0.3), shape_color, "zone, right edge");
   expect (s, AT (0.7, 0.4), fill, "in the zone");
   expect (s, AT (0.95, 0.3), black, "out of the zone");
 }
@@ -267,9 +265,9 @@ gate_text_end (GstSample *s)
   guint end = 0;
 
   for (guint x = 80; x < W; x++)
-    for (guint y = 184; y < 198; y++) {
+    for (guint y = 158; y < 175; y++) {
       RGB p = px (s, x, y);
-      if (p.r > 200 && p.g > 200 && p.b > 200)
+      if (p.r > 140 && p.g > 140 && p.b > 140)
         end = x;
     }
   return end;
@@ -310,12 +308,13 @@ test_shapes (void)
           "{'*':[[0,0]]}}]\"", "width=320 height=240", NULL));
 }
 
-/* Label: some pixel in the strip just above the box has the class colour. */
+/* Label: some pixel in the strip just above the box has the class colour: the
+ * stripe at its left. */
 static gboolean
 label_drawn (GstSample *s, const MLRect *r, RGB c)
 {
-  guint y = (guint) r->top - 3;
-  for (guint x = (guint) r->left + 1; x < (guint) (r->left + 30); x++) {
+  guint y = (guint) r->top - 5;
+  for (guint x = (guint) r->left; x < (guint) (r->left + 3); x++) {
     RGB p = px (s, x, y);
     if (ABS ((gint) p.r - c.r) < 12 && ABS ((gint) p.g - c.g) < 12 &&
         ABS ((gint) p.b - c.b) < 12)
@@ -335,6 +334,9 @@ test_boxes_and_labels (void)
   expect (s, (guint) box_a.left, cy, class2, "left edge");
   expect (s, (guint) (box_a.left + box_a.width) - 1, cy, class2, "right edge");
   expect (s, cx, (guint) (box_a.top + box_a.height) - 1, class2, "bottom");
+  /* fine in the middle, strong at the corners */
+  expect (s, (guint) box_a.left + 2, cy, black, "beside the fine edge");
+  expect (s, (guint) box_a.left + 2, (guint) box_a.top + 8, class2, "corner");
   /* inside and outside untouched */
   expect (s, cx, cy, black, "inside box");
   expect (s, cx, (guint) (box_a.top + box_a.height) + 3, black, "below box");
@@ -346,6 +348,45 @@ test_boxes_and_labels (void)
   expect (s, (guint) box_b.left, (guint) (box_b.top + box_b.height / 2),
       class0, "class 0 edge");
   gst_sample_unref (s);
+}
+
+/* A wide line does not cover a small object, nor a label another one. */
+static void
+test_small_and_crowded (void)
+{
+  const MLRect a = box_a, b = box_b;
+  GstSample *s;
+  guint n = 0;
+
+  box_b = (MLRect) { 20, 40, 42, 42 };
+  s = render ("border-width=32", TRUE);
+  expect (s, 20, 61, class0, "edge");
+  expect (s, 20 + 5, 61, black, "inside a small box");
+  expect (s, 41, 61, black, "its middle");
+  gst_sample_unref (s);
+
+  /* both at one place: the second label goes below */
+  box_a = (MLRect) { 100, 100, 60, 40 };
+  box_b = (MLRect) { 100, 100, 58, 40 };
+  s = render ("", TRUE);
+  g_assert_true (label_drawn (s, &box_a, class2));
+  for (guint y = 142; y < 165; y++) {
+    RGB p = px (s, 100, y);
+    n += ABS ((gint) p.r - class0.r) < 12 && ABS ((gint) p.b - class0.b) < 12;
+  }
+  g_assert_cmpuint (n, >, 8);
+  gst_sample_unref (s);
+
+  /* at the edge of the picture it stays inside */
+  box_a = (MLRect) { 280, 0, 40, 30 };
+  box_b = b;
+  s = render ("", TRUE);
+  n = 0;
+  for (guint x = 240; x < W; x++)
+    n += px (s, x, 40).r > 120;
+  g_assert_cmpuint (n, >, 5);
+  gst_sample_unref (s);
+  box_a = a;
 }
 
 static void
@@ -417,7 +458,7 @@ test_shared_surface (void)
   g_free (desc);
 }
 
-/* Count near-white pixels in the top-left corner (the FPS text). */
+/* Count light pixels in the top-left corner (the FPS text). */
 static guint
 white_in_corner (GstSample *s)
 {
@@ -425,7 +466,7 @@ white_in_corner (GstSample *s)
   for (guint y = 4; y < 24; y++)
     for (guint x = 4; x < 90; x++) {
       RGB p = px (s, x, y);
-      if (p.r > 200 && p.g > 200 && p.b > 200)
+      if (p.r > 140 && p.g > 140 && p.b > 140)
         n++;
     }
   return n;
@@ -453,7 +494,7 @@ test_invalid_label (void)
 
   label_a = "caf\xc3";
   s = render ("", TRUE);
-  g_assert_true (label_drawn (s, &box_a, class2));
+  g_assert_cmpuint (label_end (s), >, (guint) box_a.left + 30);
   gst_sample_unref (s);
   label_a = "car";
 }
@@ -465,6 +506,7 @@ main (int argc, char **argv)
   g_test_init (&argc, &argv, NULL);
 
   g_test_add_func ("/osd/boxes-and-labels", test_boxes_and_labels);
+  g_test_add_func ("/osd/small-and-crowded", test_small_and_crowded);
   g_test_add_func ("/osd/text-off", test_text_off);
   g_test_add_func ("/osd/bbox-off", test_bbox_off);
   g_test_add_func ("/osd/no-objects-untouched", test_no_objects_untouched);

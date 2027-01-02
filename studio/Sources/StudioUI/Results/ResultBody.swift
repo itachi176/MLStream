@@ -106,18 +106,18 @@ struct ResultBody: View {
     return ResultPicture.Scene(
       picture: picture?.image, size: test.size, rows: rows, chosen: test.chosen,
       ways: ways.isEmpty
-        ? [] : rows.map { ways.points(of: $0, upTo: test.current) }.filter { !$0.isEmpty },
+        ? [] : rows.map { ways.points(of: $0, upTo: test.current) },
       marks: marks, words: words(rows))
   }
 
-  /// Its name, and what this node has found out about it.
+  /// What this node has found out about each.
   private func words(_ rows: [Row]) -> [String] {
     let new =
       side == .input
       ? []
       : test.table(of: node.id, .output).columns.filter(\.isNew).map(\.key).filter { $0 != "id" }
     return rows.map { row in
-      ([row.title] + new.compactMap { row.json[$0]?.stringValue }).joined(separator: " ")
+      new.compactMap { row.json[$0]?.stringValue }.joined(separator: "  ")
     }
   }
 

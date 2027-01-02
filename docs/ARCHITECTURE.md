@@ -359,9 +359,13 @@ from.
   holds the surface too (`gst_memory_is_writable()`: a `tee`, or mltiler
   keeping a last frame), so that the other branch stays clean.
 - CoreGraphics bitmap context over the locked IOSurface (no copy; the CPU
-  only writes the pixels it draws) + CoreText labels (`"<label> <conf>"`,
-  black on a box in the class colour, above the object or inside if there
-  is no room). One colour per class id (20-colour palette).
+  only writes the pixels it draws) + CoreText labels. How it looks is in
+  `mlosdlook.c`: a fine outline with strong corners, at most 1/14 of the
+  object wide; labels are light text on a dark plate with a stripe in the
+  colour of the object, values in a second line. Labels take places in a fixed
+  order (oldest id first) and never overlap: full, then name only, then none.
+  One colour per class name (a hash, 16 colours); the app draws its test
+  results with the same rule (`studio/.../BoxLook.swift`).
 - Properties: `display-bbox`, `display-text`, `border-width`, `text-size`,
   `display-fps` (all changeable while playing).
 - `display-fps`: per-source rate of new frames reaching mlosd (first estimate
