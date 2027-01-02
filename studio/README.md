@@ -127,7 +127,7 @@ there. When you open a file that has a password in it, the app says so, and `Mov
 to Keychain` takes it out. Somebody who gets the file from you enters their own.
 
 On the command line the same file takes the password from `MLSTREAM_PASSWORD`
-(see `../README.md`).
+(see `../docs/REFERENCE.md`).
 
 ## Parts
 

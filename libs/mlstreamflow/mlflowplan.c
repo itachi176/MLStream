@@ -584,7 +584,7 @@ use_config (Plan *p, Node *x, const gchar *key, const gchar *ini)
       gchar *name = g_path_get_basename (full), *run = how_to_get (p, ini);
 
       BAD (x, key, "model-missing", "%s is not there. To get it: %s", name,
-          run ? run : "see \"Exporting models\" in the README");
+          run ? run : "see \"Exporting models\" in docs/REFERENCE.md");
       FIX ("guide", NULL, "about", "models", run ? "run" : NULL, run);
       g_free (run);
       g_free (name);

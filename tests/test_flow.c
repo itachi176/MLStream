@@ -2041,7 +2041,7 @@ test_model_run (void)
   gulong hook;
 
   if (!models) {
-    g_test_skip ("needs models/ (README: Exporting models)");
+    g_test_skip ("needs models/ (docs/REFERENCE.md: Exporting models)");
     return;
   }
   g_setenv ("MLSTREAM_CONFIG_DIR", models, TRUE);
@@ -2273,7 +2273,7 @@ test_model_kind (void)
   };
 
   if (!models) {
-    g_test_skip ("needs models/ (README: Exporting models)");
+    g_test_skip ("needs models/ (docs/REFERENCE.md: Exporting models)");
     return;
   }
   g_setenv ("MLSTREAM_CONFIG_DIR", models, TRUE);
