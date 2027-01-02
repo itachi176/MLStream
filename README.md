@@ -153,6 +153,7 @@ More in [Troubleshooting](docs/REFERENCE.md#troubleshooting).
 - [studio/README.md](studio/README.md): the app, its keys and its parts
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the engine works
 - [CHANGELOG.md](CHANGELOG.md): what is new
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to build, test and send a change
 
 ## License
 

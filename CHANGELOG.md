@@ -5,6 +5,16 @@ before 1.0 the API and ABI may change between minor versions.
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-02
+
+There was no release 0.2: what it was meant to have is in this one. In short:
+
+- **MLStream Studio**, a Mac app to build, test and run flows with the mouse
+- **Flows**: nodes wired together in a JSON file, which count, save and send
+- **Tracking**, models on the objects of other models, reading text, number plates
+- Cameras that go offline, have a wrong clock or are behind a firewall work
+- Build programs that use the C libraries again: their ABI may change before 1.0
+
 ### Added
 
 - MLStream Studio (`studio/`), a Mac app to build flows with the mouse: drag and
@@ -224,6 +234,17 @@ before 1.0 the API and ABI may change between minor versions.
 - `mlstream-dump`: valid JSON for labels with quotes, backslashes or control
   characters
 
+### Known limitations
+
+- MLStream Studio needs macOS 26 and has to be built on your own Mac (see the
+  README): it is not signed for download
+- Cameras were tested with a server that plays one, not with a real camera yet
+- Number plates were tested on plates drawn into road scenes, not on real ones at
+  night or from the side
+- Without a flow nothing is dropped when the models cannot keep up with live
+  cameras: the delay grows. Flows drop the oldest pictures
+- At most 16 frames per batch; Apple Silicon only
+
 ## [0.1.0] - 2026-11-30
 
 First public version.
@@ -280,4 +301,6 @@ First public version.
 - `rtspsrc` (GStreamer) leaks 80 bytes per RTSP connection, so each
   reconnect costs a little memory
 
+[Unreleased]: https://github.com/itachi176/MLStream/compare/v0.3.0...main
+[0.3.0]: https://github.com/itachi176/MLStream/releases/tag/v0.3.0
 [0.1.0]: https://github.com/itachi176/MLStream/releases/tag/v0.1.0

@@ -53,7 +53,7 @@ extension WindowTests {
       try await stage.type("show")
       try await stage.click(stage.row(0))
       #expect(document.flow.inOrder == ["source", "detect", "track", "line", "count", "show"])
-      #expect(document.report.issues.map(\.code) == ["empty"], "only the video is missing")
+      #expect(codes(document) == ["empty"], "only the video is missing")
       try stage.picture("built")
 
       let last = document.flow

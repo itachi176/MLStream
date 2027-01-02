@@ -2,6 +2,7 @@ MLStream binary package (macOS, Apple Silicon)
 ==============================================
 
 Requirements
+  macOS 26 or later. On an older one build it yourself, from the source.
   brew install gstreamer            # runtime
   brew install pygobject3 uv        # optional: Python bindings, model export
 
@@ -18,7 +19,8 @@ Contents
   lib/                     libmlstreammeta, -memory, -infer, -flow, pkg-config
   include/mlstream/        C headers
   share/gstreamer-1.0/     GStreamer plugin (mlurisrcbin, mldec, mlstreammux, mlinfer, ...)
-  bin/                     mlstream-app, mlstream-flow, mlstream-dump, rtsp-test-server
+  bin/                     mlstream-app, mlstream-flow, mlstream-host, mlstream-dump,
+                           rtsp-test-server
   lib/mlstream/python/     Python package "mlstream"
   share/mlstream/          configs, scripts that get models, examples
 

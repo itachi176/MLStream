@@ -23,6 +23,9 @@ STAGE_PREFIX=/mlstream-stage            # placeholder prefix, rewritten below
 DESTDIR="$DIST/destdir"
 PKG="$DIST/$NAME"
 
+PYVERSION=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$ROOT/bindings/python/mlstream/__init__.py")
+[[ "$PYVERSION" == "$VERSION" ]] || {
+  echo "version $VERSION in meson.build, $PYVERSION in bindings/python/mlstream/__init__.py" >&2; exit 1; }
 [[ $(uname -m) == arm64 ]] || { echo "build on Apple Silicon" >&2; exit 1; }
 rm -rf "$DESTDIR" "$PKG" "$DIST/$NAME.tar.gz"
 mkdir -p "$DIST"

@@ -33,7 +33,7 @@ extension WindowTests {
         document.flow.inOrder.map { document.flow[$0]!.type } == [
           "source", "detect", "track", "line", "show",
         ])
-      #expect(document.report.issues.map(\.code) == ["empty"])
+      #expect(codes(document) == ["empty"])
       try await stage.rest(300)
       try stage.picture("repaired")
     }

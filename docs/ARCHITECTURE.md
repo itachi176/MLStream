@@ -68,8 +68,9 @@ src_7 → mldec ─┘
 | A | `mlstream-app -c config.ini` (sources, sinks: display/file/RTSP) | done |
 | 9 | `mltracker` (ByteTrack, SORT, IOU; fills `interval` frames) | done |
 | CI | build and tests for every pull request (`.github/workflows/ci.yml`) | done |
-| v0.2 | `mlanalytics` (line crossing, ROI, overcrowding), message output (JSON/HTTP/MQTT), AV1 decode | next |
-| v0.3 | demux, more parsers, runtime source add/remove, Swift API | |
+| F | flows: `libmlstreamflow`, `mlstream-flow`, `mlstream-host`; zones, lines, counting, CSV/JSON lines, HTTP | done |
+| S | MLStream Studio, the Mac app (`studio/`) | done |
+| later | MQTT, AV1 decode, demux, more parsers, runtime source add/remove, Swift API | |
 
 ## mldec notes
 
