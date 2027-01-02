@@ -1,9 +1,10 @@
 #ifndef __GST_ML_OSD_H__
 #define __GST_ML_OSD_H__
 
-#include <CoreText/CoreText.h>
 #include <gst/base/gstbasetransform.h>
 #include <gst/video/video.h>
+
+#include "mlosdlook.h"
 
 G_BEGIN_DECLS
 
@@ -29,8 +30,7 @@ struct _GstMLOsd {
 
   /* drawing resources (streaming thread) */
   CGColorSpaceRef colorspace;
-  CTFontRef font;
-  gdouble font_size;            /* size `font` was created with */
+  MLOsdLook look;
   GHashTable *fps_stats;        /* source_id -> MLOsdFps */
 };
 

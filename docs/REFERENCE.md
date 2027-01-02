@@ -590,7 +590,8 @@ Main properties (`gst-inspect-1.0 <element>` lists all of them):
 | | `width`, `height` | 1920x1080 | output size |
 | | `show-source` | -1 | show only this source, full frame |
 | `mlosd` | `display-bbox`, `display-text`, `display-fps` | true, true, false | what to draw |
-| | `border-width`, `text-size` | 2, 12 | |
+| | `border-width` | 2 | of a line in pixels; finer on small objects |
+| | `text-size` | 0 | in pixels, 0 = to fit the picture |
 | | `shapes` | | lines and zones to draw, as JSON (`gst-inspect-1.0 mlosd`) |
 
 Sources keep their tile: source `k` is always tile `k`. A source slower than
@@ -606,7 +607,8 @@ change their order, and there is nothing to configure.
 
 `mltracker` goes right after `mlinfer`. Tracked objects get
 `object_id` (counting from 1 per source), a smoothed `rect` (the detector's
-box stays in `detector_rect`), and `mlosd` labels them `person #12 0.91`.
+box stays in `detector_rect`), and `mlosd` labels them `person #12 0.91`. Where it is crowded a label is shorter
+or left out, so that none lies on another.
 Objects seen only once so far keep `object_id` unset; nothing is removed.
 On frames `mlinfer` skips (`interval`), the tracker adds the objects at
 their predicted position, so ids and boxes stay on every frame:

@@ -29,7 +29,7 @@ struct ResultPieces: View {
                 .frame(height: rows.isEmpty ? height * 2 : height)
                 .overlay {
                   RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(isChosen ? Color(hex: 0xF2641A) : .clear, lineWidth: 3)
+                    .strokeBorder(isChosen ? Color(nsColor: BoxLook.chosen) : .clear, lineWidth: 2)
                 }
               Text(row?.title ?? "The area").font(.system(size: 11)).foregroundStyle(Look.ink2)
                 .lineLimit(1)

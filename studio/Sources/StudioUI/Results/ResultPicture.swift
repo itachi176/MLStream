@@ -17,9 +17,10 @@ struct ResultPicture: NSViewRepresentable {
     var size: CGSize
     var rows: [Row] = []
     var chosen: Row?
+    /// Where each row has been; empty for those without an id.
     var ways: [[CGPoint]] = []
     var marks: [Mark] = []
-    /// What is written at a box besides its name.
+    /// What is written at each box below its name.
     var words: [String] = []
   }
 
@@ -88,10 +89,6 @@ final class PictureView: NSView {
 private final class BoxesView: NSView {
   var scene = ResultPicture.Scene(size: .zero)
 
-  private static let blue = NSColor(Color(hex: 0x2479E0))
-  private static let orange = NSColor(Color(hex: 0xF2641A))
-  private static let violet = NSColor(Look.shape)
-
   override var isFlipped: Bool { true }
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -114,25 +111,26 @@ private final class BoxesView: NSView {
   }
 
   override func draw(_ dirty: NSRect) {
-    scene.marks.forEach(draw)
-    for way in scene.ways { draw(way) }
+    let look = BoxLook(width: bounds.width)
     let chosen = scene.chosen.flatMap { c in scene.rows.firstIndex { $0.isSame(c) } }
-    for (i, row) in scene.rows.enumerated() where i != chosen {
-      box(frame(row), width: 2, color: Self.blue.withAlphaComponent(chosen == nil ? 1 : 0.5))
+    let color = { [rows = scene.rows] (i: Int) -> NSColor in
+      i == chosen ? BoxLook.chosen : BoxLook.color(of: rows[i].name)
     }
-    if let chosen { box(frame(scene.rows[chosen]), width: 3.5, color: Self.orange) }
-    labels(first: chosen)
+    for mark in scene.marks { draw(mark, look) }
+    for (i, way) in scene.ways.enumerated() where i < scene.rows.count {
+      look.way(
+        way.map { CGPoint(x: $0.x * scale.width, y: $0.y * scale.height) }, color: color(i))
+    }
+    for (i, row) in scene.rows.enumerated() where i != chosen {
+      look.box(frame(row), color: color(i).withAlphaComponent(chosen == nil ? 1 : 0.6))
+    }
+    if let chosen { look.box(frame(scene.rows[chosen]), color: color(chosen), isChosen: true) }
+    labels(first: chosen, color, look)
   }
 
-  private func box(_ rect: CGRect, width: CGFloat, color: NSColor) {
-    color.setStroke()
-    let path = NSBezierPath(rect: rect)
-    path.lineWidth = width
-    path.stroke()
-  }
-
-  /// Big things first; one that would lie on another is left out.
-  private func labels(first: Int?) {
+  /// Big things first. Where it is crowded only the name, or nothing: labels on
+  /// top of each other cannot be read.
+  private func labels(first: Int?, _ color: (Int) -> NSColor, _ look: BoxLook) {
     let order = scene.rows.indices.sorted {
       if ($0 == first) != ($1 == first) { return $0 == first }
       let (a, b) = (scene.rows[$0].box, scene.rows[$1].box)
@@ -140,74 +138,22 @@ private final class BoxesView: NSView {
     }
     var taken: [CGRect] = []
     for i in order {
-      let words = scene.words.indices.contains(i) ? scene.words[i] : ""
-      let text = NSAttributedString(
-        string: words,
-        attributes: [
-          .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
-          .foregroundColor: NSColor(Look.ink),
-        ])
-      let (size, box) = (text.size(), frame(scene.rows[i]))
-      var place = CGRect(
-        x: box.minX - 1, y: box.minY - size.height - 4, width: size.width + 8,
-        height: size.height + 2)
-      if place.minY < 0 { place.origin.y = box.minY + 2 }
-      place.origin.x = max(min(place.minX, bounds.width - place.width), 0)
-      guard !words.isEmpty, !taken.contains(where: { $0.intersects(place) }) else { continue }
-      taken.append(place)
-      NSColor.white.withAlphaComponent(0.92).setFill()
-      NSBezierPath(roundedRect: place, xRadius: 3, yRadius: 3).fill()
-      text.draw(at: CGPoint(x: place.minX + 4, y: place.minY + 1))
+      let (row, more) = (scene.rows[i], scene.words.indices.contains(i) ? scene.words[i] : "")
+      for words in more.isEmpty ? [""] : [more, ""] {
+        let label = BoxLabel(
+          row.name, number: row.number, more: words, color: color(i), look: look)
+        guard let place = label.place(at: frame(row), in: bounds, taken: taken) else { continue }
+        taken.append(place)
+        label.draw(in: place)
+        break
+      }
     }
   }
 
-  private func draw(_ way: [CGPoint]) {
-    guard let last = way.last else { return }
-    let place = { (p: CGPoint) in CGPoint(x: p.x * self.scale.width, y: p.y * self.scale.height) }
-    let path = NSBezierPath()
-    path.move(to: place(way[0]))
-    way.dropFirst().forEach { path.line(to: place($0)) }
-    path.lineWidth = 2
-    path.lineJoinStyle = .round
-    path.lineCapStyle = .round
-    Self.orange.setStroke()
-    path.stroke()
-    let end = place(last)
-    Self.orange.setFill()
-    NSBezierPath(ovalIn: CGRect(x: end.x - 3, y: end.y - 3, width: 6, height: 6)).fill()
-  }
-
-  private func draw(_ mark: ResultPicture.Mark) {
+  private func draw(_ mark: ResultPicture.Mark, _ look: BoxLook) {
     let points = PlaceShape(kind: mark.kind, points: mark.points, count: 0...0).handles.map {
       CGPoint(x: $0.x * bounds.width, y: $0.y * bounds.height)
     }
-    guard let first = points.first else { return }
-    let path = NSBezierPath()
-    path.move(to: first)
-    points.dropFirst().forEach { path.line(to: $0) }
-    if mark.kind != .line { path.close() }
-    Self.violet.withAlphaComponent(0.2).setFill()
-    if mark.kind != .line { path.fill() }
-    path.lineJoinStyle = .round
-    for (color, width) in [(NSColor.white.withAlphaComponent(0.8), 4.5), (Self.violet, 2.5)] {
-      color.setStroke()
-      path.lineWidth = width
-      path.stroke()
-    }
-    if mark.kind == .line, points.count == 2 { way(in: points[0], points[1]) }
-  }
-
-  /// An arrow to the side that is "in": the right one, seen from the start.
-  private func way(in a: CGPoint, _ b: CGPoint) {
-    let length = max(hypot(b.x - a.x, b.y - a.y), 1)
-    let (x, y) = (-(b.y - a.y) / length, (b.x - a.x) / length)
-    let middle = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
-    let path = NSBezierPath()
-    path.move(to: CGPoint(x: middle.x + x * 14, y: middle.y + y * 14))
-    path.line(to: CGPoint(x: middle.x + y * 7, y: middle.y - x * 7))
-    path.line(to: CGPoint(x: middle.x - y * 7, y: middle.y + x * 7))
-    path.close()
-    Self.violet.setFill()
-    path.fill()
+    look.shape(points, isLine: mark.kind == .line)
   }
 }

@@ -36,6 +36,8 @@ public final class PlayScreen: Sendable {
   /// How many have come.
   public var count: Int { state.withLock { $0.count } }
 
+  public var hasPicture: Bool { state.withLock { $0.newest != nil } }
+
   /// `show` is called on the main thread, at once if there is a picture.
   @MainActor public func attach(_ show: @escaping (Picture?) -> Void) {
     self.show = show
