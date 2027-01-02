@@ -407,6 +407,62 @@ issues_of_source (Plan *p, guint from, guint i, gboolean failed)
     ((MLFlowIssue *) g_ptr_array_index (p->issues, k))->source = (gint) i;
 }
 
+/* What a camera can have for itself: the settings that are for cameras only. */
+static const MLFlowSetting *
+find_camera_setting (const Node *x, const gchar *key)
+{
+  for (const MLFlowSetting *s = x->info->settings; s && s->key; s++)
+    if (g_str_equal (s->key, key))
+      return g_strcmp0 (s->only, "from=rtsp") == 0 ? s : NULL;
+  return NULL;
+}
+
+/* {"url": "rtsp://...", "net": "tcp"}: a camera with a connection of its own.
+ * For what it does not say the settings of the node are right. */
+static void
+check_camera (Plan *p, Node *x, const gchar *key, guint i, JsonObject *o)
+{
+  JsonNode *url = json_object_get_member (o, "url");
+  GList *keys = json_object_get_members (o);
+
+  for (GList *k = keys; k; k = k->next) {
+    const MLFlowSetting *s = find_camera_setting (x, k->data);
+    GError *err = NULL;
+
+    if (g_str_equal (k->data, "url"))
+      continue;
+    if (!s) {
+      BAD (x, key, "bad-setting", "camera %u has no setting '%s'", i + 1,
+          (gchar *) k->data);
+    } else if (!ml_flow_setting_check (s, json_object_get_member (o,
+                k->data), &err)) {
+      BAD (x, key, "bad-setting", "camera %u: %s", i + 1, err->message);
+      g_error_free (err);
+    }
+  }
+  g_list_free (keys);
+  if (is_text (url))
+    add_source (p, x, key, json_node_get_string (url), TRUE);
+  else
+    BAD (x, key, "bad-setting", "camera %u: expected its address as \"url\"",
+        i + 1);
+}
+
+/* A setting of camera i: its own, or that of the node. */
+static JsonNode *
+get_of_camera (const Node *x, guint i, const gchar *key)
+{
+  JsonNode *v = get (x, "url");
+
+  if (JSON_NODE_HOLDS_ARRAY (v)) {
+    JsonNode *e = json_array_get_element (json_node_get_array (v), i);
+    if (JSON_NODE_HOLDS_OBJECT (e) &&
+        json_object_has_member (json_node_get_object (e), key))
+      return json_object_get_member (json_node_get_object (e), key);
+  }
+  return get (x, key);
+}
+
 static void
 check_source (Plan *p, Node *x)
 {
@@ -443,6 +499,8 @@ check_source (Plan *p, Node *x)
 
     if (is_text (e))
       add_source (p, x, key, json_node_get_string (e), camera);
+    else if (camera && JSON_NODE_HOLDS_OBJECT (e))
+      check_camera (p, x, key, i, json_node_get_object (e));
     else
       BAD (x, key, "bad-setting", "number %u in the list: expected a text",
           i + 1);
@@ -2114,6 +2172,7 @@ add_source_elements (FlowPlan *out, Plan *p, const Node *x, gint only)
   out->loop = !out->live && is_pick (x, "end", "loop");
   out->n_sources = p->uris->len;
   for (guint i = 0; i < p->uris->len; i++) {
+    const gchar *net;
     gchar *more;
 
     if (only >= 0 && i != (guint) only)
@@ -2125,10 +2184,13 @@ add_source_elements (FlowPlan *out, Plan *p, const Node *x, gint only)
     set (e, "uri", "%s", (gchar *) g_ptr_array_index (p->uris, i));
     if (!out->live)
       continue;
-    if (!is_pick (x, "net", "auto"))
-      set (e, "rtsp-protocols", "%s", get_text (x, "net"));
-    set_number (e, "latency", get_number (x, "late"));
-    set_number (e, "reconnect-interval", get_number (x, "again"));
+    net = json_node_get_string (get_of_camera (x, i, "net"));
+    if (!g_str_equal (net, "auto"))
+      set (e, "rtsp-protocols", "%s", net);
+    set_number (e, "latency",
+        json_node_get_double (get_of_camera (x, i, "late")));
+    set_number (e, "reconnect-interval",
+        json_node_get_double (get_of_camera (x, i, "again")));
   }
 
   picture_size (x, &w, &h);

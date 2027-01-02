@@ -376,6 +376,17 @@ It uses `python3` from `PATH`, or `MLSTREAM_PYTHON`. **A flow with a `python`
 node runs that code on your Mac: read it before you run a flow from somebody
 else.**
 
+Cameras in one `source` may differ in size, frame rate and codec (H.264 or
+H.265): all are brought to `size`, in their own proportions. How to connect is
+set for all of them with `net`, `late` and `again`. One that needs something else
+has it in the list:
+
+```json
+{"id": "cam", "type": "source", "set": {"from": "rtsp", "late": 200, "url": [
+  "rtsp://192.168.1.20/stream",
+  {"url": "rtsp://192.168.1.21/stream", "net": "tcp", "late": 1000}]}}
+```
+
 Do not write camera passwords into the file: with `rtsp://me@192.168.1.20/...`
 the password comes from `MLSTREAM_PASSWORD_192_168_1_20`, or
 `MLSTREAM_PASSWORD` for all cameras. In a program: `ml_flow_set_password()`, for

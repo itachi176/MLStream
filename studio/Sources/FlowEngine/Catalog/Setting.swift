@@ -99,6 +99,15 @@ extension NodeType {
 }
 
 extension NodeType {
+  /// The others that mean something in exactly the same cases: of the addresses
+  /// of cameras how to connect to them.
+  public func companions(of setting: Setting) -> [Setting] {
+    guard let only = setting.only else { return [] }
+    return settings.filter {
+      $0.key != setting.key && $0.only?.key == only.key && $0.only?.values == only.values
+    }
+  }
+
   /// What must be chosen elsewhere so that this setting means something. nil:
   /// the default.
   public func choices(for setting: Setting) -> [(key: String, value: JSONValue?)] {

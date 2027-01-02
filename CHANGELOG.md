@@ -10,6 +10,9 @@ before 1.0 the API and ABI may change between minor versions.
 - MLStream Studio begins at Home: your own flows, found again wherever their files
   are, and the samples, with tags that tell them apart (`Sample`, `Not saved`,
   `Running`, `Not found`). `Blank flow` goes straight to the canvas, with a Source on it
+- Flows: a camera can have a connection of its own (TCP or UDP, how long to wait for
+  late data, when to try again), for a list of cameras that are not all alike:
+  `{"url": "rtsp://...", "net": "tcp"}`. In MLStream Studio it is below the address
 
 ### Changed
 

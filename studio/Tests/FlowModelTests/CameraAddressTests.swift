@@ -56,4 +56,19 @@ import Testing
     #expect(value.cameras.first?.login == CameraLogin(user: "a", host: "b"))
     #expect(value.cameras.last?.login == nil)
   }
+
+  @Test func someHaveTheirOwnSettings() {
+    let value: JSONValue = ["rtsp://a/b", ["url": "rtsp://me@c/d", "net": "tcp", "late": 500]]
+    var list = value.cameraList
+    #expect(list.map(\.address) == ["rtsp://a/b", "rtsp://me@c/d"])
+    #expect(list[0].own.isEmpty && list[1].own == JSONObject([("net", "tcp"), ("late", 500)]))
+    #expect(JSONValue.array(list.map(\.json)) == value)
+    #expect(value.cameras.map(\.host) == ["a", "c"])
+    // as before when nothing is left
+    list[1].own = JSONObject()
+    #expect(list[1].json == "rtsp://me@c/d")
+    #expect(JSONValue.string("rtsp://a/b").cameraList == [Camera(address: "rtsp://a/b")])
+    #expect(JSONValue.string("").cameraList.isEmpty && JSONValue.null.cameraList.isEmpty)
+    #expect(JSONValue.array([3, "rtsp://a/b"]).cameraList.map(\.address) == ["", "rtsp://a/b"])
+  }
 }

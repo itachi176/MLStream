@@ -22,7 +22,14 @@ import Testing
     }
     switch setting.editor {
     case "files": return [["a.mp4", "b.mp4"]]
-    case "cameras": return [["rtsp://10.0.0.5/one", "rtsp://10.0.0.6/two"]]
+    case "cameras":
+      return [
+        ["rtsp://10.0.0.5/one", "rtsp://10.0.0.6/two"],
+        [
+          "rtsp://10.0.0.5/one",
+          ["url": "rtsp://10.0.0.6/two", "net": "tcp", "late": 500, "again": 10],
+        ],
+      ]
     case "model":
       return setting.options.filter { $0.isReady && .string($0.value) != setting.standard }
         .map { .string($0.value) }
@@ -253,5 +260,16 @@ import Testing
     }
     #expect(document.videos(before: "d").map(\.name) == ["10.0.0.5"])
     #expect(document.videos(before: "s").isEmpty)
+    // one with a connection of its own keeps its number
+    document.edit("x") {
+      $0.set("url", of: "s", to: [["url": "rtsp://10.0.0.6/a", "net": "tcp"], "rtsp://10.0.0.7/b"])
+    }
+    #expect(document.videos(before: "d").map(\.name) == ["10.0.0.6", "10.0.0.7"])
+    #expect(document.videos(before: "d").first?.video == .camera("rtsp://10.0.0.6/a"))
+    let type = try #require(document.catalog["source"])
+    #expect(type.summary(of: try #require(document.flow["s"])) == "10.0.0.6, 10.0.0.7")
+    #expect(
+      type.companions(of: try #require(document.setting("url", of: "s"))).map(\.key)
+        == ["net", "late", "again"])
   }
 }
