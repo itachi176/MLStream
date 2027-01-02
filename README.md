@@ -132,10 +132,12 @@ gst-inspect-1.0 mlstream       # all elements: mlurisrcbin, mlstreammux, mlinfer
 
 <p align="center">
   <img src="docs/assets/demo-4x2.gif" width="100%"
-       alt="8 videos in a grid, each with detection boxes, labels and its own FPS counter">
+       alt="8 videos in a grid: people, cars, a bicycle and bottles in boxes with their ids">
 </p>
-<p align="center"><sub>8 videos with YOLOv8n on an M5 MacBook Air, about 100 images per second
-each.</sub></p>
+<p align="center"><sub>8 videos at once with DEIM and tracking on an M5 MacBook Air, more than 50
+images per second each. Videos: <a href="https://github.com/intel-iot-devkit/sample-videos">Intel
+sample videos</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, cut, with
+boxes drawn on them.</sub></p>
 
 ## If something does not work
 
