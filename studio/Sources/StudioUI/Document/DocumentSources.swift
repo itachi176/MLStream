@@ -19,16 +19,16 @@ extension FlowDocument {
     guard let type = catalog[node.type] else { return [] }
     for setting in type.settings where type.uses(setting, in: node) {
       let value = setting.value(in: node)
-      let texts = value.texts
       switch setting.editor {
       case "files":
-        return texts.enumerated().map { i, path in
+        return value.texts.enumerated().map { i, path in
           SourceVideo(id: i, name: (path as NSString).lastPathComponent, video: video(path))
         }
       case "cameras":
-        return texts.enumerated().map { i, address in
+        return value.cameraList.enumerated().map { i, camera in
           SourceVideo(
-            id: i, name: CameraAddress(address)?.host ?? "Camera \(i + 1)", video: .camera(address))
+            id: i, name: CameraAddress(camera.address)?.host ?? "Camera \(i + 1)",
+            video: .camera(camera.address))
         }
       default: continue
       }

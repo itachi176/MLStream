@@ -31,6 +31,8 @@ static const MLFlowSetting source_settings[] = {
       .editor = "files"},
   {"end", "At the end", PICK, "\"loop\"", .options = end_options,
       .only = "from=file"},
+  /* addresses; also {"url": address, "net": "tcp", ...} with settings of its
+   * own, which may be all that are for cameras only */
   {"url", "Address", JSON, "[]", .only = "from=rtsp", .restart = TRUE,
       .editor = "cameras"},
   {"net", "Connection", PICK, "\"auto\"", .options = net_options,

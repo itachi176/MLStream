@@ -51,7 +51,10 @@ extension Setting {
     }
     if editor == "code" || isPlace { return nil }
     if editor == "rules" { return value.arrayValue.flatMap(Self.sayRules) }
-    let words = value.arrayValue?.compactMap(\.stringValue) ?? [value.stringValue].compactMap(\.self)
+    let words =
+      editor == "cameras"
+      ? value.cameraList.map(\.address)
+      : value.arrayValue?.compactMap(\.stringValue) ?? [value.stringValue].compactMap(\.self)
     let names = words.filter { !$0.isEmpty }.map {
       switch editor {
       case "files", "model", "save": String($0.split(separator: "/").last ?? "")

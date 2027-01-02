@@ -75,7 +75,7 @@ Click a node. Each kind of setting has its own field:
 | Setting | How to change it |
 |---|---|
 | Videos | choose them or drop them from the Finder; shows a picture and the length |
-| Cameras | type the address, and the name and password if it has one. `Try it` gets one picture |
+| Cameras | type the address, and the name and password if it has one. `Try it` gets one picture. With more than one camera, each can have its own connection: click `Same connection for all cameras` below its address |
 | Model | one that the engine knows, with its license, or your own Core ML file |
 | Look for | everything, or names from the list of the model |
 | Line, area, box | drag the points on a picture of your video, for all videos or only one. The arrows at the top right open it large, with a slider for the time |

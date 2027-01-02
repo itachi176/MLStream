@@ -81,8 +81,6 @@ struct CameraRow: View {
       }
     }
     .task(id: camera?.login) { await document.passwords.look(for: camera?.login) }
-    .padding(6)
-    .background(Look.ground, in: .rect(cornerRadius: 8))
   }
 
   /// A file from somewhere else. Nothing is changed without a click.

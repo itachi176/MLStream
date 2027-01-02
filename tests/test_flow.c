@@ -462,6 +462,17 @@ static const struct {
             "show"), "['in', 'out']"), "in.v:empty"},
   {"no-url", FLOW (SET ("in", "source", "'from': 'rtsp', 'url': ['me']") ","
         NODE ("out", "show"), "['in', 'out']"), "in.url:bad-setting"},
+  {"camera-own-value", FLOW (SET ("in", "source", "'from': 'rtsp', 'url': "
+            "['rtsp://a/b', {'url': 'rtsp://a/c', 'late': -1}]") ","
+        NODE ("out", "show"), "['in', 'out']"), "in.url:bad-setting"},
+  {"camera-own-unknown", FLOW (SET ("in", "source", "'from': 'rtsp', 'url': "
+            "[{'url': 'rtsp://a/c', 'size': '4K'}]") ","
+        NODE ("out", "show"), "['in', 'out']"), "in.url:bad-setting"},
+  {"camera-no-address", FLOW (SET ("in", "source", "'from': 'rtsp', 'url': "
+            "[{'net': 'tcp'}]") "," NODE ("out", "show"), "['in', 'out']"),
+        "in.url:bad-setting"},
+  {"file-own", FLOW (SET ("in", "source", "'v': [{'url': 'a.mp4'}]") ","
+        NODE ("out", "show"), "['in', 'out']"), "in.v:bad-setting"},
   {"camera-as-file", FLOW (SET ("in", "source", "'v': ['rtsp://a/b']") ","
         NODE ("out", "show"), "['in', 'out']"), "in.v:bad-setting"},
   {"not-yet", FLOW (SET ("in", "source", "'from': 'cam'") ","
@@ -980,6 +991,23 @@ test_describe (void)
   HAS (text, "rtsp-protocols=tcp latency=100 reconnect-interval=5 ! queue "
       "leaky=downstream max-size-buffers=2");
   HAS (text, "width=1280 height=720");
+  g_free (text);
+  ml_flow_free (flow);
+
+  /* a connection of its own; the rest as in the node */
+  flow = flow_new (FLOW (SET ("in", "source", "'from': 'rtsp', 'late': 300, "
+              "'net': 'udp', 'url': ['rtsp://10.0.0.1/a', {'url': "
+              "'rtsp://me@10.0.0.2/b', 'net': 'tcp', 'late': 1000}, {'url': "
+              "'rtsp://10.0.0.3/c', 'net': 'auto', 'again': 60}]") ","
+          NODE ("out", "show"), "['in', 'out']"));
+  ml_flow_set_password (flow, "10.0.0.2", "geheim");
+  text = describe (flow);
+  HAS (text, "uri=rtsp://10.0.0.1/a rtsp-protocols=udp latency=300 "
+      "reconnect-interval=5 ");
+  HAS (text, "rtsp-protocols=tcp latency=1000 reconnect-interval=5 ");
+  HAS (text, "uri=rtsp://10.0.0.3/c latency=300 reconnect-interval=60 ");
+  g_assert_null (strstr (text, "geheim"));
+  g_assert_null (strstr (text, "uri=\"rtsp://me@10.0.0.2/b\""));
   g_free (text);
   ml_flow_free (flow);
 }

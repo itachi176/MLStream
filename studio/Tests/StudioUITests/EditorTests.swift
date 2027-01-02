@@ -169,6 +169,37 @@ extension WindowTests {
       #expect(title == stage.document.catalog.issues["camera-offline"]?.title)
     }
 
+    @Test func aConnectionOfItsOwn() async throws {
+      let stage = try await stage(
+        #"{"id": "s", "type": "source", "set": {"from": "rtsp", "url": ["rtsp://10.0.0.5/a", {"url": "rtsp://me@10.0.0.6/b", "net": "tcp"}]}}"#,
+        "", choose: "s")
+      defer { stage.close() }
+      try stage.picture("camera-connection-closed")
+      let cameras = { stage.document.flow["s"]?.settings["url"]?.cameraList ?? [] }
+      let before = fields(stage).count
+      try await stage.click(stage.inWindow(CGPoint(x: 625, y: 778)))
+      try await stage.rest(300)
+      #expect(fields(stage).count == before + 2, "how long to wait, when to try again")
+      // address, name, password, then these
+      let late = try #require(fields(stage).dropFirst(3).first)
+      #expect(late.stringValue.isEmpty && late.placeholderString == "200", "as for all cameras")
+      try await write("750", in: late, stage)
+      #expect(cameras().first == Camera(address: "rtsp://10.0.0.5/a", own: JSONObject([("late", 750)])))
+      #expect(cameras().last?.own == JSONObject([("net", "tcp")]), "the other stays as it is")
+      await stage.document.settle()
+      #expect(!codes(stage.document).contains("bad-setting"))
+      late.scrollToVisible(late.bounds.insetBy(dx: 0, dy: -150))
+      try await stage.rest()
+      try stage.picture("camera-connection-open")
+      try await write("\u{7F}", in: late, stage)
+      #expect(stage.document.flow["s"]?.settings["url"]?.arrayValue?.first == "rtsp://10.0.0.5/a")
+      // a new address keeps the connection
+      try await write("10", in: late, stage)
+      try await write("rtsp://10.0.0.9/a", in: try #require(fields(stage).first), stage)
+      await stage.document.finishTyping()?.value
+      #expect(cameras().first == Camera(address: "rtsp://10.0.0.9/a", own: JSONObject([("late", 10)])))
+    }
+
     /// A menu is a loop of its own: choose in it as soon as it is open.
     @Test func choosingInAMenu() async throws {
       let stage = try await stage(
