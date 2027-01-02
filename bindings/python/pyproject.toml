@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mlstream"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Python bindings for MLStream (DeepStream-style video analytics on macOS)"
 requires-python = ">=3.9"
 license = { text = "LGPL-2.1-or-later" }
@@ -14,3 +14,6 @@ dependencies = []
 
 [tool.setuptools]
 packages = ["mlstream"]
+
+[tool.setuptools.dynamic]
+version = { attr = "mlstream.__version__" }

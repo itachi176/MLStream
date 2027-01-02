@@ -56,6 +56,8 @@ done
 cp "$root"/tools/export_* Resources/tools/
 cp -R "$studio/App/Examples" "$studio/App/AppIcon.icns" "$root/LICENSE" Resources/
 cp "$studio/App/Info.plist" Info.plist
+version=$(sed -n "s/^  version : '\(.*\)',$/\1/p" "$root/meson.build")
+plutil -replace CFBundleShortVersionString -string "$version" Info.plist
 plutil -insert MLStreamModels -string "$root/models" Info.plist
 
 for file in Frameworks/*.dylib Resources/plugins/*.dylib Helpers/* MacOS/MLStreamStudio; do sign "$file"; done

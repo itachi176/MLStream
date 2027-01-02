@@ -113,21 +113,15 @@ gst-inspect-1.0 mlstream
 
 ## Install
 
-Three ways, all for Apple Silicon with `brew install gstreamer` done.
+Two ways, both for Apple Silicon with `brew install gstreamer` done.
 
-**Prebuilt package** (from the [Releases](https://github.com/itachi176/MLStream/releases) page):
+**Prebuilt package** (from the [Releases](https://github.com/itachi176/MLStream/releases)
+page; needs macOS 26, and has the engine but not the app):
 
 ```sh
-tar xzf mlstream-0.1.0-macos-arm64.tar.gz
-cd mlstream-0.1.0-macos-arm64 && ./install.sh     # ~/.local, no sudo
+tar xzf mlstream-0.3.0-macos-arm64.tar.gz
+cd mlstream-0.3.0-macos-arm64 && ./install.sh     # ~/.local, no sudo
 gst-inspect-1.0 mlstream
-```
-
-**Homebrew**:
-
-```sh
-brew install itachi176/mlstream/mlstream
-export GST_PLUGIN_PATH=$(brew --prefix mlstream)/lib/gstreamer-1.0
 ```
 
 **From source** (this repository):
@@ -962,7 +956,8 @@ plugins/mlstream/        the GStreamer plugin (all ml* elements)
 bindings/python/         Python package `mlstream`
 examples/python/         Python examples
 configs/                 model config files for mlinfer
-scripts/                 install
+scripts/                 install, and packages for a release
+packaging/               what goes into them; a Homebrew recipe, not published yet
 studio/                  MLStream Studio, the Mac app (Swift)
 tools/                   demos, benchmarks, model export, sample download, dev tools
 tests/                   C and Python tests (meson test)

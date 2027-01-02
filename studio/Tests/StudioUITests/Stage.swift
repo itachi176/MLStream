@@ -168,3 +168,9 @@ private final class TestWindow: NSWindow {
 }()
 
 let repo = URL(filePath: #filePath).appending(path: "../../../..").standardizedFileURL
+
+/// What is wrong with a flow, apart from models: somebody who has just cloned the
+/// repository has none.
+@MainActor func codes(_ document: FlowDocument) -> [String] {
+  document.report.issues.map(\.code).filter { $0 != "model-missing" }
+}

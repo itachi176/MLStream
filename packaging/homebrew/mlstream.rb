@@ -1,14 +1,14 @@
 # Homebrew formula for MLStream.
 #
-# Lives in the tap repository github.com/itachi176/homebrew-mlstream as
-# Formula/mlstream.rb; users then run
+# Not published yet. It belongs in a tap repository,
+# github.com/itachi176/homebrew-mlstream, as Formula/mlstream.rb; users then run
 #   brew install itachi176/mlstream/mlstream
 # For each release: update `url` to the new tag and `sha256` to
 #   curl -sL <url> | shasum -a 256
 class Mlstream < Formula
   desc "DeepStream-style multi-stream video analytics for macOS"
   homepage "https://github.com/itachi176/MLStream"
-  url "https://github.com/itachi176/MLStream/archive/refs/tags/v0.1.0.tar.gz"
+  url "https://github.com/itachi176/MLStream/archive/refs/tags/v0.3.0.tar.gz"
   sha256 "REPLACE_WITH_SHA256_OF_THE_TAG_TARBALL"
   license "LGPL-2.1-or-later"
   head "https://github.com/itachi176/MLStream.git", branch: "main"
@@ -26,8 +26,8 @@ class Mlstream < Formula
     system "meson", "install", "-C", "build"
 
     (lib/"mlstream/python").install "bindings/python/mlstream"
+    # meson has installed the export scripts and the configs of the models
     (pkgshare/"configs").install Dir["configs/*"]
-    (pkgshare/"tools").install "tools/export_yolo.sh"
     (pkgshare/"examples").install "examples/python/detect.py"
   end
 

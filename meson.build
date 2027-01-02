@@ -1,5 +1,5 @@
 project('mlstream', 'c', 'objc',
-  version : '0.1.0',
+  version : '0.3.0',
   license : 'LGPL-2.1-or-later',
   license_files : 'LICENSE',
   meson_version : '>= 1.1',

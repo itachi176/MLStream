@@ -17,7 +17,7 @@ from .meta import (BatchMeta, FrameMeta, ObjectMeta, batch_meta,
                    hide_passwords)
 from .pipeline import Pipeline, PipelineError, run_in_thread
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"
 
 __all__ = ["Gst", "GLib", "meta", "batch_meta", "BatchMeta", "FrameMeta",
            "ObjectMeta", "Pipeline", "PipelineError", "hide_passwords",
